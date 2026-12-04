@@ -1,0 +1,113 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+// Cloudflare drops requests after about 100 seconds, so the output of longer commands is collected in parts.
+const maxWait = 80 * time.Second
+
+// A job is a command that Gemini started.
+type job struct {
+	id   int
+	done chan struct{}
+	end  string // how it ended, set before done is closed
+
+	mu  sync.Mutex
+	out []byte
+}
+
+var (
+	jobsMu  sync.Mutex
+	jobs    = map[int]*job{}
+	lastJob int
+)
+
+func findJob(id int) *job {
+	jobsMu.Lock()
+	defer jobsMu.Unlock()
+	return jobs[id]
+}
+
+func startJob(command, folder string) (*job, error) {
+	folder, err := filepath.Abs(folder)
+	if err != nil {
+		return nil, err
+	}
+	cmd := shell(command)
+	cmd.Dir = folder
+	// a pipe of our own, because cmd.Wait would otherwise wait for programs the command leaves running
+	output, input, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stdout, cmd.Stderr = input, input
+
+	jobsMu.Lock()
+	lastJob++
+	j := &job{id: lastJob, done: make(chan struct{})}
+	jobs[j.id] = j
+	jobsMu.Unlock()
+
+	logf("#%d RUN  %s", j.id, command)
+	release, err := start(cmd)
+	input.Close()
+	if err != nil {
+		output.Close()
+		j.remove()
+		return nil, err
+	}
+	go func() {
+		io.Copy(j, output)
+		output.Close()
+	}()
+	go func() {
+		began := time.Now()
+		cmd.Wait()
+		release()
+		time.Sleep(200 * time.Millisecond) // for the last of the output
+		j.end = fmt.Sprintf("exit code %d", cmd.ProcessState.ExitCode())
+		logf("#%d %s after %.1f s", j.id, j.end, time.Since(began).Seconds())
+		close(j.done)
+	}()
+	return j, nil
+}
+
+func (j *job) remove() {
+	jobsMu.Lock()
+	delete(jobs, j.id)
+	jobsMu.Unlock()
+}
+
+// Write keeps the newest output.
+func (j *job) Write(p []byte) (int, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.out = append(j.out, p...)
+	if len(j.out) > 2_000_000 {
+		j.out = append([]byte(nil), j.out[len(j.out)-1_000_000:]...)
+	}
+	return len(p), nil
+}
+
+// report waits for the command and returns its output since the last report.
+func (j *job) report() string {
+	state := ""
+	select {
+	case <-j.done:
+		state = j.end
+		j.remove()
+	case <-time.After(maxWait):
+		state = fmt.Sprintf("still running as job %d", j.id)
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := shorten(string(j.out))
+	j.out = nil
+	return out + "\n[" + state + "]"
+}

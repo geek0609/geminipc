@@ -1,0 +1,54 @@
+package main
+
+import (
+	"os/exec"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+const shellName = "PowerShell"
+
+func shell(command string) *exec.Cmd {
+	return exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+		`[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference="SilentlyContinue"`+"\n"+command)
+}
+
+// start runs a program that Windows stops, with everything it started, when geminipc closes for any reason.
+// Calling release lets what it left running stay open.
+func start(cmd *exec.Cmd) (release func(), err error) {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	stopOnClose := func(flag uint32) error {
+		info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
+		info.BasicLimitInformation.LimitFlags = flag
+		_, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
+		return err
+	}
+	if err := stopOnClose(windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE); err != nil {
+		return nil, err
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
+	if err == nil {
+		err = windows.AssignProcessToJobObject(job, process)
+		windows.CloseHandle(process)
+	}
+	if err != nil {
+		cmd.Process.Kill()
+		return nil, err
+	}
+	return func() {
+		stopOnClose(0)
+		windows.CloseHandle(job)
+	}, nil
+}
+
+// stopAll has nothing to do: Windows stops everything when geminipc closes.
+func stopAll() {}

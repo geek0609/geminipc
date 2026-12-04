@@ -1,0 +1,103 @@
+# geminipc
+
+Let [Gemini](https://gemini.google.com) run commands and use the files on your computer. It works on Windows, macOS and Linux.
+
+Run `geminipc` when you want Gemini to have access, watch what it does in the window, and close the window to stop it.
+
+> [!WARNING]
+> While geminipc is open, Gemini can run any command and read, change or delete any file that you can. Read [Safety](#safety) first.
+
+## Install
+
+**Windows** (in PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/geek0609/geminipc/main/install.ps1 | iex
+```
+
+**macOS and Linux**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/geek0609/geminipc/main/install.sh | sh
+```
+
+This also installs [cloudflared](https://github.com/cloudflare/cloudflared), which connects your computer to Gemini, if you don't have it.
+
+## Set up
+
+### 1. Start geminipc
+
+```
+geminipc
+```
+
+The first time, it asks how Gemini should reach your computer:
+
+| | 1. Your own domain | 2. Temporary address | 3. This computer only |
+|---|---|---|---|
+| **Pros** | The address never changes, so you set up Gemini once | No domain or account needed | Nothing can be reached from the internet |
+| **Cons** | Needs a domain on Cloudflare (the free plan is enough) | The address changes at every start, so you add it to Gemini again each time. Gemini tasks may refuse to download files from it | The Gemini website can't connect. Only for apps on the same computer, such as Gemini CLI |
+| **Best for** | Everyday use | Trying it out | Local apps |
+
+If you choose your own domain, geminipc opens Cloudflare in your browser to sign in, then asks for an address such as `pc.example.com`. It does the rest.
+
+To choose again later, run `geminipc setup`.
+
+### 2. Connect Gemini
+
+geminipc shows an MCP server URL, a client ID and a client secret. Keep it open and:
+
+1. Go to [gemini.google.com](https://gemini.google.com) and open **Settings > Connected Apps**.
+2. Under **Custom apps**, add an app and enter the **MCP server URL**.
+3. Enter the **client ID** and **client secret**. If you don't see those fields, click **Show more** next to **Advanced features**.
+4. Click **Next** and follow the steps. You don't need the redirect URI.
+
+The geminipc window shows "Gemini signed in" when it worked.
+
+Google decides who can add custom apps. It currently [asks for](https://support.google.com/gemini/answer/17209137) a personal account, History turned on, English, and being 18 or over and in the US.
+
+<details>
+<summary>Connecting Gemini CLI instead (choice 3)</summary>
+
+Replace `TOKEN` with the one that geminipc shows:
+
+```sh
+gemini mcp add --transport http --header "Authorization: Bearer TOKEN" geminipc http://127.0.0.1:3006/mcp
+```
+
+</details>
+
+## Use
+
+Open a terminal in the folder you want Gemini to start in, and run `geminipc`. Then ask Gemini, for example:
+
+> @geminipc find the PDF I downloaded yesterday and summarize it
+
+| Command | What it does |
+|---|---|
+| `geminipc` | Gives Gemini access until you close the window |
+| `geminipc update` | Installs the newest version. geminipc tells you when there is one |
+| `geminipc setup` | Lets you choose again how Gemini reaches your computer |
+| `geminipc reset` | Replaces the client secret, which disconnects Gemini |
+
+## Safety
+
+- **The client secret is the password to your computer.** Don't share it, or screenshots that show it. If someone may have seen it, run `geminipc reset` and restart geminipc.
+- **Gemini can make mistakes**, and text in a file or web page can trick it. Google says Gemini asks you before it changes anything, so read what it asks.
+- **Closing the window** disconnects Gemini and stops its running commands. Programs it opened earlier stay open.
+
+## Uninstall
+
+Delete these files:
+
+- **Windows:** `geminipc.exe` and `cloudflared.exe` in `%LOCALAPPDATA%\Microsoft\WindowsApps`
+- **macOS and Linux:** `geminipc` and `cloudflared` in `~/.local/bin`
+- `.geminipc.json` in your user folder
+
+If you used your own domain, also delete the tunnel and its DNS record in Cloudflare.
+
+## Build it yourself
+
+With [Go](https://go.dev) installed, run `go build`. Every push is tested and built on GitHub, and pushing a tag such as `v1.2.0` publishes a release.
+
+This project is not affiliated with Google or Cloudflare.
