@@ -40,7 +40,7 @@ jobs:
             file=dist/geminipc-$target
             case $target in windows-*) file=$file.exe ;; esac
             CGO_ENABLED=0 GOOS=${target%-*} GOARCH=${target#*-} \
-              go build -trimpath -ldflags "-X main.version=$GITHUB_REF_NAME" -o "$file" .
+              go build -trimpath -ldflags "-s -w -X main.version=$GITHUB_REF_NAME" -o "$file" .
           done
       - name: Publish the release
         if: startsWith(github.ref, 'refs/tags/v')
