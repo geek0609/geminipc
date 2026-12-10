@@ -12,7 +12,9 @@ const shellName = "PowerShell"
 
 func shell(command string) *exec.Cmd {
 	return exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-		`[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference="SilentlyContinue"`+"\n"+command)
+		// > writes UTF-16 by default, which read_file calls binary, and the curl alias hides the curl.exe that upload_link needs
+		`[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference="SilentlyContinue"; `+
+			`$PSDefaultParameterValues['Out-File:Encoding']='utf8'; Remove-Item alias:curl -ErrorAction SilentlyContinue`+"\n"+command)
 }
 
 // start runs a program that Windows stops, with everything it started, when geminipc closes for any reason.
