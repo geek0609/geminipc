@@ -119,7 +119,7 @@ Delete these files:
 - **macOS and Linux:** `geminipc` and `cloudflared` in `~/.local/bin`
 - `.geminipc.json` in your user folder
 
-If you used your own domain, also delete the tunnel and its DNS record in Cloudflare.
+If you used your own domain, also delete the tunnel and its DNS record in Cloudflare, and the `.cloudflared` folder in your user folder unless you use cloudflared for something else. It holds your Cloudflare sign-in.
 
 ## Build it yourself
 

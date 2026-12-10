@@ -19,7 +19,7 @@ func latestVersion() (string, error) {
 	client := http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Head(releases + "/latest") // redirects to the newest release
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("could not reach GitHub: %w", err)
 	}
 	resp.Body.Close()
 	if v := path.Base(resp.Request.URL.Path); resp.StatusCode == 200 && strings.HasPrefix(v, "v") {
@@ -29,8 +29,11 @@ func latestVersion() (string, error) {
 }
 
 func announceUpdate() {
-	if v, err := latestVersion(); err == nil && version != "dev" && v != version {
-		logf("Version %s is available (you have %s). To install it, run: geminipc update", v, version)
+	if version == "dev" {
+		return
+	}
+	if v, err := latestVersion(); err == nil && v != version {
+		logf("geminipc %s is available (you have %s). To install it, run: geminipc update", v, version)
 	}
 }
 
@@ -54,7 +57,7 @@ func update() error {
 	fmt.Println("Downloading", v)
 	resp, err := http.Get(releases + "/download/" + v + "/" + name)
 	if err != nil {
-		return err
+		return fmt.Errorf("could not download %s: %w", name, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
@@ -73,7 +76,7 @@ func update() error {
 	if err := os.Rename(program+".new", program); err != nil {
 		return errors.Join(err, os.Rename(program+".old", program))
 	}
-	removeOldVersion()
+	os.Remove(program + ".old") // not removeOldVersion, because on Linux this program's own path now ends in .old
 	fmt.Println("Installed", v+". If geminipc is open, restart it.")
 	return nil
 }

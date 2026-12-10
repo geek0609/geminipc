@@ -4,6 +4,10 @@ set -e
 
 install() {
   os=$(uname -s | tr '[:upper:]' '[:lower:]')
+  case $os in
+    linux | darwin) ;;
+    *) echo "geminipc does not support this system: $(uname -s). On Windows, install it from PowerShell." >&2; exit 1 ;;
+  esac
   case $(uname -m) in
     x86_64 | amd64) arch=amd64 ;;
     arm64 | aarch64) arch=arm64 ;;
@@ -33,10 +37,13 @@ install() {
     *)
       case $SHELL in
         */zsh) profile=$HOME/.zshrc ;;
-        */bash) profile=$HOME/.bashrc ;;
+        */bash) profile=$HOME/.bashrc
+          # terminals on macOS start login shells, which skip .bashrc
+          if [ "$os" = darwin ]; then profile=$HOME/.bash_profile; [ -f "$profile" ] || profile=$HOME/.profile; fi ;;
         *) profile=$HOME/.profile ;;
       esac
-      echo 'export PATH="$HOME/.local/bin:$PATH"' >>"$profile"
+      line='export PATH="$HOME/.local/bin:$PATH"'
+      grep -qsxF "$line" "$profile" || printf '\n%s\n' "$line" >>"$profile"
       echo "Installed. Open a new terminal, then run: geminipc"
       ;;
   esac
