@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// mcpServer is a program on this computer with MCP tools of its own, in the format Antigravity and Gemini CLI use.
+// mcpServer is a program with MCP tools, in the shape Antigravity and Gemini CLI use.
 type mcpServer struct {
 	Command      string            `json:"command"`
 	Args         []string          `json:"args,omitempty"`
@@ -32,7 +32,7 @@ type mcpTool struct {
 	about  object // its entry in tools/list
 }
 
-// mcpClient talks to one MCP server through its standard input and output.
+// mcpClient talks to one MCP server over its stdin and stdout.
 type mcpClient struct {
 	name    string
 	stdin   io.WriteCloser
@@ -44,7 +44,7 @@ type mcpClient struct {
 	waiting map[int]chan mcpMessage // by request id
 }
 
-// mcpMessage is one line from an MCP server: an answer, or a request or notification of its own.
+// mcpMessage is a line from an MCP server: an answer, a request or a notification.
 type mcpMessage struct {
 	ID     json.RawMessage
 	Method string
@@ -54,9 +54,12 @@ type mcpMessage struct {
 
 var notInName = regexp.MustCompile(`[^a-zA-Z0-9_.-]`)
 
-// startMCP starts the MCP servers at once and returns their tools by the names Gemini sees.
-// They are never released, so they stop when the window closes.
+// startMCP starts the servers together and returns their tools by the names Gemini sees.
+// It never releases them, so they stop with the window.
 func startMCP(servers map[string]mcpServer) map[string]mcpTool {
+	if len(servers) > 0 {
+		fmt.Println("Starting MCP servers...")
+	}
 	names := slices.Sorted(maps.Keys(servers))
 	found := make([][]mcpTool, len(names))
 	var started sync.WaitGroup
@@ -92,17 +95,16 @@ func openMCP(name string, m mcpServer) ([]mcpTool, error) {
 	for key, value := range m.Env {
 		cmd.Env = append(cmd.Env, key+"="+os.ExpandEnv(value))
 	}
-	c := &mcpClient{name: name, out: &job{done: make(chan struct{})}, waiting: map[int]chan mcpMessage{}}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
 	}
-	c.stdin = stdin
 	// a pipe of our own, so answers sent just before the server stops are still read
 	stdout, input, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
+	c := &mcpClient{name: name, stdin: stdin, out: &job{done: make(chan struct{})}, waiting: map[int]chan mcpMessage{}}
 	cmd.Stdout, cmd.Stderr = input, c.out
 	cmd.WaitDelay = time.Second // programs the server left running may keep stderr open
 	_, err = start(cmd)
@@ -114,6 +116,7 @@ func openMCP(name string, m mcpServer) ([]mcpTool, error) {
 	read := make(chan struct{})
 	go func() {
 		c.read(stdout)
+		stdout.Close()
 		close(read)
 		cmd.Process.Kill() // a line over 20 MB stops the reading for good
 	}()
@@ -159,16 +162,15 @@ func openMCP(name string, m mcpServer) ([]mcpTool, error) {
 			full := notInName.ReplaceAllString("mcp_"+name+"_"+tool, "_")
 			// the server's own hints are only its claim, so Gemini asks before every call
 			about := object{"name": full[:min(len(full), 63)], "annotations": object{"readOnlyHint": false, "destructiveHint": true}}
-			for _, key := range []string{"title", "description", "inputSchema", "outputSchema"} {
-				value := t[key]
-				// $schema costs tokens in every chat, and Gemini does not need it
-				var schema map[string]json.RawMessage
-				if strings.HasSuffix(key, "Schema") && json.Unmarshal(value, &schema) == nil && schema["$schema"] != nil {
-					delete(schema, "$schema")
-					value, _ = json.Marshal(schema)
-				}
-				if value != nil {
+			for key, value := range t {
+				switch key {
+				case "title", "description":
 					about[key] = value
+				case "inputSchema", "outputSchema":
+					var schema map[string]json.RawMessage
+					json.Unmarshal(value, &schema)
+					delete(schema, "$schema") // it costs tokens in every chat, and Gemini does not need it
+					about[key] = schema
 				}
 			}
 			tools = append(tools, mcpTool{c, tool, about})
@@ -180,15 +182,13 @@ func openMCP(name string, m mcpServer) ([]mcpTool, error) {
 	}
 }
 
-// read handles what the server sends: answers, and requests and notifications of its own.
+// read hands answers to their calls and answers the server's own requests.
 func (c *mcpClient) read(from io.Reader) {
 	lines := bufio.NewScanner(from)
 	lines.Buffer(nil, 20<<20)
 	for lines.Scan() {
 		var m mcpMessage
-		if json.Unmarshal(lines.Bytes(), &m) != nil {
-			continue // some servers print other text too
-		}
+		json.Unmarshal(lines.Bytes(), &m) // some servers print other text too, which matches no case
 		var id int
 		switch {
 		case m.Method == "ping" && m.ID != nil:
@@ -229,11 +229,7 @@ func (c *mcpClient) call(method string, params object, wait time.Duration) (json
 		c.mu.Unlock()
 	}()
 	// written aside, because a server that stops reading would block the write past the wait
-	sent := make(chan struct{})
-	go func() {
-		c.send(object{"id": id, "method": method, "params": params})
-		close(sent)
-	}()
+	go c.send(object{"id": id, "method": method, "params": params})
 	var m mcpMessage
 	select {
 	case m = <-answer:
@@ -244,11 +240,7 @@ func (c *mcpClient) call(method string, params object, wait time.Duration) (json
 			return nil, c.stopped()
 		}
 	case <-time.After(wait):
-		// a late answer is dropped, because its id is no longer waited for
-		go func() {
-			<-sent
-			c.send(object{"method": "notifications/cancelled", "params": object{"requestId": id, "reason": "geminipc stopped waiting"}})
-		}()
+		go c.send(object{"method": "notifications/cancelled", "params": object{"requestId": id}})
 		return nil, fmt.Errorf("%s did not answer within %.0f seconds. It may have done part of the work", c.name, wait.Seconds())
 	}
 	if m.Error != nil {
@@ -270,13 +262,12 @@ func (c *mcpClient) stopped() error {
 }
 
 // call runs the tool, at most maxWait, and returns its result as the server sent it.
-func (t mcpTool) call(args json.RawMessage) object {
+func (t mcpTool) call(args json.RawMessage) any {
 	logf("TOOL  %s %.200s", t.about["name"], args)
 	if len(args) == 0 || string(args) == "null" {
 		args = json.RawMessage("{}")
 	}
 	raw, err := t.client.call("tools/call", object{"name": t.name, "arguments": args}, maxWait)
-	// raw values keep the server's numbers exact
 	var fields map[string]json.RawMessage
 	if err == nil && (json.Unmarshal(raw, &fields) != nil || fields == nil) {
 		err = fmt.Errorf("%s sent an answer that is not a tool result", t.client.name)
@@ -285,11 +276,7 @@ func (t mcpTool) call(args json.RawMessage) object {
 		logf("Error: %v", err)
 		return object{"content": []object{{"type": "text", "text": "Error: " + err.Error()}}, "isError": true}
 	}
-	result := object{}
-	for key, value := range fields {
-		result[key] = value
-	}
-	return result
+	return raw
 }
 
 // mcpList returns the MCP tools for tools/list, sorted by name.
@@ -300,24 +287,19 @@ func (s *server) mcpList() (list []object) {
 	return list
 }
 
-var notInServerName = regexp.MustCompile(`[^a-z0-9-]`)
-
 // importMCP copies the MCP servers of Antigravity or Gemini CLI once, so later changes there never reach Gemini on the web.
 func importMCP() error {
 	from := homeFile(".gemini", "config", "mcp_config.json")
 	if _, err := os.Stat(from); err != nil {
 		from = homeFile(".gemini", "settings.json")
 	}
-	fmt.Printf("File to copy MCP servers from (Enter for %s): ", from)
+	fmt.Printf("File to copy MCP servers from [%s]: ", from)
 	if input := bufio.NewScanner(os.Stdin); input.Scan() && strings.TrimSpace(input.Text()) != "" {
 		from = strings.Trim(strings.TrimSpace(input.Text()), `"`) // Windows adds quotes when copying a path
 	}
-	servers, skipped, err := readMCPFile(from)
+	servers, err := readMCPFile(from)
 	if err != nil {
 		return err
-	}
-	for _, line := range skipped {
-		fmt.Println(line)
 	}
 	if len(servers) == 0 {
 		return fmt.Errorf("%s has no MCP servers that geminipc can start", from)
@@ -333,15 +315,15 @@ func importMCP() error {
 	if err := s.save(); err != nil {
 		return err
 	}
-	fmt.Printf("Copied: %s\nGemini can use these while geminipc is open. Restart geminipc.\n", strings.Join(slices.Sorted(maps.Keys(servers)), ", "))
+	fmt.Printf("Copied %s. Restart geminipc to let Gemini use them.\n", strings.Join(slices.Sorted(maps.Keys(servers)), ", "))
 	return nil
 }
 
-// readMCPFile returns the programs in a file's mcpServers by cleaned name, and a line for each entry it skipped.
-func readMCPFile(path string) (map[string]mcpServer, []string, error) {
+// readMCPFile returns the programs in a file's mcpServers, and says which entries it skips.
+func readMCPFile(path string) (map[string]mcpServer, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var file struct {
 		MCPServers map[string]struct {
@@ -351,23 +333,23 @@ func readMCPFile(path string) (map[string]mcpServer, []string, error) {
 		}
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
-		return nil, nil, fmt.Errorf("could not read %s. If it has comments, copy its mcpServers part into a new file without them and give that file instead", path)
+		return nil, fmt.Errorf("could not read %s. If it has comments, copy its mcpServers part to a file without them and give that one", path)
 	}
-	servers, skipped := map[string]mcpServer{}, []string(nil)
+	servers := map[string]mcpServer{}
 	for _, name := range slices.Sorted(maps.Keys(file.MCPServers)) {
 		m := file.MCPServers[name]
 		switch {
 		case m.Disabled:
-			skipped = append(skipped, "Skipped "+name+": it is turned off.")
+			fmt.Printf("Skipped %s: it is turned off.\n", name)
 		case m.Command == "":
-			skipped = append(skipped, "Skipped "+name+": it is a web address, not a program on this computer.")
+			fmt.Printf("Skipped %s: it is a web address, not a program.\n", name)
 		default:
 			m.IncludeTools = append(m.IncludeTools, m.EnabledTools...)
 			m.ExcludeTools = append(m.ExcludeTools, m.DisabledTools...)
-			servers[notInServerName.ReplaceAllString(strings.ToLower(name), "-")] = m.mcpServer
+			servers[name] = m.mcpServer
 		}
 	}
-	return servers, skipped, nil
+	return servers, nil
 }
 
 // mcpLine is the start-up line about MCP servers, or nothing when there are none.

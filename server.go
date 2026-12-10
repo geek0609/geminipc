@@ -123,7 +123,7 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *server) answer(m request) object {
+func (s *server) answer(m request) any {
 	switch m.Method {
 	case "initialize":
 		return object{
