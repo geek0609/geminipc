@@ -73,7 +73,7 @@ var stillRunning = regexp.MustCompile(`\[still running as job (\d+)\]$`)
 
 // forward runs a tool on another computer, which logs the details in its own window.
 func (s *server) forward(tool string, a arguments, given map[string]json.RawMessage) (string, error) {
-	logf("ON %s  %s %s", a.Computer, tool, strings.TrimSpace(a.Command+" "+a.Path))
+	logf("ON %s  %s", a.Computer, strings.Join(slices.DeleteFunc([]string{tool, a.Command, a.Path, a.Project}, func(s string) bool { return s == "" }), " "))
 	// main makes the other computer run it itself, even when it has its own list
 	given["computer"] = json.RawMessage(`"main"`)
 	var result struct {

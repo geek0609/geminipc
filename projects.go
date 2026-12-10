@@ -30,6 +30,9 @@ func (s *server) openProject(name string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("there is no project named %s. Projects: %s", name, cmp.Or(strings.Join(names, ", "), "none"))
 	}
+	if _, err := os.Stat(folder); err != nil {
+		return "", err
+	}
 	logf("OPEN  %s", name)
 	answer := fmt.Sprintf("Project %s on this %s: %s\n\n", name, computer, folder)
 	file, rules := rules(folder)
@@ -53,7 +56,7 @@ func rules(folder string) (file, text string) {
 			continue
 		}
 		logf("READ  %s", path)
-		text = visible(string(data[:min(len(data), maxRules)]))
+		text = visible(strings.ToValidUTF8(string(data[:min(len(data), maxRules)]), ""))
 		if len(data) > maxRules {
 			text += "\n[cut here: read the rest with read_file]"
 		}
@@ -77,7 +80,13 @@ func addProject(input *bufio.Scanner) error {
 	if err != nil {
 		return err
 	}
-	base := strings.ToLower(filepath.Base(folder))
+	// a suggestion that goodName accepts, such as my-app for My_App
+	base := strings.Map(func(r rune) rune {
+		if goodName(string(r)) {
+			return r
+		}
+		return '-'
+	}, strings.ToLower(filepath.Base(folder)))
 	for {
 		fmt.Printf("Name for this folder [%s]: ", base)
 		if !input.Scan() {
