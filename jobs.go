@@ -3,8 +3,11 @@ package main
 import (
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -17,6 +20,9 @@ type job struct {
 	id   int
 	done chan struct{}
 	end  string // how it ended, set before done is closed
+
+	command string
+	began   time.Time
 
 	mu  sync.Mutex
 	out []byte
@@ -50,7 +56,7 @@ func startJob(command, folder string) (*job, error) {
 
 	jobsMu.Lock()
 	lastJob++
-	j := &job{id: lastJob, done: make(chan struct{})}
+	j := &job{id: lastJob, command: command, began: time.Now(), done: make(chan struct{})}
 	jobs[j.id] = j
 	jobsMu.Unlock()
 
@@ -69,7 +75,6 @@ func startJob(command, folder string) (*job, error) {
 		close(copied)
 	}()
 	go func() {
-		began := time.Now()
 		cmd.Wait()
 		release()
 		// programs the command left running keep the pipe open, so their output is not awaited for long
@@ -78,10 +83,24 @@ func startJob(command, folder string) (*job, error) {
 		case <-time.After(time.Second):
 		}
 		j.end = fmt.Sprintf("exit code %d", cmd.ProcessState.ExitCode())
-		logf("#%d %s after %.1f s", j.id, j.end, time.Since(began).Seconds())
+		logf("#%d %s after %.1f s", j.id, j.end, time.Since(j.began).Seconds())
 		close(j.done)
 	}()
 	return j, nil
+}
+
+// noJob says which jobs are open, so a new chat can find work that an earlier one started.
+func noJob() string {
+	jobsMu.Lock()
+	defer jobsMu.Unlock()
+	var open []string
+	for _, id := range slices.Sorted(maps.Keys(jobs)) {
+		open = append(open, fmt.Sprintf("%d (%s, %d min)", id, jobs[id].command, int(time.Since(jobs[id].began).Minutes())))
+	}
+	if open == nil {
+		return "no such job, and none are open"
+	}
+	return "no such job. Open jobs: " + strings.Join(open, ", ")
 }
 
 func (j *job) remove() {

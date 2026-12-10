@@ -197,6 +197,21 @@ func TestLeftRunning(t *testing.T) {
 	}
 }
 
+func TestOpenJobs(t *testing.T) {
+	s := startServer(t)
+	if got := callTool(t, s, "check_command", object{"job": 0}); got != "Error: no such job, and none are open" {
+		t.Errorf("got %q", got)
+	}
+	j, err := startJob("echo open", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.report() // collects it, so other tests see no open job
+	if got := callTool(t, s, "check_command", object{"job": 0}); !strings.HasPrefix(got, "Error: no such job. Open jobs: ") || !strings.HasSuffix(got, " (echo open, 0 min)") {
+		t.Errorf("got %q", got)
+	}
+}
+
 func TestLinks(t *testing.T) {
 	s := startServer(t)
 	file := filepath.Join(t.TempDir(), "a b.txt")

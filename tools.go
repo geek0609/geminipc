@@ -72,7 +72,7 @@ func (s *server) tools() []tool {
 			run: func(a arguments) (string, error) {
 				j := findJob(int(a.Job))
 				if j == nil {
-					return "", errors.New("no such job, or its output was already collected")
+					return "", errors.New(noJob())
 				}
 				return j.report(), nil
 			},
