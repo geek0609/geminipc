@@ -62,15 +62,21 @@ func startJob(command, folder string) (*job, error) {
 		j.remove()
 		return nil, err
 	}
+	copied := make(chan struct{})
 	go func() {
 		io.Copy(j, output)
 		output.Close()
+		close(copied)
 	}()
 	go func() {
 		began := time.Now()
 		cmd.Wait()
 		release()
-		time.Sleep(200 * time.Millisecond) // for the last of the output
+		// programs the command left running keep the pipe open, so their output is not awaited for long
+		select {
+		case <-copied:
+		case <-time.After(time.Second):
+		}
 		j.end = fmt.Sprintf("exit code %d", cmd.ProcessState.ExitCode())
 		logf("#%d %s after %.1f s", j.id, j.end, time.Since(began).Seconds())
 		close(j.done)

@@ -10,8 +10,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 const googleRedirect = "https://oauth-redirect.googleusercontent.com/r/project"
@@ -176,6 +178,19 @@ func TestTools(t *testing.T) {
 	}
 	if list := rpc(t, s, "tools/list", object{}); strings.Contains(list, "null") {
 		t.Errorf("the tool list has an empty value: %s", list)
+	}
+}
+
+func TestLeftRunning(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses bash")
+	}
+	s := startServer(t)
+	began := time.Now()
+	// sleep keeps the output pipe open after the command has ended
+	got := callTool(t, s, "run_command", object{"command": "echo hi; sleep 5 &"})
+	if !strings.Contains(got, "hi") || !strings.Contains(got, "[exit code 0]") || time.Since(began) > 3*time.Second {
+		t.Errorf("got %q after %s", got, time.Since(began))
 	}
 }
 
