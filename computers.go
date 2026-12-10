@@ -109,9 +109,14 @@ func (s *server) withComputer(list []tool) []tool {
 		about += " " + name + ": " + s.others[name].About
 	}
 	choice := object{"type": "string", "enum": s.names(), "description": about + " Use full paths there, and pass the same computer to check_command."}
+	// described once, on run_command, because every chat pays for each repeat
+	short := object{"type": "string", "enum": s.names(), "description": "Which computer to use, as described in run_command."}
 	for i := range list {
 		list[i].required = append(list[i].required, "computer")
-		list[i].properties["computer"] = choice
+		list[i].properties["computer"] = short
+		if list[i].name == "run_command" {
+			list[i].properties["computer"] = choice
+		}
 	}
 	return list
 }

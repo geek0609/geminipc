@@ -387,6 +387,9 @@ func TestComputerChoice(t *testing.T) {
 			t.Errorf("tools/list does not say %q", want)
 		}
 	}
+	if n := strings.Count(answer, "Use full paths there"); n != 1 {
+		t.Errorf("the computers are described %d times, want once", n)
+	}
 	if got := shown(many); !strings.Contains(got, "used through the computer argument: desktop, laptop.") {
 		t.Errorf("initialize does not name the other computers: %s", got)
 	}
