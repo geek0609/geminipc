@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -24,6 +26,8 @@ type arguments struct {
 	Content string  `json:"content"`
 	OldText string  `json:"old_text"`
 	NewText string  `json:"new_text"`
+
+	Computer string `json:"computer"` // main, or the name of another computer
 }
 
 type tool struct {
@@ -133,6 +137,14 @@ func (s *server) call(name string, input json.RawMessage) (string, error) {
 		if err := errors.Join(json.Unmarshal(input, &a), json.Unmarshal(input, &given)); err != nil {
 			return "", err
 		}
+	}
+	// before filepath.Abs, which would turn C:\Users into /home/x/C:\Users
+	if a.Computer != "" && a.Computer != "main" {
+		if _, ok := s.others[a.Computer]; !ok {
+			names := append([]string{"main"}, slices.Sorted(maps.Keys(s.others))...)
+			return "", fmt.Errorf("there is no computer named %s. Use one of: %s", a.Computer, strings.Join(names, ", "))
+		}
+		return s.forward(name, a, given)
 	}
 	for _, t := range s.tools() {
 		if t.name != name {

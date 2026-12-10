@@ -170,6 +170,7 @@ func TestTools(t *testing.T) {
 		{"list_files", object{"path": filepath.Dir(file)}, "a b.txt\t11"},
 		{"read_file", object{"path": big}, "over 20 MB"},
 		{"check_command", object{"job": 99}, "no such job"},
+		{"run_command", object{"computer": "laptop", "command": "echo hello"}, "no computer named laptop. Use one of: main"},
 		{"other", object{}, "unknown tool"},
 	} {
 		if got := callTool(t, s, step.tool, step.args); !strings.Contains(got, step.want) {
@@ -215,5 +216,109 @@ func TestLinks(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(file); string(data) != "hello" {
 		t.Errorf("the file was changed to %q", data)
+	}
+}
+
+func TestOtherComputers(t *testing.T) {
+	here, other := startServer(t), startServer(t)
+	other.key = "other key" // or every token would work on both
+	token := other.accessToken()
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		status, text := 200, "out\n[still running as job 3]"
+		switch r.URL.Path {
+		case "/down":
+			w.WriteHeader(530)
+			io.WriteString(w, "<html>1033</html>")
+			return
+		case "/moved": // with a reply that would work, apart from its status
+			w.Header().Set("Location", "/answer")
+			status = 307
+		case "/answer":
+			t.Error("a redirect was followed")
+		case "/huge":
+			text = strings.Repeat("x", 20<<20)
+		case "/record":
+			var m struct {
+				Params struct{ Arguments map[string]string }
+			}
+			json.NewDecoder(r.Body).Decode(&m)
+			if got := r.Header.Get("Authorization"); got != "Bearer "+token {
+				t.Errorf("forwarded %q, not the saved token", got)
+			}
+			if got := m.Params.Arguments; got["computer"] != "main" || got["path"] != `C:\x\a.txt` {
+				t.Errorf("forwarded %v", got)
+			}
+		}
+		reply(w, status, object{"jsonrpc": "2.0", "id": 1, "result": object{"content": []object{{"type": "text", "text": text}}}})
+	}))
+	t.Cleanup(fake.Close)
+	closed := httptest.NewServer(nil)
+	closed.Close()
+	// its own list, so a hop that does not send computer main fails
+	other.others = map[string]otherComputer{"laptop": {URL: closed.URL + "/mcp"}}
+	here.others = map[string]otherComputer{
+		"laptop": {URL: other.base + "/mcp", Token: token},
+		"wrong":  {URL: other.base + "/mcp", Token: here.accessToken()},
+		"closed": {URL: closed.URL + "/mcp", Token: token},
+		"down":   {URL: fake.URL + "/down", Token: token},
+		"moved":  {URL: fake.URL + "/moved", Token: token},
+		"huge":   {URL: fake.URL + "/huge", Token: token},
+		"record": {URL: fake.URL + "/record", Token: token},
+	}
+
+	for _, step := range []struct {
+		tool string
+		args object
+		want string
+	}{
+		{"run_command", object{"computer": "laptop", "command": "echo hi"}, "hi"},
+		{"run_command", object{"computer": "main", "command": "echo hi"}, "hi"},
+		{"run_command", object{"computer": "laptop"}, "Error: command is missing"},
+		{"read_file", object{"computer": "record", "path": `C:\x\a.txt`}, "out\n[still running on record as job 3]"},
+		{"run_command", object{"computer": "wrong", "command": "echo hi"}, "Error: wrong refused the saved token"},
+		{"run_command", object{"computer": "closed", "command": "echo hi"}, "Error: closed is not reachable"},
+		{"run_command", object{"computer": "down", "command": "echo hi"}, "Error: down is not reachable"},
+		{"run_command", object{"computer": "moved", "command": "echo hi"}, "Error: moved is not reachable"},
+		{"run_command", object{"computer": "huge", "command": "echo hi"}, "Error: huge is not reachable"},
+		{"run_command", object{"computer": "nobody", "command": "echo hi"}, "Error: there is no computer named nobody. Use one of: main, closed, down, huge, laptop, moved, record, wrong"},
+	} {
+		var answer struct {
+			Result struct {
+				Content []struct{ Text string }
+				IsError bool
+			}
+		}
+		if err := json.Unmarshal([]byte(rpc(t, here, "tools/call", object{"name": step.tool, "arguments": step.args})), &answer); err != nil {
+			t.Fatal(err)
+		}
+		got := answer.Result.Content[0].Text
+		if !strings.Contains(got, step.want) || answer.Result.IsError != strings.HasPrefix(step.want, "Error") ||
+			strings.Contains(got, "Error: Error") || strings.Contains(got, "<html") {
+			t.Errorf("%v: got %.200q (error %v), want %q", step.args, got, answer.Result.IsError, step.want)
+		}
+	}
+
+	file := filepath.Join(t.TempDir(), "a.txt")
+	up := callTool(t, here, "upload_link", object{"computer": "laptop", "path": file})
+	if resp, body := send(t, "PUT", up, "hello"); !strings.HasPrefix(up, other.base+"/link/") || resp.StatusCode != 201 {
+		t.Fatalf("upload %s: got %d %s", up, resp.StatusCode, body)
+	}
+	down := callTool(t, here, "download_link", object{"computer": "laptop", "path": file})
+	if resp, body := send(t, "GET", down, ""); !strings.HasPrefix(down, other.base+"/link/") || body != "hello" {
+		t.Errorf("download %s: got %d %q", down, resp.StatusCode, body)
+	}
+
+	for address, ok := range map[string]bool{
+		"https://laptop.example.com/mcp":            true,
+		"https://trycloudflare.com.example.com/mcp": true,
+		"http://laptop.example.com/mcp":             false,
+		"laptop.example.com/mcp":                    false,
+		"https:///mcp":                              false,
+		"https://a-b.trycloudflare.com/mcp":         false,
+		"HTTPS://A-B.TryCloudflare.COM./mcp":        false,
+	} {
+		if err := checkURL(address); (err == nil) != ok {
+			t.Errorf("%s: got %v", address, err)
+		}
 	}
 }

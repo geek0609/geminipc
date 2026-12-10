@@ -17,8 +17,9 @@ import (
 )
 
 type server struct {
-	base string // such as https://pc.example.com
-	key  string
+	base   string // such as https://pc.example.com
+	key    string
+	others map[string]otherComputer // other computers that Gemini can use through this one
 
 	mu    sync.Mutex
 	codes map[string]code
