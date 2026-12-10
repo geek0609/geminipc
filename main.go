@@ -22,6 +22,9 @@ const usage = `Usage:
   geminipc update   install the newest version
   geminipc setup    choose again how Gemini reaches this computer
   geminipc reset    replace the client secret, which disconnects Gemini
+  geminipc share    show the line that lets your main computer use this one
+  geminipc add      let Gemini use another computer through this one
+  geminipc remove   stop letting Gemini use another computer
   geminipc version  show the installed version`
 
 var version = "dev" // set when a release is built
@@ -37,6 +40,12 @@ func main() {
 		err = setup()
 	case "reset":
 		err = reset()
+	case "share":
+		err = share()
+	case "add":
+		err = add()
+	case "remove":
+		err = remove()
 	case "version":
 		fmt.Println(version)
 	default:
@@ -71,6 +80,7 @@ func run() error {
 
 	serve := func(base string) {
 		srv := newServer(base, set.Key)
+		srv.others = set.Computers
 		// a header timeout only: longer ones would cut the 80-second waits for output and big downloads.
 		// IdleTimeout -1 keeps idle connections open as before, so cloudflared never sends on one being closed.
 		web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: -1}
@@ -86,7 +96,11 @@ func run() error {
 
 func (s *server) welcome(address string) {
 	folder, _ := os.Getwd()
-	fmt.Printf("\ngeminipc is on. Close this window or press Ctrl+C to stop.\nFolder: %s\n\n", folder)
+	fmt.Printf("\ngeminipc is on. Close this window or press Ctrl+C to stop.\nFolder: %s\n", folder)
+	if len(s.others) > 0 {
+		fmt.Printf("Other computers: %s\n", strings.Join(s.names()[1:], ", "))
+	}
+	fmt.Println()
 	if address == localOnly {
 		fmt.Printf("To connect an app on this computer, use:\n  MCP server URL:  %s/mcp\n  Header:          Authorization: Bearer %s\n\n", s.base, s.accessToken())
 		return
