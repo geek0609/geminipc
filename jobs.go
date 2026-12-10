@@ -120,6 +120,18 @@ func (j *job) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// lastRedraws keeps the last redraw of each line, so progress bars drawn with \r don't fill the output.
+func lastRedraws(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		// \r just before \n ends a Windows line (twice through a terminal), so it is not a redraw
+		if k := strings.LastIndexByte(strings.TrimRight(line, "\r"), '\r'); k >= 0 {
+			lines[i] = line[k+1:]
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // report waits for the command and returns its output since the last report.
 func (j *job) report() string {
 	state := ""
@@ -132,7 +144,7 @@ func (j *job) report() string {
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	out := shorten(string(j.out))
+	out := shorten(lastRedraws(string(j.out)))
 	j.out = nil
 	return out + "\n[" + state + "]"
 }

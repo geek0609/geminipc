@@ -216,6 +216,15 @@ func TestNoTerminal(t *testing.T) {
 	}
 }
 
+func TestRedraws(t *testing.T) {
+	j := &job{done: make(chan struct{}), end: "exit code 0"}
+	close(j.done)
+	j.Write([]byte("get\r\n 10%\r 50%\r100%\r\nok\nwmic\r\r\n 20%\r 30%\r"))
+	if got := j.report(); got != "get\r\n100%\r\nok\nwmic\r\r\n 30%\r\n[exit code 0]" {
+		t.Errorf("got %q", got)
+	}
+}
+
 func TestOpenJobs(t *testing.T) {
 	s := startServer(t)
 	if got := callTool(t, s, "check_command", object{"job": 0}); got != "Error: no such job, and none are open" {
