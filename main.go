@@ -71,7 +71,10 @@ func run() error {
 
 	serve := func(base string) {
 		srv := newServer(base, set.Key)
-		go http.Serve(listener, srv.handler())
+		// a header timeout only: longer ones would cut the 80-second waits for output and big downloads.
+		// IdleTimeout -1 keeps idle connections open as before, so cloudflared never sends on one being closed.
+		web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: -1}
+		go web.Serve(listener)
 		srv.welcome(set.Address)
 	}
 	if set.Address == localOnly {
