@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -320,5 +323,205 @@ func TestOtherComputers(t *testing.T) {
 		if err := checkURL(address); (err == nil) != ok {
 			t.Errorf("%s: got %v", address, err)
 		}
+	}
+}
+
+func TestMain(m *testing.M) {
+	if os.Getenv("GEMINIPC_FAKE_MCP") == "1" {
+		fakeMCP()
+		os.Exit(0)
+	}
+	m.Run()
+}
+
+const fakeSchema = `{"type":"object","properties":{"text":{"type":"string","maxLength":9007199254740993}}}`
+
+// fakeMCP is the MCP server of TestLocalMCP: the test binary run again.
+// It stops with exit code 5 on requests that a strict server would refuse.
+func fakeMCP() {
+	fmt.Println("starting") // not JSON
+	lines := bufio.NewScanner(os.Stdin)
+	answer := func(id json.RawMessage, result object) {
+		data, _ := json.Marshal(object{"jsonrpc": "2.0", "id": id, "result": result})
+		fmt.Printf("%s\n", data)
+	}
+	refuse := func(why string) {
+		fmt.Fprintln(os.Stderr, "refused:", why)
+		os.Exit(5)
+	}
+	tool := func(name string) object { return object{"name": name, "inputSchema": json.RawMessage(fakeSchema)} }
+	initialized, hung, after := false, "", ""
+	for lines.Scan() {
+		var m struct {
+			ID     json.RawMessage
+			Method string
+			Params map[string]json.RawMessage
+		}
+		json.Unmarshal(lines.Bytes(), &m)
+		if m.Method != "" && m.ID != nil && m.Params == nil {
+			refuse("no params")
+		}
+		switch m.Method {
+		case "initialize":
+			if m.Params["protocolVersion"] == nil || m.Params["capabilities"] == nil || m.Params["clientInfo"] == nil {
+				refuse("initialize")
+			}
+			answer(m.ID, object{"protocolVersion": "2025-11-25", "capabilities": object{"tools": object{}}, "serverInfo": object{"name": "fake", "version": "1"}})
+		case "notifications/initialized":
+			initialized = true
+		case "tools/list":
+			if !initialized {
+				refuse("not initialized")
+			}
+			if m.Params["cursor"] != nil {
+				big := tool("big")
+				big["description"] = strings.Repeat("d", 100<<10)
+				answer(m.ID, object{"tools": []object{tool("fail"), tool("hang"), tool("crash"), tool("secret"), big}})
+				continue
+			}
+			// a request of its own, which must be answered before the list
+			fmt.Println(`{"jsonrpc":"2.0","id":"p","method":"ping"}`)
+			if !lines.Scan() || !strings.Contains(lines.Text(), `"result":{}`) {
+				refuse("no answer to ping")
+			}
+			echo := tool("echo")
+			echo["annotations"], echo["_meta"] = object{"readOnlyHint": true}, object{"x": 1}
+			answer(m.ID, object{"tools": []object{echo, tool("x y"), tool("x_y"), tool(strings.Repeat("long", 20))}, "nextCursor": "2"})
+		case "notifications/cancelled":
+			if string(m.Params["requestId"]) == hung {
+				after = " after a cancel"
+			}
+		case "tools/call":
+			var name string
+			var args struct{ Text string }
+			json.Unmarshal(m.Params["name"], &name)
+			if !strings.HasPrefix(string(m.Params["arguments"]), "{") || json.Unmarshal(m.Params["arguments"], &args) != nil {
+				refuse("arguments")
+			}
+			switch name {
+			case "echo":
+				if args.Text == "" {
+					args.Text = os.Getenv("FAKE_VALUE")
+				}
+				answer(m.ID, object{"content": []object{{"type": "text", "text": args.Text + after}}})
+			case "fail":
+				answer(m.ID, object{"content": []object{{"type": "text", "text": "Error: it failed"}}, "isError": true})
+			case "hang":
+				hung = string(m.ID)
+			case "crash":
+				fmt.Fprintln(os.Stderr, "boom")
+				os.Exit(3)
+			}
+		}
+	}
+}
+
+func TestLocalMCP(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GEMINIPC_TEST_VALUE", "from the environment")
+	env := map[string]string{"GEMINIPC_FAKE_MCP": "1", "FAKE_VALUE": "$GEMINIPC_TEST_VALUE"}
+	s := startServer(t)
+	s.mcpTools = startMCP(map[string]mcpServer{
+		"fake":    {Command: exe, Env: env, ExcludeTools: []string{"secret"}},
+		"crasher": {Command: exe, Env: env, IncludeTools: []string{"crash", "echo"}},
+		"gone":    {Command: "geminipc-no-such-program"},
+	})
+	t.Cleanup(func() {
+		// stopped here, because Windows cannot delete a test binary that is still running
+		for _, tool := range s.mcpTools {
+			tool.client.stdin.Close()
+			<-tool.client.out.done
+		}
+	})
+
+	var list struct {
+		Result struct {
+			Tools []struct {
+				Name, Description string
+				InputSchema       json.RawMessage
+				Annotations       map[string]bool
+				Meta              any `json:"_meta"`
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(rpc(t, s, "tools/list", object{})), &list); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range list.Result.Tools {
+		if !strings.HasPrefix(tool.Name, "mcp_") {
+			continue
+		}
+		names = append(names, tool.Name)
+		if string(tool.InputSchema) != fakeSchema || tool.Annotations["readOnlyHint"] || !tool.Annotations["destructiveHint"] || tool.Meta != nil {
+			t.Errorf("%s was listed as %s %v %v", tool.Name, tool.InputSchema, tool.Annotations, tool.Meta)
+		}
+		if tool.Name == "mcp_fake_big" && tool.Description != strings.Repeat("d", 100<<10) {
+			t.Errorf("the long description was changed")
+		}
+	}
+	want := []string{"mcp_crasher_crash", "mcp_crasher_echo", "mcp_fake_big", "mcp_fake_crash", "mcp_fake_echo", "mcp_fake_fail",
+		"mcp_fake_hang", "mcp_fake_" + strings.Repeat("long", 20)[:54], "mcp_fake_x_y"}
+	if !slices.Equal(names, want) {
+		t.Errorf("got %v, want %v", names, want)
+	}
+	if got := rpc(t, s, "initialize", object{}); !strings.Contains(got, "Tools named mcp_") {
+		t.Errorf("the instructions do not mention MCP tools: %s", got)
+	}
+
+	for _, step := range []struct {
+		tool string
+		args object
+		want string
+	}{
+		{"mcp_fake_echo", object{"text": "hi"}, "hi"},
+		{"mcp_fake_echo", nil, "from the environment"},
+		{"mcp_fake_fail", object{}, "Error: it failed"},
+		{"mcp_fake_secret", object{}, "Error: unknown tool"},
+		{"mcp_crasher_fail", object{}, "Error: unknown tool"},
+		{"mcp_crasher_crash", object{}, "Error: crasher stopped (exit code 3): boom. Restart geminipc"},
+		{"mcp_crasher_echo", object{"text": "hi"}, "Error: crasher stopped"},
+	} {
+		var answer struct {
+			Result struct {
+				Content []struct{ Text string }
+				IsError bool
+			}
+		}
+		if err := json.Unmarshal([]byte(rpc(t, s, "tools/call", object{"name": step.tool, "arguments": step.args})), &answer); err != nil {
+			t.Fatal(err)
+		}
+		if got := answer.Result.Content[0].Text; !strings.HasPrefix(got, step.want) || answer.Result.IsError != strings.HasPrefix(step.want, "Error") {
+			t.Errorf("%s %v: got %q (error %v), want %q", step.tool, step.args, got, answer.Result.IsError, step.want)
+		}
+	}
+
+	hang := s.mcpTools["mcp_fake_hang"].client
+	if _, err := hang.call("tools/call", object{"name": "hang", "arguments": object{}}, 200*time.Millisecond); err == nil || !strings.Contains(err.Error(), "fake did not answer") {
+		t.Errorf("hang: got %v", err)
+	}
+	// the cancel is sent aside, so it can reach the server after the next call
+	got := ""
+	for i := 0; i < 100 && got != "hi after a cancel"; i++ {
+		time.Sleep(10 * time.Millisecond)
+		got = callTool(t, s, "mcp_fake_echo", object{"text": "hi"})
+	}
+	if got != "hi after a cancel" {
+		t.Errorf("after a hang: got %q", got)
+	}
+
+	// with no servers, nothing changes
+	var before string
+	for _, none := range []map[string]mcpTool{nil, {}} {
+		plain := startServer(t)
+		plain.mcpTools = none
+		got := rpc(t, plain, "tools/list", object{}) + rpc(t, plain, "initialize", object{})
+		if strings.Contains(got, "mcp_") || before != "" && got != before {
+			t.Errorf("with no MCP servers: %s", got)
+		}
+		before = got
 	}
 }
