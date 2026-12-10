@@ -21,6 +21,8 @@ type server struct {
 	key    string
 	others map[string]otherComputer // other computers that Gemini can use through this one
 
+	projects map[string]string // saved project folders by name
+
 	mu    sync.Mutex
 	codes map[string]code
 }
@@ -136,6 +138,9 @@ func (s *server) answer(m request) object {
 	case "tools/list":
 		var list []object
 		for _, t := range s.tools() {
+			if t.name == "open_project" && len(s.projects) == 0 {
+				continue // still callable, so it can say there are none
+			}
 			list = append(list, t.describe())
 		}
 		return object{"tools": list}

@@ -144,11 +144,16 @@ func tunnel(set settings, local string, connected func(base string)) error {
 // logf shows what Gemini does. Hidden characters are removed and extra lines are indented,
 // so a command cannot disguise itself as something else.
 func logf(format string, a ...any) {
-	text := strings.Map(func(r rune) rune {
+	text := visible(fmt.Sprintf(format, a...))
+	fmt.Println(time.Now().Format("15:04:05") + "  " + strings.ReplaceAll(text, "\n", "\n          "))
+}
+
+// visible removes hidden characters, such as zero-width spaces, and keeps new lines and tabs.
+func visible(text string) string {
+	return strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\t' || unicode.IsGraphic(r) {
 			return r
 		}
 		return -1
-	}, fmt.Sprintf(format, a...))
-	fmt.Println(time.Now().Format("15:04:05") + "  " + strings.ReplaceAll(text, "\n", "\n          "))
+	}, text)
 }
