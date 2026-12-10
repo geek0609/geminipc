@@ -179,8 +179,8 @@ func logf(format string, a ...any) {
 // visible removes hidden characters, such as zero-width spaces, and keeps new lines and tabs.
 func visible(text string) string {
 	return strings.Map(func(r rune) rune {
-		// variation selectors count as graphic but can carry hidden text
-		if r == '\n' || r == '\t' || unicode.IsGraphic(r) && !unicode.Is(unicode.Variation_Selector, r) {
+		// variation selectors and other default-ignorable characters count as graphic but can carry hidden text
+		if r == '\n' || r == '\t' || unicode.IsGraphic(r) && !unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
 			return r
 		}
 		return -1
