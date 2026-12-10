@@ -125,8 +125,7 @@ func (s *server) aboutOthers() string {
 
 // validName accepts lowercase letters, digits and -, but not main.
 func validName(name string) bool {
-	ok, _ := regexp.MatchString(`^[a-z0-9-]+$`, name)
-	return ok && name != "main"
+	return goodName(name) && name != "main"
 }
 
 // share shows the line that "geminipc add" needs on the main computer.

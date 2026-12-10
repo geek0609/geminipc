@@ -26,6 +26,7 @@ type settings struct {
 	Key     string `json:"key"`     // the client secret, tokens and links are made from this
 
 	Computers map[string]otherComputer `json:"computers,omitempty"` // other computers that Gemini can use through this one
+	Projects  map[string]string        `json:"projects,omitempty"`  // folders by name, which Gemini can open
 }
 
 func homeFile(name ...string) string {

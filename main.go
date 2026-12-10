@@ -5,12 +5,14 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -25,6 +27,7 @@ const usage = `Usage:
   geminipc share    show the line that lets your main computer use this one
   geminipc add      let Gemini use another computer through this one
   geminipc remove   stop letting Gemini use another computer
+  geminipc project  let Gemini open this folder as a project
   geminipc version  show the installed version`
 
 var version = "dev" // set when a release is built
@@ -46,6 +49,8 @@ func main() {
 		err = add()
 	case "remove":
 		err = remove()
+	case "project":
+		err = addProject(bufio.NewScanner(os.Stdin))
 	case "version":
 		fmt.Println(version)
 	default:
@@ -81,6 +86,7 @@ func run() error {
 	serve := func(base string) {
 		srv := newServer(base, set.Key)
 		srv.others = set.Computers
+		srv.projects = set.Projects
 		// a header timeout only: longer ones would cut the 80-second waits for output and big downloads.
 		// IdleTimeout -1 keeps idle connections open as before, so cloudflared never sends on one being closed.
 		web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: -1}
@@ -99,6 +105,9 @@ func (s *server) welcome(address string) {
 	fmt.Printf("\ngeminipc is on. Close this window or press Ctrl+C to stop.\nFolder: %s\n", folder)
 	if len(s.others) > 0 {
 		fmt.Printf("Other computers: %s\n", strings.Join(s.names()[1:], ", "))
+	}
+	if len(s.projects) > 0 {
+		fmt.Println("Projects:", strings.Join(slices.Sorted(maps.Keys(s.projects)), ", "))
 	}
 	fmt.Println()
 	if address == localOnly {
@@ -158,11 +167,16 @@ func tunnel(set settings, local string, connected func(base string)) error {
 // logf shows what Gemini does. Hidden characters are removed and extra lines are indented,
 // so a command cannot disguise itself as something else.
 func logf(format string, a ...any) {
-	text := strings.Map(func(r rune) rune {
+	text := visible(fmt.Sprintf(format, a...))
+	fmt.Println(time.Now().Format("15:04:05") + "  " + strings.ReplaceAll(text, "\n", "\n          "))
+}
+
+// visible removes hidden characters, such as zero-width spaces, and keeps new lines and tabs.
+func visible(text string) string {
+	return strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\t' || unicode.IsGraphic(r) {
 			return r
 		}
 		return -1
-	}, fmt.Sprintf(format, a...))
-	fmt.Println(time.Now().Format("15:04:05") + "  " + strings.ReplaceAll(text, "\n", "\n          "))
+	}, text)
 }

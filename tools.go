@@ -24,6 +24,7 @@ type arguments struct {
 	Content string  `json:"content"`
 	OldText string  `json:"old_text"`
 	NewText string  `json:"new_text"`
+	Project string  `json:"project"`
 
 	Computer string `json:"computer"` // main, or the name of another computer
 }
@@ -129,6 +130,10 @@ func (s *server) tools() []tool {
 				}
 				return "Saved", os.WriteFile(a.Path, []byte(strings.Replace(string(data), a.OldText, a.NewText, 1)), 0o644)
 			},
+		}, {
+			name: "open_project", about: "Get a saved project's folder and its AGENTS.md rules. Without a project, list the projects.", readOnly: true,
+			properties: object{"project": text("Project name")},
+			run:        func(a arguments) (string, error) { return s.openProject(a.Project) },
 		},
 	})
 }
