@@ -33,7 +33,8 @@ type settings struct {
 func homeFile(name ...string) string {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		panic(err)
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
 	}
 	return filepath.Join(append([]string{home}, name...)...)
 }
@@ -52,7 +53,9 @@ func readSettings() (s settings, err error) {
 		return s, nil
 	}
 	if err == nil {
-		err = json.Unmarshal(data, &s)
+		if err = json.Unmarshal(data, &s); err != nil {
+			err = fmt.Errorf("could not read %s (%w)", homeFile(".geminipc.json"), err)
+		}
 	}
 	return s, err
 }
@@ -90,7 +93,7 @@ func setup() error {
 	if err := s.save(); err != nil {
 		return err
 	}
-	fmt.Println("Saved. To start, run: geminipc")
+	fmt.Println("Saved. Start geminipc, or restart it if it is open.")
 	return nil
 }
 
@@ -167,10 +170,13 @@ func (s *settings) connectDomain(input *bufio.Scanner) error {
 			}
 			s.Tunnel = name
 		}
-		out, err := exec.Command("cloudflared", "tunnel", "route", "dns", s.Tunnel, address).CombinedOutput()
+		out, err := exec.Command("cloudflared", "tunnel", "--config", os.DevNull, "route", "dns", s.Tunnel, address).CombinedOutput()
 		added := routed.FindSubmatch(out)
 		if err != nil || added == nil {
 			fmt.Printf("That address could not be used:\n%s", out)
+			if strings.Contains(string(out), "neither the ID nor the name") {
+				s.Tunnel = "" // deleted in Cloudflare or made with another account, so the next try makes a new one
+			}
 			continue
 		}
 		full := string(added[1])

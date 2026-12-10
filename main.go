@@ -56,8 +56,11 @@ func main() {
 		err = importMCP()
 	case "version":
 		fmt.Println(version)
-	default:
+	case "help", "-h", "--help":
 		fmt.Println(usage)
+	default:
+		fmt.Fprintln(os.Stderr, usage)
+		os.Exit(2)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Error:", err)
@@ -164,9 +167,9 @@ func tunnel(set settings, local string, connected func(base string)) error {
 	}
 	cmd.Wait()
 	if ready {
-		return errors.New("the tunnel stopped")
+		return errors.New("the tunnel stopped. To connect again, run: geminipc")
 	}
-	return errors.New("the tunnel did not start\n" + output)
+	return errors.New("the tunnel did not start. Check the internet connection, or run geminipc setup to choose again\n" + output)
 }
 
 // logf shows what Gemini does. Hidden characters are removed and extra lines are indented,
