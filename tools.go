@@ -125,10 +125,18 @@ func (s *server) tools() []tool {
 				if err != nil {
 					return "", err
 				}
-				if n := strings.Count(string(data), a.OldText); n != 1 {
+				content := string(data)
+				n := strings.Count(content, a.OldText)
+				// git for Windows checks files out with \r\n, but old_text usually comes with \n
+				if n == 0 && strings.Contains(content, "\r\n") {
+					crlf := strings.NewReplacer("\r\n", "\r\n", "\n", "\r\n") // leaves \r\n that is already there
+					a.OldText, a.NewText = crlf.Replace(a.OldText), crlf.Replace(a.NewText)
+					n = strings.Count(content, a.OldText)
+				}
+				if n != 1 {
 					return "", fmt.Errorf("old_text appears %d times, expected once", n)
 				}
-				return "Saved", os.WriteFile(a.Path, []byte(strings.Replace(string(data), a.OldText, a.NewText, 1)), 0o644)
+				return "Saved", os.WriteFile(a.Path, []byte(strings.Replace(content, a.OldText, a.NewText, 1)), 0o644)
 			},
 		}, {
 			name: "open_project", about: "Get a saved project's folder and its AGENTS.md rules. Without a project, list the projects.", readOnly: true,

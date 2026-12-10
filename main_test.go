@@ -157,6 +157,7 @@ func TestTools(t *testing.T) {
 	s := startServer(t)
 	file := filepath.Join(t.TempDir(), "new folder", "a b.txt")
 	big := filepath.Join(t.TempDir(), "big.txt")
+	crlf := filepath.Join(t.TempDir(), "crlf.txt")
 	if err := os.WriteFile(big, []byte(strings.Repeat("line\n", 5<<20)), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +173,9 @@ func TestTools(t *testing.T) {
 		{"edit_file", object{"path": file, "old_text": "two", "new_text": "2"}, "Saved"},
 		{"edit_file", object{"path": file, "old_text": "two", "new_text": "2"}, "appears 0 times"},
 		{"read_file", object{"path": file, "offset": 2.0, "limit": 1.0}, "2"},
+		{"write_file", object{"path": crlf, "content": "one\r\ntwo\r\nthree"}, "Saved"},
+		{"edit_file", object{"path": crlf, "old_text": "one\ntwo", "new_text": "1\n2\r\n"}, "Saved"},
+		{"read_file", object{"path": crlf}, "1\r\n2\r\n\r\nthree"},
 		{"list_files", object{"path": filepath.Dir(file)}, "a b.txt\t11"},
 		{"read_file", object{"path": big}, "over 20 MB"},
 		{"check_command", object{"job": 99}, "no such job"},
