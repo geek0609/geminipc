@@ -381,6 +381,7 @@ func TestComputerChoice(t *testing.T) {
 	for _, want := range []string{
 		"main: this " + computer + ", using " + shellName + ". desktop: Run a bash command on the Linux PC. laptop: Run a PowerShell command on the Windows PC. Use full paths there",
 		"Run a shell command on the chosen computer.",
+		"open_project",
 	} {
 		if !strings.Contains(answer, want) {
 			t.Errorf("tools/list does not say %q", want)

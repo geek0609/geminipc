@@ -22,6 +22,7 @@ import (
 type otherComputer struct {
 	URL   string `json:"url"`   // such as https://laptop.example.com/mcp
 	Token string `json:"token"` // an access token that the other computer gave out
+	// shortcut: a computer with its own list says only "the chosen computer"; ask for its system if that setup becomes common
 	About string `json:"about"` // its run_command description, which names its system and shell
 }
 

@@ -146,8 +146,8 @@ func (s *server) call(name string, input json.RawMessage) (string, error) {
 			return "", err
 		}
 	}
-	// "" and null count as missing too: job numbers start at 1 on every computer, so a guess could reach the wrong job
-	if a.Computer == "" && given["computer"] != nil && len(s.others) > 0 {
+	// "" and null too: job numbers start at 1 on every computer, so a guess could reach the wrong job
+	if a.Computer == "" && len(s.others) > 0 {
 		return "", errors.New("computer is missing")
 	}
 	// before filepath.Abs, which would turn C:\Users into /home/x/C:\Users
