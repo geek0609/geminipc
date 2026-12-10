@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -83,6 +84,7 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != "POST" {
+		w.Header().Set("Allow", "POST")
 		http.Error(w, "Use POST", 405)
 		return
 	}
@@ -172,24 +174,21 @@ func (s *server) newLink(path, method string) string {
 	return s.base + "/link/" + text + "." + s.sign("link "+text) + "/" + url.PathEscape(filepath.Base(path))
 }
 
-// linkPath returns the file a link is for, or "" if the link is not valid.
-func (s *server) linkPath(r *http.Request, method string) string {
+// linkPath returns the file a link is for, or refuses the link and returns "".
+func (s *server) linkPath(w http.ResponseWriter, r *http.Request, method string) string {
 	text, signature, _ := strings.Cut(r.PathValue("data"), ".")
-	if !same(signature, s.sign("link "+text)) {
-		return ""
-	}
 	data, _ := base64.RawURLEncoding.DecodeString(text)
 	var l link
-	if json.Unmarshal(data, &l) != nil || l.Method != method || l.Until < time.Now().Unix() {
+	if !same(signature, s.sign("link "+text)) || json.Unmarshal(data, &l) != nil || l.Method != method || l.Until < time.Now().Unix() {
+		http.Error(w, "This link has expired or is for another use. Get a new one with download_link or upload_link.", 403)
 		return ""
 	}
 	return l.Path
 }
 
 func (s *server) download(w http.ResponseWriter, r *http.Request) {
-	path := s.linkPath(r, "GET")
+	path := s.linkPath(w, r, "GET")
 	if path == "" {
-		http.Error(w, "This link has expired or does not allow that.", 403)
 		return
 	}
 	file, err := os.Open(path)
@@ -209,9 +208,8 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) upload(w http.ResponseWriter, r *http.Request) {
-	path := s.linkPath(r, "PUT")
+	path := s.linkPath(w, r, "PUT")
 	if path == "" {
-		http.Error(w, "This link has expired or does not allow that.", 403)
 		return
 	}
 	if _, err := os.Stat(path); err == nil && r.Header.Get("X-Replace") == "" {
@@ -233,7 +231,8 @@ func save(path string, from io.Reader) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	file, err := os.Create(path + ".part")
+	// a name of its own, so neither a second upload nor the user's own name.part is touched
+	file, err := os.OpenFile(path+"."+rand.Text()[:8]+".part", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
 		return err
 	}

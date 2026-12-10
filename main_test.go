@@ -254,9 +254,15 @@ func TestOpenJobs(t *testing.T) {
 func TestLinks(t *testing.T) {
 	s := startServer(t)
 	file := filepath.Join(t.TempDir(), "a b.txt")
+	if err := os.WriteFile(file+".part", []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	up := callTool(t, s, "upload_link", object{"path": file})
 	if resp, body := send(t, "PUT", up, "hello"); resp.StatusCode != 201 {
 		t.Fatalf("upload: got %d %s", resp.StatusCode, body)
+	}
+	if data, _ := os.ReadFile(file + ".part"); string(data) != "mine" {
+		t.Errorf("an upload changed the user's .part file to %q", data)
 	}
 	if resp, _ := send(t, "PUT", up, "again"); resp.StatusCode != 409 {
 		t.Errorf("an upload replaced a file without being asked to")
