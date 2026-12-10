@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"cmp"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -58,4 +60,42 @@ func rules(folder string) (file, text string) {
 		return name, text
 	}
 	return "", ""
+}
+
+// goodName reports whether name has only lowercase letters, digits and -.
+func goodName(name string) bool {
+	return name != "" && strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-") == ""
+}
+
+// addProject saves the current folder as a project, under a name the user chooses.
+func addProject(input *bufio.Scanner) error {
+	folder, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	s, err := readSettings()
+	if err != nil {
+		return err
+	}
+	base := strings.ToLower(filepath.Base(folder))
+	for {
+		fmt.Printf("Name for this folder [%s]: ", base)
+		if !input.Scan() {
+			return errors.New("no name was given")
+		}
+		name := cmp.Or(strings.TrimSpace(input.Text()), base)
+		if !goodName(name) {
+			fmt.Println("Use lowercase letters, digits and -.")
+			continue
+		}
+		if s.Projects == nil {
+			s.Projects = map[string]string{}
+		}
+		s.Projects[name] = folder
+		if err := s.save(); err != nil {
+			return err
+		}
+		fmt.Printf("Added %s. Gemini follows its AGENTS.md, so add only folders you trust. Restart geminipc.\n", name)
+		return nil
+	}
 }

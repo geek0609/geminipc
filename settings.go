@@ -24,6 +24,8 @@ type settings struct {
 	Address string `json:"address"` // such as pc.example.com
 	Tunnel  string `json:"tunnel"`  // name of the Cloudflare tunnel for that address
 	Key     string `json:"key"`     // the client secret, tokens and links are made from this
+
+	Projects map[string]string `json:"projects,omitempty"` // folders by name, which Gemini can open
 }
 
 func homeFile(name ...string) string {

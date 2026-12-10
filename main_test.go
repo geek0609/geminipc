@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -364,6 +365,32 @@ func TestProjects(t *testing.T) {
 		got := callTool(t, s, "open_project", step.args)
 		if !strings.Contains(got, step.want) || strings.ContainsAny(got, "\u200b\U000E0041") || strings.Contains(got, "unused") || strings.Contains(got, "parent") {
 			t.Errorf("%v: got %.300q, want %q", step.args, got, step.want)
+		}
+	}
+}
+
+func TestAddProject(t *testing.T) {
+	home, folder := t.TempDir(), filepath.Join(t.TempDir(), "Blog")
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Chdir(folder)
+	if err := addProject(bufio.NewScanner(strings.NewReader("My Blog\n\n"))); err != nil {
+		t.Fatal(err)
+	}
+	s, err := readSettings()
+	if err != nil || len(s.Projects) != 1 || s.Projects["blog"] != folder {
+		t.Errorf("got %v %v", s.Projects, err)
+	}
+	s.Projects = map[string]string{}
+	if data, _ := json.Marshal(s); string(data) != `{"address":"","tunnel":"","key":""}` {
+		t.Errorf("settings without projects changed: %s", data)
+	}
+	for name, ok := range map[string]bool{"blog-2": true, "": false, "Blog": false, "my blog": false, "a_b": false} {
+		if goodName(name) != ok {
+			t.Errorf("%q: got %v", name, !ok)
 		}
 	}
 }

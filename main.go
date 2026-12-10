@@ -5,12 +5,14 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +24,7 @@ const usage = `Usage:
   geminipc update   install the newest version
   geminipc setup    choose again how Gemini reaches this computer
   geminipc reset    replace the client secret, which disconnects Gemini
+  geminipc project  let Gemini open this folder as a project
   geminipc version  show the installed version`
 
 var version = "dev" // set when a release is built
@@ -37,6 +40,8 @@ func main() {
 		err = setup()
 	case "reset":
 		err = reset()
+	case "project":
+		err = addProject(bufio.NewScanner(os.Stdin))
 	case "version":
 		fmt.Println(version)
 	default:
@@ -71,6 +76,7 @@ func run() error {
 
 	serve := func(base string) {
 		srv := newServer(base, set.Key)
+		srv.projects = set.Projects
 		// a header timeout only: longer ones would cut the 80-second waits for output and big downloads.
 		// IdleTimeout -1 keeps idle connections open as before, so cloudflared never sends on one being closed.
 		web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: -1}
@@ -86,7 +92,11 @@ func run() error {
 
 func (s *server) welcome(address string) {
 	folder, _ := os.Getwd()
-	fmt.Printf("\ngeminipc is on. Close this window or press Ctrl+C to stop.\nFolder: %s\n\n", folder)
+	fmt.Printf("\ngeminipc is on. Close this window or press Ctrl+C to stop.\nFolder: %s\n", folder)
+	if len(s.projects) > 0 {
+		fmt.Println("Projects:", strings.Join(slices.Sorted(maps.Keys(s.projects)), ", "))
+	}
+	fmt.Println()
 	if address == localOnly {
 		fmt.Printf("To connect an app on this computer, use:\n  MCP server URL:  %s/mcp\n  Header:          Authorization: Bearer %s\n\n", s.base, s.accessToken())
 		return
