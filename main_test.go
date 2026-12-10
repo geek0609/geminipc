@@ -468,6 +468,9 @@ func TestLocalMCP(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Errorf("got %v, want %v", names, want)
 	}
+	if got := s.mcpLine(); got != "MCP servers: crasher (2 tools), fake (7 tools)\n\n" {
+		t.Errorf("start-up line: %q", got)
+	}
 	if got := rpc(t, s, "initialize", object{}); !strings.Contains(got, "Tools named mcp_") {
 		t.Errorf("the instructions do not mention MCP tools: %s", got)
 	}
@@ -518,10 +521,13 @@ func TestLocalMCP(t *testing.T) {
 	for _, none := range []map[string]mcpTool{nil, {}} {
 		plain := startServer(t)
 		plain.mcpTools = none
-		got := rpc(t, plain, "tools/list", object{}) + rpc(t, plain, "initialize", object{})
+		got := rpc(t, plain, "tools/list", object{}) + rpc(t, plain, "initialize", object{}) + plain.mcpLine()
 		if strings.Contains(got, "mcp_") || before != "" && got != before {
 			t.Errorf("with no MCP servers: %s", got)
 		}
 		before = got
+	}
+	if data, _ := json.Marshal(settings{Address: "a", Tunnel: "b", Key: "c"}); string(data) != `{"address":"a","tunnel":"b","key":"c"}` {
+		t.Errorf("the settings changed: %s", data)
 	}
 }

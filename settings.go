@@ -24,6 +24,8 @@ type settings struct {
 	Address string `json:"address"` // such as pc.example.com
 	Tunnel  string `json:"tunnel"`  // name of the Cloudflare tunnel for that address
 	Key     string `json:"key"`     // the client secret, tokens and links are made from this
+
+	MCPServers map[string]mcpServer `json:"mcpServers,omitempty"` // programs whose MCP tools Gemini may use, by name
 }
 
 func homeFile(name ...string) string {

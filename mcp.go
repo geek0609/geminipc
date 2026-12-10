@@ -293,6 +293,26 @@ func (s *server) mcpList() (list []object) {
 	return list
 }
 
+// mcpLine is the start-up line about MCP servers, or nothing when there are none.
+func (s *server) mcpLine() string {
+	count := map[string]int{}
+	for _, t := range s.mcpTools {
+		count[t.client.name]++
+	}
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(count)) {
+		tools := fmt.Sprintf("%d tools", count[name])
+		if count[name] == 1 {
+			tools = "1 tool"
+		}
+		names = append(names, name+" ("+tools+")")
+	}
+	if names == nil {
+		return ""
+	}
+	return "MCP servers: " + strings.Join(names, ", ") + "\n\n"
+}
+
 // mcpNote is what the instructions add when there are MCP tools.
 func (s *server) mcpNote() string {
 	if len(s.mcpTools) == 0 {

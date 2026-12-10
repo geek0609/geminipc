@@ -68,9 +68,11 @@ func run() error {
 		os.Exit(0)
 	}()
 	defer stopAll()
+	mcpTools := startMCP(set.MCPServers)
 
 	serve := func(base string) {
 		srv := newServer(base, set.Key)
+		srv.mcpTools = mcpTools
 		// a header timeout only: longer ones would cut the 80-second waits for output and big downloads.
 		// IdleTimeout -1 keeps idle connections open as before, so cloudflared never sends on one being closed.
 		web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: -1}
@@ -87,6 +89,7 @@ func run() error {
 func (s *server) welcome(address string) {
 	folder, _ := os.Getwd()
 	fmt.Printf("\ngeminipc is on. Close this window or press Ctrl+C to stop.\nFolder: %s\n\n", folder)
+	fmt.Print(s.mcpLine())
 	if address == localOnly {
 		fmt.Printf("To connect an app on this computer, use:\n  MCP server URL:  %s/mcp\n  Header:          Authorization: Bearer %s\n\n", s.base, s.accessToken())
 		return
