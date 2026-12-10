@@ -28,6 +28,7 @@ const usage = `Usage:
   geminipc add      let Gemini use another computer through this one
   geminipc remove   stop letting Gemini use another computer
   geminipc project  let Gemini open this folder as a project
+  geminipc mcp      copy MCP servers from Antigravity or Gemini CLI
   geminipc version  show the installed version`
 
 var version = "dev" // set when a release is built
@@ -51,6 +52,8 @@ func main() {
 		err = remove()
 	case "project":
 		err = addProject(bufio.NewScanner(os.Stdin))
+	case "mcp":
+		err = importMCP()
 	case "version":
 		fmt.Println(version)
 	default:
@@ -82,11 +85,13 @@ func run() error {
 		os.Exit(0)
 	}()
 	defer stopAll()
+	mcpTools := startMCP(set.MCPServers)
 
 	serve := func(base string) {
 		srv := newServer(base, set.Key)
 		srv.others = set.Computers
 		srv.projects = set.Projects
+		srv.mcpTools = mcpTools
 		// a header timeout only: longer ones would cut the 80-second waits for output and big downloads.
 		web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second}
 		go web.Serve(listener)
@@ -108,6 +113,7 @@ func (s *server) welcome(address string) {
 	if len(s.projects) > 0 {
 		fmt.Println("Projects:", strings.Join(slices.Sorted(maps.Keys(s.projects)), ", "))
 	}
+	fmt.Print(s.mcpLine())
 	fmt.Println()
 	if address == localOnly {
 		fmt.Printf("To connect an app on this computer, use:\n  MCP server URL:  %s/mcp\n  Header:          Authorization: Bearer %s\n\n", s.base, s.accessToken())
