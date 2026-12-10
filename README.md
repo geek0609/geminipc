@@ -36,7 +36,7 @@ The first time, it asks how Gemini should reach your computer:
 | | 1. Your own domain | 2. Temporary address | 3. This computer only |
 |---|---|---|---|
 | **Pros** | The address never changes, so you set up Gemini once | No domain or account needed | Nothing can be reached from the internet |
-| **Cons** | Needs a domain on Cloudflare (the free plan is enough) | The address changes at every start, so you add it to Gemini again each time. Gemini tasks may refuse to download files from it | The Gemini website can't connect. Only for apps on the same computer, such as Gemini CLI |
+| **Cons** | Needs a domain on Cloudflare (the free plan is enough) | The address changes at every start, so you add it to Gemini again each time. Gemini tasks may refuse to download files from it | The Gemini website can't connect. Only for apps on the same computer, such as Antigravity |
 | **Best for** | Everyday use | Trying it out | Local apps |
 
 If you choose your own domain, geminipc opens Cloudflare in your browser to sign in, then asks for an address such as `pc.example.com`. It does the rest.
@@ -57,12 +57,12 @@ The geminipc window shows "Gemini signed in" when it worked.
 Google decides who can add custom apps. It currently [asks for](https://support.google.com/gemini/answer/17209137) a personal account, History turned on, English, and being 18 or over and in the US.
 
 <details>
-<summary>Connecting Gemini CLI instead (choice 3)</summary>
+<summary>Connecting Antigravity instead (choice 3)</summary>
 
-Replace `TOKEN` with the one that geminipc shows:
+Add this to `~/.gemini/config/mcp_config.json`, and replace `TOKEN` with the one that geminipc shows:
 
-```sh
-gemini mcp add --transport http --header "Authorization: Bearer TOKEN" geminipc http://127.0.0.1:3006/mcp
+```json
+{"mcpServers": {"geminipc": {"serverUrl": "http://127.0.0.1:3006/mcp", "headers": {"Authorization": "Bearer TOKEN"}}}}
 ```
 
 </details>
@@ -79,12 +79,37 @@ Open a terminal in the folder you want Gemini to start in, and run `geminipc`. T
 | `geminipc update` | Installs the newest version. geminipc tells you when there is one |
 | `geminipc setup` | Lets you choose again how Gemini reaches your computer |
 | `geminipc reset` | Replaces the client secret, which disconnects Gemini |
+| `geminipc share` | Shows the line that lets your main computer use this one |
+| `geminipc add` | Lets Gemini use another computer through this one |
+| `geminipc remove` | Stops letting Gemini use another computer |
+| `geminipc project` | Lets Gemini open this folder as a project |
+
+## More than one computer
+
+Gemini can use your other computers through the one you connected it to, your main computer. Install geminipc on each of them and choose 1, your own domain, with an address such as `laptop.example.com`.
+
+1. On the other computer, run `geminipc share`. Then run `geminipc` there and keep it open.
+2. On your main computer, run `geminipc add`, paste the line that `share` showed, and choose a name such as `laptop`.
+3. Restart geminipc on your main computer.
+
+Gemini reaches the other computers through your main one, so don't connect Gemini to them directly. Name the computer when you ask, for example:
+
+> @geminipc on laptop, find the PDF I downloaded yesterday and summarize it
+
+## Projects
+
+Run `geminipc project` in a folder, choose a name, and restart geminipc. Gemini can then open the folder by name and follow its AGENTS.md.
+
+To remove a project, delete it from `~/.geminipc.json`.
 
 ## Safety
 
 - **The client secret is the password to your computer.** Don't share it, or screenshots that show it. If someone may have seen it, run `geminipc reset` and restart geminipc.
 - **Gemini can make mistakes**, and text in a file or web page can trick it. Google says Gemini asks you before it changes anything, so read what it asks.
 - **Closing the window** disconnects Gemini and stops its running commands. Programs it opened earlier stay open.
+- **Your main computer's client secret also opens every computer you added to it.**
+- **To cut a computer off from your main one**, run `geminipc reset` on it.
+- **A project's AGENTS.md is text from its folder**, and Gemini follows it, so add only folders you trust.
 
 ## Uninstall
 

@@ -118,7 +118,7 @@ func (s *settings) chooseAddress() error {
 
   3  This computer only
      Nothing is reachable from the internet, but the Gemini website cannot connect.
-     Only for apps on this computer, such as Gemini CLI.
+     Only for apps on this computer, such as Antigravity.
 
 `)
 	input := bufio.NewScanner(os.Stdin)
