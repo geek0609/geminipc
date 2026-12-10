@@ -94,7 +94,7 @@ Gemini can use your other computers through the one you connected it to, your ma
 2. On your main computer, run `geminipc add`, paste the line that `share` showed, and choose a name such as `laptop`.
 3. Restart geminipc on your main computer.
 
-Gemini reaches the other computers through your main one, so don't connect Gemini to them directly. Name the computer when you ask, for example:
+Gemini reaches the other computers through your main one, so don't connect Gemini to them directly. Antigravity connected to your main computer (choice 3) can use the other computers too. Name the computer when you ask, for example:
 
 > @geminipc on laptop, find the PDF I downloaded yesterday and summarize it
 

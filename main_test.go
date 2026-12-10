@@ -470,7 +470,7 @@ func TestComputerChoice(t *testing.T) {
 	if n := strings.Count(answer, "Use full paths on other computers"); n != 1 {
 		t.Errorf("the computers are described %d times, want once", n)
 	}
-	if got := shown(many); !strings.Contains(got, "used through the computer argument: desktop, laptop.") {
+	if got := shown(many); !strings.Contains(got, "used through the computer argument: desktop, laptop. To copy a file between computers, use download_link on one and curl on the other.") {
 		t.Errorf("initialize does not name the other computers: %s", got)
 	}
 
