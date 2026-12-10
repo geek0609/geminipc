@@ -13,7 +13,7 @@ import (
 )
 
 // Gemini signs in with the client ID and secret that the user enters in its form.
-// The sign-in page approves by itself: its codes only go to Google and are useless without the client secret.
+// The sign-in page approves by itself: anyone can get a code, but it is useless without the client secret. It redirects only to Google.
 
 const (
 	clientID = "geminipc"
@@ -52,7 +52,7 @@ func (s *server) authorize(w http.ResponseWriter, r *http.Request) {
 	if err != nil || !google.MatchString(redirect) || q.Get("client_id") != clientID || q.Get("response_type") != "code" ||
 		challenge != "" && q.Get("code_challenge_method") != "S256" {
 		logf("Sign-in refused: unexpected client ID, return address or method")
-		http.Error(w, "This sign-in request is not valid. Check the client ID.", 400)
+		http.Error(w, "This sign-in request is not valid. Check that the client ID is "+clientID+" and that you are connecting from Gemini.", 400)
 		return
 	}
 	id := rand.Text()

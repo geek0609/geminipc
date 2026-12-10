@@ -91,6 +91,7 @@ func TestSignIn(t *testing.T) {
 		{"other", googleRedirect},
 		{clientID, "https://evil.example/r/project"},
 		{clientID, "https://oauth-redirect.googleusercontent.com.evil.example/r/project"},
+		{clientID, "https://evil.example/?" + googleRedirect},
 	} {
 		if status, _ := authorizeAs(t, s, bad[0], bad[1]); status != 400 {
 			t.Errorf("%v: got %d, want 400", bad, status)
@@ -105,7 +106,11 @@ func TestSignIn(t *testing.T) {
 		}
 		return f
 	}
-	for _, bad := range []url.Values{form("client_secret", "wrong"), form("client_secret", ""), form("code_verifier", "wrong"), form("code", "wrong"), form("redirect_uri", "https://other.example")} {
+	s.mu.Lock()
+	s.codes["old"] = code{googleRedirect, "", time.Now().Add(-time.Second)}
+	s.mu.Unlock()
+	for _, bad := range []url.Values{form("client_secret", "wrong"), form("client_secret", ""), form("code_verifier", "wrong"), form("code", "wrong"), form("code", "old"),
+		form("redirect_uri", "https://other.example"), {"grant_type": {"refresh_token"}, "refresh_token": {"wrong"}}} {
 		if status, _ := askToken(t, s, bad); status == 200 {
 			t.Errorf("accepted %v", bad)
 		}
@@ -124,8 +129,14 @@ func TestSignIn(t *testing.T) {
 		t.Fatalf("refresh: got %d %v", status, token)
 	}
 
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte(clientID+":"+s.sign("client secret")))
+	if resp, _ := send(t, "POST", s.base+"/oauth/token", "grant_type=refresh_token&refresh_token="+token["refresh_token"].(string),
+		"Content-Type", "application/x-www-form-urlencoded", "Authorization", basic); resp.StatusCode != 200 {
+		t.Errorf("client_secret_basic: got %d", resp.StatusCode)
+	}
+
 	ping := `{"jsonrpc":"2.0","id":1,"method":"ping"}`
-	for header, want := range map[string]int{"Bearer " + token["access_token"].(string): 200, "Bearer 99999999999.forged": 401, "Bearer 99999999999": 401, "": 401} {
+	for header, want := range map[string]int{"Bearer " + token["access_token"].(string): 200, "Bearer 99999999999.forged": 401, "Bearer 99999999999": 401, "": 401, "Bearer 1." + s.sign("access 1"): 401} {
 		if resp, _ := send(t, "POST", s.base+"/mcp", ping, "Authorization", header); resp.StatusCode != want {
 			t.Errorf("%q: got %d, want %d", header, resp.StatusCode, want)
 		}
