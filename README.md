@@ -83,6 +83,8 @@ Open a terminal in the folder you want Gemini to start in, and run `geminipc`. T
 | `geminipc add` | Lets Gemini use another computer through this one |
 | `geminipc remove` | Stops letting Gemini use another computer |
 | `geminipc project` | Lets Gemini open this folder as a project |
+| `geminipc mcp` | Lets Gemini use the MCP servers you added to Antigravity or Gemini CLI |
+| `geminipc version` | Shows the installed version |
 
 ## More than one computer
 
@@ -102,14 +104,20 @@ Run `geminipc project` in a folder, choose a name, and restart geminipc. Gemini 
 
 To remove a project, delete it from `~/.geminipc.json`.
 
+## MCP servers
+
+Run `geminipc mcp` to copy the MCP servers you use in Antigravity or Gemini CLI, then restart geminipc. Gemini can then use their tools too. It copies them once, so run it again after you change them there.
+
+To remove one, delete it from `~/.geminipc.json`.
+
 ## Safety
 
 - **The client secret is the password to your computer.** Don't share it, or screenshots that show it. If someone may have seen it, run `geminipc reset` and restart geminipc.
 - **Gemini can make mistakes**, and text in a file or web page can trick it. Google says Gemini asks you before it changes anything, so read what it asks.
 - **Closing the window** disconnects Gemini and stops its running commands. Programs it opened earlier stay open.
-- **Your main computer's client secret also opens every computer you added to it.**
-- **To cut a computer off from your main one**, run `geminipc reset` on it.
+- **Your main computer's client secret also opens every computer you added to it.** To cut one off, run `geminipc reset` on it.
 - **A project's AGENTS.md is text from its folder**, and Gemini follows it, so add only folders you trust.
+- **MCP servers run as you.** Write tokens in their `env` as `$NAME`, so they are read from your environment and stay out of `~/.geminipc.json`.
 
 ## Uninstall
 

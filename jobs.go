@@ -95,7 +95,8 @@ func noJob() string {
 	defer jobsMu.Unlock()
 	var open []string
 	for _, id := range slices.Sorted(maps.Keys(jobs)) {
-		open = append(open, fmt.Sprintf("%d (%s, %d min)", id, jobs[id].command, int(time.Since(jobs[id].began).Minutes())))
+		first, _, _ := strings.Cut(jobs[id].command, "\n") // a heredoc would otherwise come back whole
+		open = append(open, fmt.Sprintf("%d (%.60s, %d min)", id, first, int(time.Since(jobs[id].began).Minutes())))
 	}
 	if open == nil {
 		return "no such job, and none are open"

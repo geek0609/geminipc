@@ -144,7 +144,7 @@ func tunnel(set settings, local string, connected func(base string)) error {
 		return err
 	}
 	if _, err := start(cmd); err != nil {
-		return fmt.Errorf("could not start cloudflared: %w", err)
+		return fmt.Errorf("could not start cloudflared (%w). To install it, run the install command from the README again", err)
 	}
 	output, ready := "", false
 	for lines := bufio.NewReader(stderr); err == nil; {

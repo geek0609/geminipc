@@ -185,7 +185,9 @@ func (s *settings) connectDomain(input *bufio.Scanner) error {
 func cloudflared(args ...string) error {
 	cmd := exec.Command("cloudflared", args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Run(); errors.Is(err, exec.ErrNotFound) {
+		return errors.New("cloudflared is not installed. To install it, run the install command from the README again")
+	} else if err != nil {
 		return fmt.Errorf("cloudflared %s: %w", strings.Join(args, " "), err)
 	}
 	return nil

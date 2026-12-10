@@ -258,7 +258,7 @@ func (c *mcpClient) stopped() error {
 	if last != "" {
 		last = ": " + last
 	}
-	return fmt.Errorf("%s stopped (%s)%.500s. Restart geminipc to start it again", c.name, c.out.end, last)
+	return fmt.Errorf("%s stopped (%s)%.500s. Restart geminipc to try again", c.name, c.out.end, last)
 }
 
 // call runs the tool, at most maxWait, and returns its result as the server sent it.
@@ -333,7 +333,7 @@ func readMCPFile(path string) (map[string]mcpServer, error) {
 		}
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
-		return nil, fmt.Errorf("could not read %s. If it has comments, copy its mcpServers part to a file without them and give that one", path)
+		return nil, fmt.Errorf("could not read %s (%w). If it has comments, copy its mcpServers part to a file without them and give that one", path, err)
 	}
 	servers := map[string]mcpServer{}
 	for _, name := range slices.Sorted(maps.Keys(file.MCPServers)) {

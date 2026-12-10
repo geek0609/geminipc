@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 )
 
 // otherComputer is another computer running geminipc that Gemini can use through this one.
@@ -108,7 +107,7 @@ func (s *server) withComputer(list []tool) []tool {
 	for _, name := range s.names()[1:] {
 		about += " " + name + ": " + s.others[name].About
 	}
-	choice := object{"type": "string", "enum": s.names(), "description": about + " Use full paths there, and pass the same computer to check_command."}
+	choice := object{"type": "string", "enum": s.names(), "description": about + " Use full paths on other computers, and pass the same computer to check_command."}
 	// described once, on run_command, because every chat pays for each repeat
 	short := object{"type": "string", "enum": s.names(), "description": "Which computer to use, as described in run_command."}
 	for i := range list {
@@ -144,8 +143,8 @@ func share() error {
 		return errors.New("other computers can only reach this one at an address that never changes. Run geminipc setup, choose 1, then try again")
 	}
 	fmt.Printf("To let Gemini use this computer through your main one, run \"geminipc add\" there and paste:\n\n  https://%s/mcp %s\n\n"+
-		"This line is a password to this computer and works for a year. To cancel it, run: geminipc reset\n"+
-		"Then start geminipc here and keep it open.\n", s.Address, newServer("", s.Key).accessToken())
+		"Then start geminipc here and keep it open.\n"+
+		"This line is a password to this computer and works for a year. To cancel it, run: geminipc reset\n", s.Address, newServer("", s.Key).accessToken())
 	return nil
 }
 
@@ -204,7 +203,7 @@ func checkComputer(name string, c otherComputer) (string, error) {
 	}
 	for _, t := range list.Tools {
 		// it is shown in this window and to Gemini, so it may not hide anything
-		if t.Name == "run_command" && !strings.ContainsFunc(t.Description, func(r rune) bool { return !unicode.IsGraphic(r) }) {
+		if t.Name == "run_command" && t.Description == visible(t.Description) && !strings.ContainsAny(t.Description, "\n\t") {
 			return t.Description, nil
 		}
 	}
