@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -172,14 +173,26 @@ func listFiles(path string) (string, error) {
 	return shorten(out.String()), nil
 }
 
+// shortcut: bigger files are refused, not paged; read lines as a stream if Gemini needs to page through them
+const maxRead = 20 << 20
+
 func readFile(path string, offset, limit int) (string, error) {
 	logf("READ  %s", path)
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	// one byte past the limit shows a file is too big; the size from Stat is 0 for devices and /proc files
+	data, err := io.ReadAll(io.LimitReader(file, maxRead+1))
 	if err != nil {
 		return "", err
 	}
 	if bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
-		return fmt.Sprintf("This is a binary file (%d bytes). Use download_link to get it.", len(data)), nil
+		return "This is a binary file. Use download_link to get it.", nil
+	}
+	if len(data) > maxRead {
+		return "", fmt.Errorf("this file is over %d MB, so use run_command to search it or read part of it", maxRead>>20)
 	}
 	lines := strings.Split(string(data), "\n")
 	lines = lines[min(max(offset-1, 0), len(lines)):]

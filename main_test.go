@@ -149,6 +149,10 @@ func callTool(t *testing.T, s *server, name string, args object) string {
 func TestTools(t *testing.T) {
 	s := startServer(t)
 	file := filepath.Join(t.TempDir(), "new folder", "a b.txt")
+	big := filepath.Join(t.TempDir(), "big.txt")
+	if err := os.WriteFile(big, []byte(strings.Repeat("line\n", 5<<20)), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, step := range []struct {
 		tool string
 		args object
@@ -162,6 +166,7 @@ func TestTools(t *testing.T) {
 		{"edit_file", object{"path": file, "old_text": "two", "new_text": "2"}, "appears 0 times"},
 		{"read_file", object{"path": file, "offset": 2.0, "limit": 1.0}, "2"},
 		{"list_files", object{"path": filepath.Dir(file)}, "a b.txt\t11"},
+		{"read_file", object{"path": big}, "over 20 MB"},
 		{"check_command", object{"job": 99}, "no such job"},
 		{"other", object{}, "unknown tool"},
 	} {
