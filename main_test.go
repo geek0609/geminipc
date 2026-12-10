@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -529,5 +530,32 @@ func TestLocalMCP(t *testing.T) {
 	}
 	if data, _ := json.Marshal(settings{Address: "a", Tunnel: "b", Key: "c"}); string(data) != `{"address":"a","tunnel":"b","key":"c"}` {
 		t.Errorf("the settings changed: %s", data)
+	}
+}
+
+func TestMCPImport(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcp_config.json")
+	if err := os.WriteFile(path, []byte(`{"theme": "dark", "mcpServers": {
+		"My Files": {"command": "npx", "args": ["-y", "files"], "env": {"TOKEN": "$FILES_TOKEN"}, "cwd": "/tmp", "trust": true, "excludeTools": ["delete"]},
+		"notes": {"command": "notes", "enabledTools": ["read"], "disabledTools": ["wipe"], "timeout": 5},
+		"off": {"command": "off", "disabled": true},
+		"web": {"httpUrl": "https://example.com/mcp", "headers": {"Authorization": "Bearer x"}}
+	}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	servers, skipped, err := readMCPFile(path)
+	want := map[string]mcpServer{
+		"my-files": {Command: "npx", Args: []string{"-y", "files"}, Env: map[string]string{"TOKEN": "$FILES_TOKEN"}, Cwd: "/tmp", ExcludeTools: []string{"delete"}},
+		"notes":    {Command: "notes", IncludeTools: []string{"read"}, ExcludeTools: []string{"wipe"}},
+	}
+	if err != nil || !reflect.DeepEqual(servers, want) {
+		t.Errorf("got %+v %v", servers, err)
+	}
+	if got := strings.Join(skipped, "\n"); got != "Skipped off: it is turned off.\nSkipped web: it is a web address, not a program on this computer." {
+		t.Errorf("skipped: %q", got)
+	}
+	os.WriteFile(path, []byte("{\n  // a comment\n  \"mcpServers\": {}\n}"), 0o600)
+	if _, _, err := readMCPFile(path); err == nil || !strings.Contains(err.Error(), "If it has comments") {
+		t.Errorf("a file with comments: got %v", err)
 	}
 }

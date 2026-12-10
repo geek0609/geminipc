@@ -22,6 +22,7 @@ const usage = `Usage:
   geminipc update   install the newest version
   geminipc setup    choose again how Gemini reaches this computer
   geminipc reset    replace the client secret, which disconnects Gemini
+  geminipc mcp      copy MCP servers from Antigravity or Gemini CLI
   geminipc version  show the installed version`
 
 var version = "dev" // set when a release is built
@@ -37,6 +38,8 @@ func main() {
 		err = setup()
 	case "reset":
 		err = reset()
+	case "mcp":
+		err = importMCP()
 	case "version":
 		fmt.Println(version)
 	default:

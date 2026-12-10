@@ -293,6 +293,76 @@ func (s *server) mcpList() (list []object) {
 	return list
 }
 
+var notInServerName = regexp.MustCompile(`[^a-z0-9-]`)
+
+// importMCP copies the MCP servers of Antigravity or Gemini CLI once, so later changes there never reach Gemini on the web.
+func importMCP() error {
+	from := homeFile(".gemini", "config", "mcp_config.json")
+	if _, err := os.Stat(from); err != nil {
+		from = homeFile(".gemini", "settings.json")
+	}
+	fmt.Printf("File to copy MCP servers from (Enter for %s): ", from)
+	if input := bufio.NewScanner(os.Stdin); input.Scan() && strings.TrimSpace(input.Text()) != "" {
+		from = strings.Trim(strings.TrimSpace(input.Text()), `"`) // Windows adds quotes when copying a path
+	}
+	servers, skipped, err := readMCPFile(from)
+	if err != nil {
+		return err
+	}
+	for _, line := range skipped {
+		fmt.Println(line)
+	}
+	if len(servers) == 0 {
+		return fmt.Errorf("%s has no MCP servers that geminipc can start", from)
+	}
+	s, err := readSettings()
+	if err != nil {
+		return err
+	}
+	if s.MCPServers == nil {
+		s.MCPServers = map[string]mcpServer{}
+	}
+	maps.Copy(s.MCPServers, servers)
+	if err := s.save(); err != nil {
+		return err
+	}
+	fmt.Printf("Copied: %s\nGemini can use these while geminipc is open. Restart geminipc.\n", strings.Join(slices.Sorted(maps.Keys(servers)), ", "))
+	return nil
+}
+
+// readMCPFile returns the programs in a file's mcpServers by cleaned name, and a line for each entry it skipped.
+func readMCPFile(path string) (map[string]mcpServer, []string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	var file struct {
+		MCPServers map[string]struct {
+			mcpServer
+			Disabled                    bool
+			EnabledTools, DisabledTools []string // Antigravity's names for includeTools and excludeTools
+		}
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		return nil, nil, fmt.Errorf("could not read %s. If it has comments, copy its mcpServers part into a new file without them and give that file instead", path)
+	}
+	servers, skipped := map[string]mcpServer{}, []string(nil)
+	for _, name := range slices.Sorted(maps.Keys(file.MCPServers)) {
+		m := file.MCPServers[name]
+		switch {
+		case m.Disabled:
+			skipped = append(skipped, "Skipped "+name+": it is turned off.")
+		case m.Command == "":
+			skipped = append(skipped, "Skipped "+name+": it is a web address, not a program on this computer.")
+		default:
+			m.IncludeTools = append(m.IncludeTools, m.EnabledTools...)
+			m.ExcludeTools = append(m.ExcludeTools, m.DisabledTools...)
+			servers[notInServerName.ReplaceAllString(strings.ToLower(name), "-")] = m.mcpServer
+		}
+	}
+	return servers, skipped, nil
+}
+
 // mcpLine is the start-up line about MCP servers, or nothing when there are none.
 func (s *server) mcpLine() string {
 	count := map[string]int{}
