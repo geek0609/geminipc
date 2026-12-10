@@ -225,9 +225,10 @@ func readFile(path string, offset, limit int) (string, error) {
 	return shorten(strings.Join(lines, "\n")), nil
 }
 
+// shorten keeps the start and end of long output: about 6,000 tokens, so one result never fills a free plan's 32k
 func shorten(s string) string {
-	if len(s) <= 60000 {
+	if len(s) <= 24000 {
 		return s
 	}
-	return fmt.Sprintf("%s\n[... %d bytes cut ...]\n%s", s[:30000], len(s)-60000, s[len(s)-30000:])
+	return fmt.Sprintf("%s\n[... %d bytes cut ...]\n%s", s[:12000], len(s)-24000, s[len(s)-12000:])
 }
