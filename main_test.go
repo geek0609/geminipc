@@ -169,6 +169,11 @@ func TestTools(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "new folder", "a b.txt")
 	big := filepath.Join(t.TempDir(), "big.txt")
 	crlf := filepath.Join(t.TempDir(), "crlf.txt")
+	long := filepath.Join(t.TempDir(), "long.txt")
+	missing := filepath.Join(t.TempDir(), "missing")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	if err := os.WriteFile(big, []byte(strings.Repeat("line\n", 5<<20)), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -180,6 +185,7 @@ func TestTools(t *testing.T) {
 		{"run_command", object{"command": "echo hello"}, "hello"},
 		{"run_command", object{"command": "exit 3"}, "[exit code 3]"},
 		{"run_command", object{}, "command is missing"},
+		{"run_command", object{"command": "echo hello", "cwd": missing}, missing},
 		{"write_file", object{"path": file, "content": "one\ntwo\nthree"}, "Saved"},
 		{"edit_file", object{"path": file, "old_text": "two", "new_text": "2"}, "Saved"},
 		{"edit_file", object{"path": file, "old_text": "two", "new_text": "2"}, "appears 0 times"},
@@ -187,6 +193,13 @@ func TestTools(t *testing.T) {
 		{"write_file", object{"path": crlf, "content": "one\r\ntwo\r\nthree"}, "Saved"},
 		{"edit_file", object{"path": crlf, "old_text": "one\ntwo", "new_text": "1\n2\r\n"}, "Saved"},
 		{"read_file", object{"path": crlf}, "1\r\n2\r\n\r\nthree"},
+		{"edit_file", object{"path": crlf, "old_text": "three", "new_text": "3\n4"}, "Saved"},
+		{"read_file", object{"path": crlf}, "\r\n3\r\n4"},
+		{"write_file", object{"path": "~/tilde.txt", "content": "in home"}, "Saved"},
+		{"read_file", object{"path": filepath.Join(home, "tilde.txt")}, "in home"},
+		{"write_file", object{"path": long, "content": strings.Repeat("line\n", 10000)}, "Saved"},
+		{"read_file", object{"path": long}, "\n[to read the cut part, use offset 2401]"},
+		{"read_file", object{"path": long, "offset": 500.0}, "\n[to read the cut part, use offset 2900]"},
 		{"list_files", object{"path": filepath.Dir(file)}, "a b.txt\t11"},
 		{"read_file", object{"path": big}, "over 20 MB"},
 		{"check_command", object{"job": 99}, "no such job"},
@@ -246,8 +259,32 @@ func TestOpenJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer j.report() // collects it, so other tests see no open job
-	if got := callTool(t, s, "check_command", object{"job": 0}); !strings.HasPrefix(got, "Error: no such job. Open jobs: ") || !strings.HasSuffix(got, " (echo open, 0 min)") {
+	<-j.done
+	if got := callTool(t, s, "check_command", object{"job": 0}); !strings.HasPrefix(got, "Error: no such job. Open jobs: ") || !strings.HasSuffix(got, " (echo open, exit code 0)") {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestKilled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses bash")
+	}
+	j, err := startJob("kill -9 $$", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := j.report(); !strings.HasSuffix(got, "[signal: killed]") {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestListLink(t *testing.T) {
+	folder := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(folder, "link")); err != nil {
+		t.Skip(err) // Windows lets only admins and developer mode make links
+	}
+	if got, err := listFiles(folder); got != "link/\n" || err != nil {
+		t.Errorf("got %q, %v", got, err)
 	}
 }
 

@@ -128,13 +128,13 @@ func (s *server) tools() []tool {
 				content := string(data)
 				n := strings.Count(content, a.OldText)
 				// git for Windows checks files out with \r\n, but old_text usually comes with \n
-				if n == 0 && strings.Contains(content, "\r\n") {
+				if strings.Contains(content, "\r\n") && (n == 0 || !strings.Contains(a.OldText, "\n")) {
 					crlf := strings.NewReplacer("\r\n", "\r\n", "\n", "\r\n") // leaves \r\n that is already there
 					a.OldText, a.NewText = crlf.Replace(a.OldText), crlf.Replace(a.NewText)
 					n = strings.Count(content, a.OldText)
 				}
 				if n != 1 {
-					return "", fmt.Errorf("old_text appears %d times, expected once", n)
+					return "", fmt.Errorf("old_text appears %d times, not once. Copy it exactly from the file, with enough lines to be unique", n)
 				}
 				return "Saved", os.WriteFile(a.Path, []byte(strings.Replace(content, a.OldText, a.NewText, 1)), 0o644)
 			},
@@ -174,6 +174,12 @@ func (s *server) call(name string, input json.RawMessage) (string, error) {
 				return "", errors.New(field + " is missing")
 			}
 		}
+		// Go does not expand ~, so ~/a.txt would make a folder named ~
+		if rest, ok := strings.CutPrefix(a.Path, "~"); ok && (rest == "" || os.IsPathSeparator(rest[0])) {
+			if home, err := os.UserHomeDir(); err == nil {
+				a.Path = home + rest
+			}
+		}
 		path, err := filepath.Abs(a.Path)
 		if err != nil {
 			return "", err
@@ -192,9 +198,19 @@ func listFiles(path string) (string, error) {
 	}
 	var out strings.Builder
 	for _, e := range entries {
-		if e.IsDir() {
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		// a link, or a junction on Windows, is listed as what it points to
+		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			if target, err := os.Stat(filepath.Join(path, e.Name())); err == nil {
+				info = target
+			}
+		}
+		if info.IsDir() {
 			fmt.Fprintf(&out, "%s/\n", e.Name())
-		} else if info, err := e.Info(); err == nil {
+		} else {
 			fmt.Fprintf(&out, "%s\t%d\n", e.Name(), info.Size())
 		}
 	}
@@ -225,12 +241,21 @@ func readFile(path string, offset, limit int) (string, error) {
 	if len(data) > maxRead {
 		return "", fmt.Errorf("this file is over %d MB, so use run_command to search it or read part of it", maxRead>>20)
 	}
-	lines := strings.Split(string(data), "\n")
-	lines = lines[min(max(offset-1, 0), len(lines)):]
-	if limit > 0 {
-		lines = lines[:min(limit, len(lines))]
+	text := string(data)
+	if offset > 1 || limit > 0 {
+		lines := strings.Split(text, "\n")
+		lines = lines[min(max(offset-1, 0), len(lines)):]
+		if limit > 0 {
+			lines = lines[:min(limit, len(lines))]
+		}
+		text = strings.Join(lines, "\n")
 	}
-	return shorten(strings.Join(lines, "\n")), nil
+	cut := shorten(text)
+	// paging is by line, so say where the cut part starts, unless it starts inside the first line
+	if n := strings.Count(text[:min(len(text), 12000)], "\n"); cut != text && n > 0 {
+		cut += fmt.Sprintf("\n[to read the cut part, use offset %d]", max(offset, 1)+n)
+	}
+	return cut, nil
 }
 
 // shorten keeps the start and end of long output: about 6,000 tokens, so one result never fills a free plan's 32k
