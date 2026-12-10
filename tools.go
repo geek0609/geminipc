@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 )
 
@@ -52,7 +50,12 @@ func number(about string) object { return object{"type": "number", "description"
 func (s *server) tools() []tool {
 	folder, _ := os.Getwd()
 	path := text("Full path, or relative to " + folder)
-	return []tool{
+	// with other computers each call picks one, so the descriptions name no system or shell
+	computer, shellName := computer, shellName
+	if len(s.others) > 0 {
+		computer, shellName = "chosen computer", "shell"
+	}
+	return s.withComputer([]tool{
 		{
 			name: "run_command", about: "Run a " + shellName + " command on the " + computer + ".",
 			required: []string{"command"}, properties: object{"command": text(shellName + " command"), "cwd": text("Working folder")},
@@ -127,7 +130,7 @@ func (s *server) tools() []tool {
 				return "Saved", os.WriteFile(a.Path, []byte(strings.Replace(string(data), a.OldText, a.NewText, 1)), 0o644)
 			},
 		},
-	}
+	})
 }
 
 func (s *server) call(name string, input json.RawMessage) (string, error) {
@@ -138,11 +141,14 @@ func (s *server) call(name string, input json.RawMessage) (string, error) {
 			return "", err
 		}
 	}
+	// "" and null count as missing too: job numbers start at 1 on every computer, so a guess could reach the wrong job
+	if a.Computer == "" && given["computer"] != nil && len(s.others) > 0 {
+		return "", errors.New("computer is missing")
+	}
 	// before filepath.Abs, which would turn C:\Users into /home/x/C:\Users
 	if a.Computer != "" && a.Computer != "main" {
 		if _, ok := s.others[a.Computer]; !ok {
-			names := append([]string{"main"}, slices.Sorted(maps.Keys(s.others))...)
-			return "", fmt.Errorf("there is no computer named %s. Use one of: %s", a.Computer, strings.Join(names, ", "))
+			return "", fmt.Errorf("there is no computer named %s. Use one of: %s", a.Computer, strings.Join(s.names(), ", "))
 		}
 		return s.forward(name, a, given)
 	}

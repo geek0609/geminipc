@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -171,6 +172,7 @@ func TestTools(t *testing.T) {
 		{"read_file", object{"path": big}, "over 20 MB"},
 		{"check_command", object{"job": 99}, "no such job"},
 		{"run_command", object{"computer": "laptop", "command": "echo hello"}, "no computer named laptop. Use one of: main"},
+		{"run_command", object{"computer": "main", "command": "echo hello"}, "hello"},
 		{"other", object{}, "unknown tool"},
 	} {
 		if got := callTool(t, s, step.tool, step.args); !strings.Contains(got, step.want) {
@@ -319,6 +321,69 @@ func TestOtherComputers(t *testing.T) {
 	} {
 		if err := checkURL(address); (err == nil) != ok {
 			t.Errorf("%s: got %v", address, err)
+		}
+	}
+}
+
+func TestComputerChoice(t *testing.T) {
+	alone, empty, many := startServer(t), startServer(t), startServer(t)
+	empty.others = map[string]otherComputer{}
+	many.others = map[string]otherComputer{
+		"laptop":  {About: "Run a PowerShell command on the Windows PC."},
+		"desktop": {About: "Run a bash command on the Linux PC."},
+	}
+	shown := func(s *server) string {
+		return rpc(t, s, "tools/list", object{}) + rpc(t, s, "initialize", object{"protocolVersion": "2025-06-18"})
+	}
+	if before := shown(alone); strings.Contains(before, `"computer"`) || !strings.Contains(before, "Run a "+shellName+" command on the "+computer+".") ||
+		!strings.Contains(before, `from the user."`) || shown(empty) != before {
+		t.Errorf("an empty list of computers changed tools/list or initialize: %s", shown(empty))
+	}
+
+	var list struct {
+		Result struct {
+			Tools []struct {
+				Name, Description string
+				InputSchema       struct {
+					Properties map[string]struct{ Enum []string }
+					Required   []string
+				}
+			}
+		}
+	}
+	answer := rpc(t, many, "tools/list", object{})
+	if err := json.Unmarshal([]byte(answer), &list); err != nil || len(list.Result.Tools) == 0 {
+		t.Fatalf("%v: %s", err, answer)
+	}
+	for _, tool := range list.Result.Tools {
+		if schema := tool.InputSchema; !slices.Equal(schema.Properties["computer"].Enum, []string{"main", "desktop", "laptop"}) ||
+			!slices.Contains(schema.Required, "computer") || strings.Contains(tool.Description, computer) || strings.Contains(tool.Description, shellName) {
+			t.Errorf("%s: %+v", tool.Name, tool)
+		}
+	}
+	for _, want := range []string{
+		"main: this " + computer + ", using " + shellName + ". desktop: Run a bash command on the Linux PC. laptop: Run a PowerShell command on the Windows PC. Use full paths there",
+		"Run a shell command on the chosen computer.",
+	} {
+		if !strings.Contains(answer, want) {
+			t.Errorf("tools/list does not say %q", want)
+		}
+	}
+	if got := shown(many); !strings.Contains(got, "used through the computer argument: desktop, laptop.") {
+		t.Errorf("initialize does not name the other computers: %s", got)
+	}
+
+	for _, step := range []struct {
+		args object
+		want string
+	}{
+		{object{"command": "echo hi"}, "computer is missing"},
+		{object{"computer": "", "command": "echo hi"}, "computer is missing"},
+		{object{"computer": nil, "command": "echo hi"}, "computer is missing"},
+		{object{"computer": "main", "command": "echo hi"}, "hi"},
+	} {
+		if got := callTool(t, many, "run_command", step.args); !strings.Contains(got, step.want) {
+			t.Errorf("%v: got %q, want %q", step.args, got, step.want)
 		}
 	}
 }
