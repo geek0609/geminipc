@@ -160,8 +160,15 @@ func openMCP(name string, m mcpServer) ([]mcpTool, error) {
 			// the server's own hints are only its claim, so Gemini asks before every call
 			about := object{"name": full[:min(len(full), 63)], "annotations": object{"readOnlyHint": false, "destructiveHint": true}}
 			for _, key := range []string{"title", "description", "inputSchema", "outputSchema"} {
-				if t[key] != nil {
-					about[key] = t[key]
+				value := t[key]
+				// $schema costs tokens in every chat, and Gemini does not need it
+				var schema map[string]json.RawMessage
+				if strings.HasSuffix(key, "Schema") && json.Unmarshal(value, &schema) == nil && schema["$schema"] != nil {
+					delete(schema, "$schema")
+					value, _ = json.Marshal(schema)
+				}
+				if value != nil {
+					about[key] = value
 				}
 			}
 			tools = append(tools, mcpTool{c, tool, about})

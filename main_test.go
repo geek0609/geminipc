@@ -335,7 +335,7 @@ func TestMain(m *testing.M) {
 	m.Run()
 }
 
-const fakeSchema = `{"type":"object","properties":{"text":{"type":"string","maxLength":9007199254740993}}}`
+const fakeSchema = `{"properties":{"text":{"maxLength":9007199254740993,"type":"string"}},"type":"object"}`
 
 // fakeMCP is the MCP server of TestLocalMCP: the test binary run again.
 // It stops with exit code 5 on requests that a strict server would refuse.
@@ -375,8 +375,8 @@ func fakeMCP() {
 				refuse("not initialized")
 			}
 			if m.Params["cursor"] != nil {
-				big := tool("big")
-				big["description"] = strings.Repeat("d", 100<<10)
+				big, schema := tool("big"), json.RawMessage(`{"$schema":"https://json-schema.org/draft/2020-12/schema",`+fakeSchema[1:])
+				big["description"], big["inputSchema"], big["outputSchema"] = strings.Repeat("d", 100<<10), schema, schema
 				answer(m.ID, object{"tools": []object{tool("fail"), tool("hang"), tool("crash"), tool("secret"), big}})
 				continue
 			}
@@ -443,6 +443,7 @@ func TestLocalMCP(t *testing.T) {
 			Tools []struct {
 				Name, Description string
 				InputSchema       json.RawMessage
+				OutputSchema      json.RawMessage
 				Annotations       map[string]bool
 				Meta              any `json:"_meta"`
 			}
@@ -462,6 +463,9 @@ func TestLocalMCP(t *testing.T) {
 		}
 		if tool.Name == "mcp_fake_big" && tool.Description != strings.Repeat("d", 100<<10) {
 			t.Errorf("the long description was changed")
+		}
+		if tool.Name == "mcp_fake_big" && string(tool.OutputSchema) != fakeSchema {
+			t.Errorf("the output schema still has $schema, or was changed: %s", tool.OutputSchema)
 		}
 	}
 	want := []string{"mcp_crasher_crash", "mcp_crasher_echo", "mcp_fake_big", "mcp_fake_crash", "mcp_fake_echo", "mcp_fake_fail",
