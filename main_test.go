@@ -201,6 +201,17 @@ func TestLeftRunning(t *testing.T) {
 	}
 }
 
+func TestNoTerminal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses bash")
+	}
+	s := startServer(t)
+	// reading the window's terminal would stop the command until the window closes
+	if got := callTool(t, s, "run_command", object{"command": "read line < /dev/tty"}); !strings.Contains(got, "[exit code 1]") {
+		t.Errorf("got %q", got)
+	}
+}
+
 func TestOpenJobs(t *testing.T) {
 	s := startServer(t)
 	if got := callTool(t, s, "check_command", object{"job": 0}); got != "Error: no such job, and none are open" {
