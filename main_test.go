@@ -92,6 +92,7 @@ func TestSignIn(t *testing.T) {
 		{clientID, "https://evil.example/r/project"},
 		{clientID, "https://oauth-redirect.googleusercontent.com.evil.example/r/project"},
 		{clientID, "https://evil.example/?" + googleRedirect},
+		{clientID, "https://oauth-redirect-googleusercontent.com/r/project"},
 	} {
 		if status, _ := authorizeAs(t, s, bad[0], bad[1]); status != 400 {
 			t.Errorf("%v: got %d, want 400", bad, status)
@@ -150,6 +151,17 @@ func TestSignIn(t *testing.T) {
 			t.Errorf("initialize(%q): got %s", sent, got)
 		}
 	}
+	// how Gemini finds the sign-in, then a notification and a batch
+	resp, _ := send(t, "POST", s.base+"/mcp", ping)
+	if _, about := send(t, "GET", s.base+"/.well-known/oauth-protected-resource/mcp", ""); !strings.Contains(resp.Header.Get("WWW-Authenticate"), s.base+"/.well-known/oauth-protected-resource/mcp") || !strings.Contains(about, `"resource":"`+s.base+`/mcp"`) {
+		t.Errorf("discovery: %q %s", resp.Header.Get("WWW-Authenticate"), about)
+	}
+	for body, want := range map[string]string{`{"jsonrpc":"2.0","method":"notifications/initialized"}`: "202 ", "[" + ping + "," + ping + "]": "200 [{", ping: "200 {"} {
+		resp, got := send(t, "POST", s.base+"/mcp", body, "Authorization", "Bearer "+token["access_token"].(string))
+		if got = fmt.Sprint(resp.StatusCode, " ", got); !strings.HasPrefix(got, want) {
+			t.Errorf("%s: got %s", body, got)
+		}
+	}
 }
 
 func rpc(t *testing.T, s *server, method string, params object) string {
@@ -165,12 +177,19 @@ func rpc(t *testing.T, s *server, method string, params object) string {
 func callTool(t *testing.T, s *server, name string, args object) string {
 	t.Helper()
 	var answer struct {
-		Result struct{ Content []struct{ Text string } }
+		Result struct {
+			Content []struct{ Text string }
+			IsError bool
+		}
 	}
-	if err := json.Unmarshal([]byte(rpc(t, s, "tools/call", object{"name": name, "arguments": args})), &answer); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal([]byte(rpc(t, s, "tools/call", object{"name": name, "arguments": args})), &answer); err != nil || len(answer.Result.Content) == 0 {
+		t.Fatalf("%s: %v %+v", name, err, answer)
 	}
-	return answer.Result.Content[0].Text
+	text := answer.Result.Content[0].Text
+	if answer.Result.IsError != strings.HasPrefix(text, "Error: ") {
+		t.Errorf("%s: isError is %v for %.100q", name, answer.Result.IsError, text)
+	}
+	return text
 }
 
 func TestTools(t *testing.T) {
@@ -179,6 +198,7 @@ func TestTools(t *testing.T) {
 	big := filepath.Join(t.TempDir(), "big.txt")
 	crlf := filepath.Join(t.TempDir(), "crlf.txt")
 	long := filepath.Join(t.TempDir(), "long.txt")
+	oneline := filepath.Join(t.TempDir(), "oneline.txt")
 	missing := filepath.Join(t.TempDir(), "missing")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -209,6 +229,8 @@ func TestTools(t *testing.T) {
 		{"write_file", object{"path": long, "content": strings.Repeat("line\n", 10000)}, "Saved"},
 		{"read_file", object{"path": long}, "\n[to read the cut part, use offset 2401]"},
 		{"read_file", object{"path": long, "offset": 500.0}, "\n[to read the cut part, use offset 2900]"},
+		{"write_file", object{"path": oneline, "content": strings.Repeat("x", 30000)}, "Saved"},
+		{"read_file", object{"path": oneline}, "x\n[... 6000 bytes cut ...]\nx"},
 		{"list_files", object{"path": filepath.Dir(file)}, "a b.txt\t11"},
 		{"read_file", object{"path": big}, "over 20 MB"},
 		{"check_command", object{"job": 99}, "no such job"},
@@ -247,6 +269,12 @@ func TestNoTerminal(t *testing.T) {
 	if got := callTool(t, s, "run_command", object{"command": "read line < /dev/tty"}); !strings.Contains(got, "[exit code 1]") {
 		t.Errorf("got %q", got)
 	}
+	// go test on CI has no terminal either, so check the session itself
+	if runtime.GOOS == "linux" {
+		if got := callTool(t, s, "run_command", object{"command": "test $(ps -o sid= -p $$) = $$"}); !strings.Contains(got, "[exit code 0]") {
+			t.Errorf("not in a session of its own: %q", got)
+		}
+	}
 }
 
 func TestRedraws(t *testing.T) {
@@ -267,10 +295,12 @@ func TestOpenJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer j.report() // collects it, so other tests see no open job
 	<-j.done
 	if got := callTool(t, s, "check_command", object{"job": 0}); !strings.HasPrefix(got, "Error: no such job. Open jobs: ") || !strings.HasSuffix(got, " (echo open, exit code 0)") {
 		t.Errorf("got %q", got)
+	}
+	if got := callTool(t, s, "check_command", object{"job": j.id}); !strings.Contains(got, "open") || !strings.HasSuffix(got, "[exit code 0]") {
+		t.Errorf("check_command: got %q", got)
 	}
 }
 
@@ -324,6 +354,14 @@ func TestLinks(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(file); string(data) != "hello" {
 		t.Errorf("the file was changed to %q", data)
+	}
+	old, _ := json.Marshal(link{file, "GET", 1})
+	data := base64.RawURLEncoding.EncodeToString(old)
+	if resp, _ := send(t, "GET", s.base+"/link/"+data+"."+s.sign("link "+data)+"/x", ""); resp.StatusCode != 403 {
+		t.Errorf("an expired link: got %d", resp.StatusCode)
+	}
+	if resp, _ := send(t, "PUT", up, "again", "X-Replace", "yes"); resp.StatusCode != 201 {
+		t.Errorf("X-Replace: got %d", resp.StatusCode)
 	}
 }
 
@@ -393,19 +431,8 @@ func TestOtherComputers(t *testing.T) {
 		{"run_command", object{"computer": "huge", "command": "echo hi"}, "Error: huge is not reachable"},
 		{"run_command", object{"computer": "nobody", "command": "echo hi"}, "Error: there is no computer named nobody. Use one of: main, case, closed, down, huge, laptop, moved, record, wrong"},
 	} {
-		var answer struct {
-			Result struct {
-				Content []struct{ Text string }
-				IsError bool
-			}
-		}
-		if err := json.Unmarshal([]byte(rpc(t, here, "tools/call", object{"name": step.tool, "arguments": step.args})), &answer); err != nil {
-			t.Fatal(err)
-		}
-		got := answer.Result.Content[0].Text
-		if !strings.Contains(got, step.want) || answer.Result.IsError != strings.HasPrefix(step.want, "Error") ||
-			strings.Contains(got, "Error: Error") || strings.Contains(got, "<html") {
-			t.Errorf("%v: got %.200q (error %v), want %q", step.args, got, answer.Result.IsError, step.want)
+		if got := callTool(t, here, step.tool, step.args); !strings.Contains(got, step.want) || strings.Contains(got, "Error: Error") || strings.Contains(got, "<html") {
+			t.Errorf("%v: got %.200q, want %q", step.args, got, step.want)
 		}
 	}
 
@@ -553,7 +580,7 @@ func TestAddComputer(t *testing.T) {
 		}
 	}
 
-	for name, ok := range map[string]bool{"laptop": true, "pc-2": true, "main": false, "": false, "Laptop": false, "my pc": false, "a/b": false, "a\nb": false} {
+	for name, ok := range map[string]bool{"laptop": true, "pc-2": true, "main": false, "": false, "Laptop": false, "my pc": false, "a/b": false, "a\nb": false, "a_b": false} {
 		if validName(name) != ok {
 			t.Errorf("validName(%q) is %v", name, !ok)
 		}
@@ -617,10 +644,9 @@ func TestAddComputer(t *testing.T) {
 	}
 
 	// the settings of someone with one computer stay byte for byte the same, also after removing the last one
-	for _, set := range []settings{{Address: "pc.example.com", Tunnel: "t", Key: "k"}, {Address: "pc.example.com", Tunnel: "t", Key: "k", Computers: map[string]otherComputer{}}} {
-		if data, _ := json.MarshalIndent(set, "", "  "); string(data) != "{\n  \"address\": \"pc.example.com\",\n  \"tunnel\": \"t\",\n  \"key\": \"k\"\n}" {
-			t.Errorf("the settings changed: %s", data)
-		}
+	set := settings{Address: "pc.example.com", Tunnel: "t", Key: "k", Computers: map[string]otherComputer{}, Projects: map[string]string{}, MCPServers: map[string]mcpServer{}}
+	if data, _ := json.MarshalIndent(set, "", "  "); string(data) != "{\n  \"address\": \"pc.example.com\",\n  \"tunnel\": \"t\",\n  \"key\": \"k\"\n}" {
+		t.Errorf("the settings changed: %s", data)
 	}
 }
 
@@ -684,14 +710,9 @@ func TestAddProject(t *testing.T) {
 	if err != nil || len(s.Projects) != 1 || s.Projects["my-blog"] != folder {
 		t.Errorf("got %v %v", s.Projects, err)
 	}
-	s.Projects = map[string]string{}
-	if data, _ := json.Marshal(s); string(data) != `{"address":"","tunnel":"","key":""}` {
-		t.Errorf("settings without projects changed: %s", data)
-	}
-	for name, ok := range map[string]bool{"blog-2": true, "": false, "Blog": false, "my blog": false, "a_b": false} {
-		if goodName(name) != ok {
-			t.Errorf("%q: got %v", name, !ok)
-		}
+	// it holds the key that signs every token
+	if info, err := os.Stat(filepath.Join(home, ".geminipc.json")); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("the settings file can be read by others: %v", err)
 	}
 }
 
@@ -885,17 +906,8 @@ func TestLocalMCP(t *testing.T) {
 		{"mcp_crasher_crash", object{}, "Error: crasher stopped (exit code 3): boom. Restart geminipc"},
 		{"mcp_crasher_echo", object{"text": "hi"}, "Error: crasher stopped"},
 	} {
-		var answer struct {
-			Result struct {
-				Content []struct{ Text string }
-				IsError bool
-			}
-		}
-		if err := json.Unmarshal([]byte(rpc(t, s, "tools/call", object{"name": step.tool, "arguments": step.args})), &answer); err != nil {
-			t.Fatal(err)
-		}
-		if got := answer.Result.Content[0].Text; !strings.HasPrefix(got, step.want) || answer.Result.IsError != strings.HasPrefix(step.want, "Error") {
-			t.Errorf("%s %v: got %q (error %v), want %q", step.tool, step.args, got, answer.Result.IsError, step.want)
+		if got := callTool(t, s, step.tool, step.args); !strings.HasPrefix(got, step.want) {
+			t.Errorf("%s %v: got %q, want %q", step.tool, step.args, got, step.want)
 		}
 	}
 
@@ -918,9 +930,6 @@ func TestLocalMCP(t *testing.T) {
 	plain.mcpTools = startMCP(nil)
 	if got := rpc(t, plain, "tools/list", object{}) + rpc(t, plain, "initialize", object{}) + plain.mcpLine(); strings.Contains(got, "mcp_") || strings.Contains(got, "MCP servers") {
 		t.Errorf("with no MCP servers: %s", got)
-	}
-	if data, _ := json.Marshal(settings{Address: "a", Tunnel: "b", Key: "c"}); string(data) != `{"address":"a","tunnel":"b","key":"c"}` {
-		t.Errorf("the settings changed: %s", data)
 	}
 }
 
@@ -948,5 +957,37 @@ func TestMCPImport(t *testing.T) {
 	}
 	if _, err := readMCPFile(filepath.Join(t.TempDir(), "missing.json")); err == nil || !strings.Contains(err.Error(), "Give the path of a file with mcpServers in it") {
 		t.Errorf("a missing file: got %v", err)
+	}
+}
+
+func TestLog(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		old := os.Stdout
+		os.Stdout = w
+		defer func() { os.Stdout = old }()
+		logf("RUN  %s", "a\n12:00:00  RUN  b\u200b")
+	}()
+	w.Close()
+	if got, _ := io.ReadAll(r); !strings.HasSuffix(string(got), "  RUN  a\n          12:00:00  RUN  b\n") {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestLongCommand(t *testing.T) {
+	defer func(old time.Duration) { maxWait = old }(maxWait)
+	maxWait = 300 * time.Millisecond
+	s := startServer(t)
+	got := callTool(t, s, "run_command", object{"command": "echo first; sleep 1; echo second"})
+	all := got
+	for m, i := stillRunning.FindStringSubmatch(got), 0; m != nil && i < 50; m, i = stillRunning.FindStringSubmatch(got), i+1 {
+		got = callTool(t, s, "check_command", object{"job": json.Number(m[1])})
+		all += got
+	}
+	if !strings.Contains(all, "[still running as job ") || strings.Count(all, "first") != 1 || strings.Count(all, "second") != 1 || !strings.HasSuffix(all, "[exit code 0]") {
+		t.Errorf("got %q", all)
 	}
 }

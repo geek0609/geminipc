@@ -13,7 +13,7 @@ import (
 )
 
 // Cloudflare drops requests after about 100 seconds, so the output of longer commands is collected in parts.
-const maxWait = 80 * time.Second
+var maxWait = 80 * time.Second
 
 // A job is a command that Gemini started.
 type job struct {
