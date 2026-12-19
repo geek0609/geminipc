@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -55,7 +56,7 @@ type mcpMessage struct {
 var notInName = regexp.MustCompile(`[^a-zA-Z0-9_.-]`)
 
 // startMCP starts the servers together and returns their tools by the names Gemini sees.
-// It never releases them, so they stop with the window.
+// Each stays running until the window closes or it exits on its own.
 func startMCP(servers map[string]mcpServer) map[string]mcpTool {
 	if len(servers) > 0 {
 		fmt.Println("Starting MCP servers...")
@@ -107,7 +108,7 @@ func openMCP(name string, m mcpServer) ([]mcpTool, error) {
 	c := &mcpClient{name: name, stdin: stdin, out: &job{done: make(chan struct{})}, waiting: map[int]chan mcpMessage{}}
 	cmd.Stdout, cmd.Stderr = input, c.out
 	cmd.WaitDelay = time.Second // programs the server left running may keep stderr open
-	_, err = start(cmd)
+	release, err := start(cmd)
 	input.Close()
 	if err != nil {
 		stdout.Close()
@@ -115,13 +116,21 @@ func openMCP(name string, m mcpServer) ([]mcpTool, error) {
 	}
 	read := make(chan struct{})
 	go func() {
-		c.read(stdout)
+		err := c.read(stdout)
 		stdout.Close()
 		close(read)
-		cmd.Process.Kill() // a line over 20 MB stops the reading for good
+		if err != nil {
+			if errors.Is(err, bufio.ErrTooLong) {
+				logf("Stopped %s, because it sent an answer over 20 MB", c.name)
+			} else {
+				logf("Stopped %s: %v", c.name, err)
+			}
+			cmd.Process.Kill()
+		}
 	}()
 	go func() {
 		cmd.Wait()
+		release() // its process group number can be reused once it is gone
 		select {
 		case <-read:
 		case <-time.After(time.Second):
@@ -130,11 +139,14 @@ func openMCP(name string, m mcpServer) ([]mcpTool, error) {
 		close(c.out.done)
 	}()
 
+	until := time.Now().Add(60 * time.Second) // a first npx run downloads the server
 	fail := func(err error) ([]mcpTool, error) {
 		cmd.Process.Kill()
+		if time.Now().After(until) {
+			err = errors.New("it did not finish starting within 60 seconds")
+		}
 		return nil, err
 	}
-	until := time.Now().Add(60 * time.Second) // a first npx run downloads the server
 	info := object{"protocolVersion": "2025-11-25", "capabilities": object{}, "clientInfo": object{"name": "geminipc", "version": version}}
 	if _, err := c.call("initialize", info, time.Until(until)); err != nil {
 		return fail(err)
@@ -176,6 +188,9 @@ func openMCP(name string, m mcpServer) ([]mcpTool, error) {
 			tools = append(tools, mcpTool{c, tool, about})
 		}
 		if page.NextCursor == "" {
+			if len(tools) == 0 {
+				return fail(errors.New("it has no tools that Gemini may use; check includeTools and excludeTools"))
+			}
 			return tools, nil
 		}
 		params = object{"cursor": page.NextCursor}
@@ -183,7 +198,7 @@ func openMCP(name string, m mcpServer) ([]mcpTool, error) {
 }
 
 // read hands answers to their calls and answers the server's own requests.
-func (c *mcpClient) read(from io.Reader) {
+func (c *mcpClient) read(from io.Reader) error {
 	lines := bufio.NewScanner(from)
 	lines.Buffer(nil, 20<<20)
 	for lines.Scan() {
@@ -204,6 +219,7 @@ func (c *mcpClient) read(from io.Reader) {
 			c.mu.Unlock()
 		}
 	}
+	return lines.Err()
 }
 
 // send writes one message; the lock keeps messages from mixing.
@@ -276,6 +292,26 @@ func (t mcpTool) call(args json.RawMessage) any {
 		logf("Error: %v", err)
 		return object{"content": []object{{"type": "text", "text": "Error: " + err.Error()}}, "isError": true}
 	}
+	// shorten big text results so one tool call never fills a free plan's context
+	var content []map[string]json.RawMessage
+	if json.Unmarshal(fields["content"], &content) == nil {
+		changed := false
+		for _, item := range content {
+			var kind, text string
+			if json.Unmarshal(item["type"], &kind) == nil && kind == "text" && json.Unmarshal(item["text"], &text) == nil {
+				if cut := shorten(text); cut != text {
+					item["text"], _ = json.Marshal(cut)
+					changed = true
+				}
+			}
+		}
+		if changed {
+			fields["content"], _ = json.Marshal(content)
+			if out, err := json.Marshal(fields); err == nil {
+				return json.RawMessage(out)
+			}
+		}
+	}
 	return raw
 }
 
@@ -323,7 +359,7 @@ func importMCP() error {
 func readMCPFile(path string) (map[string]mcpServer, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("could not read %s (%w). Give the path of a file with mcpServers in it", path, err)
 	}
 	var file struct {
 		MCPServers map[string]struct {

@@ -736,7 +736,7 @@ func fakeMCP() {
 			if m.Params["cursor"] != nil {
 				big, schema := tool("big"), json.RawMessage(`{"$schema":"https://json-schema.org/draft/2020-12/schema",`+fakeSchema[1:])
 				big["description"], big["inputSchema"], big["outputSchema"] = strings.Repeat("d", 100<<10), schema, schema
-				answer(m.ID, object{"tools": []object{tool("fail"), tool("hang"), tool("crash"), tool("secret"), big}})
+				answer(m.ID, object{"tools": []object{tool("fail"), tool("hang"), tool("crash"), tool("secret"), tool("bigtext"), big}})
 				continue
 			}
 			// a request of its own, which must be answered before the list
@@ -768,6 +768,8 @@ func fakeMCP() {
 				answer(m.ID, object{"content": []object{{"type": "text", "text": "Error: it failed"}}, "isError": true})
 			case "hang":
 				hung = string(m.ID)
+			case "bigtext":
+				answer(m.ID, object{"content": []object{{"type": "text", "text": strings.Repeat("x", 30000)}}})
 			case "crash":
 				fmt.Fprintln(os.Stderr, "boom")
 				os.Exit(3)
@@ -784,11 +786,32 @@ func TestLocalMCP(t *testing.T) {
 	t.Setenv("GEMINIPC_TEST_VALUE", "from the environment")
 	env := map[string]string{"GEMINIPC_FAKE_MCP": "1", "FAKE_VALUE": "$GEMINIPC_TEST_VALUE"}
 	s := startServer(t)
-	s.mcpTools = startMCP(map[string]mcpServer{
-		"fake":    {Command: exe, Env: env, ExcludeTools: []string{"secret"}},
-		"crasher": {Command: exe, Env: env, IncludeTools: []string{"crash", "echo"}},
-		"gone":    {Command: "geminipc-no-such-program"},
-	})
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		oldOut := os.Stdout
+		os.Stdout = outW
+		defer func() { os.Stdout = oldOut }()
+		s.mcpTools = startMCP(map[string]mcpServer{
+			"fake":    {Command: exe, Env: env, ExcludeTools: []string{"secret"}},
+			"crasher": {Command: exe, Env: env, IncludeTools: []string{"crash", "echo"}},
+			"none":    {Command: exe, Env: env, IncludeTools: []string{"missing"}},
+			"gone":    {Command: "geminipc-no-such-program"},
+		})
+	}()
+	outW.Close()
+	startupLog, _ := io.ReadAll(outR)
+	outR.Close()
+	for _, wantLog := range []string{
+		"MCP server gone did not start:",
+		"MCP server none did not start: it has no tools that Gemini may use; check includeTools and excludeTools",
+	} {
+		if !strings.Contains(string(startupLog), wantLog) {
+			t.Errorf("startup log missing %q:\n%s", wantLog, startupLog)
+		}
+	}
 	t.Cleanup(func() {
 		// stopped here, because Windows cannot delete a test binary that is still running
 		for _, tool := range s.mcpTools {
@@ -827,12 +850,12 @@ func TestLocalMCP(t *testing.T) {
 			t.Errorf("the output schema still has $schema, or was changed: %s", tool.OutputSchema)
 		}
 	}
-	want := []string{"mcp_crasher_crash", "mcp_crasher_echo", "mcp_fake_big", "mcp_fake_crash", "mcp_fake_echo", "mcp_fake_fail",
+	want := []string{"mcp_crasher_crash", "mcp_crasher_echo", "mcp_fake_big", "mcp_fake_bigtext", "mcp_fake_crash", "mcp_fake_echo", "mcp_fake_fail",
 		"mcp_fake_hang", "mcp_fake_" + strings.Repeat("long", 20)[:54], "mcp_fake_x_y"}
 	if !slices.Equal(names, want) {
 		t.Errorf("got %v, want %v", names, want)
 	}
-	if got := s.mcpLine(); got != "MCP servers: crasher (2 tools), fake (7 tools)\n" {
+	if got := s.mcpLine(); got != "MCP servers: crasher (2 tools), fake (8 tools)\n" {
 		t.Errorf("start-up line: %q", got)
 	}
 	if got := rpc(t, s, "initialize", object{}); !strings.Contains(got, "Tools named mcp_") {
@@ -847,6 +870,7 @@ func TestLocalMCP(t *testing.T) {
 		{"mcp_fake_echo", object{"text": "hi"}, "hi"},
 		{"mcp_fake_echo", nil, "from the environment"},
 		{"mcp_fake_fail", object{}, "Error: it failed"},
+		{"mcp_fake_bigtext", object{}, strings.Repeat("x", 12000) + "\n[... 6000 bytes cut ...]\n"},
 		{"mcp_fake_secret", object{}, "Error: unknown tool"},
 		{"mcp_crasher_fail", object{}, "Error: unknown tool"},
 		{"mcp_crasher_crash", object{}, "Error: crasher stopped (exit code 3): boom. Restart geminipc"},
@@ -912,5 +936,8 @@ func TestMCPImport(t *testing.T) {
 	os.WriteFile(path, []byte("{\n  // a comment\n  \"mcpServers\": {}\n}"), 0o600)
 	if _, err := readMCPFile(path); err == nil || !strings.Contains(err.Error(), "If it has comments") {
 		t.Errorf("a file with comments: got %v", err)
+	}
+	if _, err := readMCPFile(filepath.Join(t.TempDir(), "missing.json")); err == nil || !strings.Contains(err.Error(), "Give the path of a file with mcpServers in it") {
+		t.Errorf("a missing file: got %v", err)
 	}
 }
