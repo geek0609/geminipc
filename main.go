@@ -92,6 +92,7 @@ func run() error {
 
 	serve := func(base string) {
 		srv := newServer(base, set.Key)
+		srv.localOnly = set.Address == localOnly
 		srv.others = set.Computers
 		srv.projects = set.Projects
 		srv.mcpTools = mcpTools
