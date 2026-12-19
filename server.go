@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -129,8 +130,12 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 func (s *server) answer(m request) any {
 	switch m.Method {
 	case "initialize":
+		v := m.Params.ProtocolVersion
+		if !slices.Contains([]string{"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}, v) {
+			v = "2025-11-25" // the last version with initialize, so this list is complete
+		}
 		return object{
-			"protocolVersion": m.Params.ProtocolVersion,
+			"protocolVersion": v,
 			"capabilities":    object{"tools": object{}},
 			"serverInfo":      object{"name": "geminipc", "version": version},
 			"instructions": "The user's " + computer + ". Use these tools when the user asks about files, folders, programs or settings on it. " +

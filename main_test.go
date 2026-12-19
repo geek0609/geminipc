@@ -141,6 +141,15 @@ func TestSignIn(t *testing.T) {
 			t.Errorf("%q: got %d, want %d", header, resp.StatusCode, want)
 		}
 	}
+	for sent, want := range map[string]string{"": "2025-11-25", "1900-01-01": "2025-11-25", "2025-06-18": "2025-06-18"} {
+		params := object{}
+		if sent != "" {
+			params["protocolVersion"] = sent
+		}
+		if got := rpc(t, s, "initialize", params); !strings.Contains(got, `"protocolVersion":"`+want+`"`) {
+			t.Errorf("initialize(%q): got %s", sent, got)
+		}
+	}
 }
 
 func rpc(t *testing.T, s *server, method string, params object) string {
