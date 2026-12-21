@@ -877,7 +877,7 @@ func TestLocalMCP(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Errorf("got %v, want %v", names, want)
 	}
-	if got := s.mcpLine(); got != "MCP servers: crasher (2 tools), fake (8 tools)\n" {
+	if got := s.mcpLine(); got != "crasher (2 tools), fake (8 tools)" {
 		t.Errorf("start-up line: %q", got)
 	}
 	if got := rpc(t, s, "initialize", object{}); !strings.Contains(got, "Tools named mcp_") {
@@ -1150,5 +1150,36 @@ func TestRelaySignInConnectLogout(t *testing.T) {
 	}
 	if !isQuicStartupTimeout(`ERR initial tunnel connection failed: context deadline exceeded`) {
 		t.Error("missed QUIC startup timeout")
+	}
+}
+
+func TestOneTimeSecret(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	s := settings{Key: "legacy"}
+	for _, want := range []bool{false, true, false, true, false} {
+		if want {
+			s.replaceKey()
+		}
+		if err := s.save(); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := readSettings()
+		if err != nil {
+			t.Fatal(err)
+		}
+		show, err := loaded.takeSecret()
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := newServer("https://example.org", loaded.Key)
+		if got := strings.Contains(srv.welcome("", show), srv.sign("client secret")); got != want {
+			t.Fatalf("secret visible = %v, want %v", got, want)
+		}
+		s, err = readSettings()
+		if err != nil || s.SecretPending {
+			t.Fatal("display flag not cleared", err)
+		}
 	}
 }

@@ -39,7 +39,9 @@ The first time you run `geminipc`, it opens your browser to sign in with Google 
 
 ### 2. Connect Gemini
 
-geminipc shows an MCP server URL, a client ID and a client secret. Keep it open and:
+On the first successful connection in a terminal, geminipc shows your MCP server URL, client ID and **client secret**. Save the secret securely now. It appears only once. If you miss it, run `geminipc reset` and restart geminipc to get a new one. You'll need to reconnect Gemini after a reset.
+
+Keep the terminal open while you connect Gemini.
 
 1. Go to [gemini.google.com](https://gemini.google.com) and open **Settings > Connected Apps**.
 2. Under **Custom apps**, add an app and enter the **MCP server URL**.

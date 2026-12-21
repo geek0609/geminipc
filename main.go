@@ -103,28 +103,49 @@ func run() error {
 			// a header timeout only: longer ones would cut the 80-second waits for output and big downloads.
 			web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second}
 			go web.Serve(listener)
-			srv.welcome(set.Email)
+			showSecret := false
+			if interactive {
+				var displayErr error
+				showSecret, displayErr = set.takeSecret()
+				if displayErr != nil {
+					fmt.Fprintln(os.Stderr, "Could not save setup progress. Client secret hidden.", displayErr)
+				}
+			} else if set.SecretPending {
+				fmt.Println("Run geminipc in a terminal to see your new client secret.")
+			}
+			fmt.Print(srv.welcome(set.Email, showSecret))
 		})
 	}
 	return tunnel(&set, serve)
 }
 
-func (s *server) welcome(email string) {
+func (s *server) welcome(email string, showSecret bool) string {
 	folder, _ := os.Getwd()
-	fmt.Printf("\ngeminipc is on. Close this window or press Ctrl+C to stop.\nFolder: %s\n", folder)
-	if email != "" {
-		fmt.Printf("Account: %s\n", email)
+	var panel strings.Builder
+	field := func(name, value string) {
+		if value != "" {
+			fmt.Fprintf(&panel, "  %-17s%s\n", name, visible(value))
+		}
 	}
+	fmt.Fprintf(&panel, "\n  %s   %s\n\n", accent("geminipc"), styled("1;32", "Connected"))
+	field("Account", email)
+	field("Folder", folder)
 	if len(s.others) > 0 {
-		fmt.Printf("Other computers: %s\n", strings.Join(s.names()[1:], ", "))
+		field("Other computers", strings.Join(s.names()[1:], ", "))
 	}
-	if len(s.projects) > 0 {
-		fmt.Println("Projects:", strings.Join(slices.Sorted(maps.Keys(s.projects)), ", "))
+	field("Projects", strings.Join(slices.Sorted(maps.Keys(s.projects)), ", "))
+	field("MCP servers", s.mcpLine())
+	if showSecret {
+		fmt.Fprintf(&panel, "\n  %s\n  Gemini > Settings > Connected Apps > Custom apps\n\n", accent("Connect Gemini"))
 	}
-	fmt.Print(s.mcpLine())
-	fmt.Println()
-	fmt.Printf("To connect Gemini the first time, enter these in its \"Connect to an MCP server\" form:\n"+
-		"  MCP server URL:  %s/mcp\n  Client ID:       %s\n  Client secret:   %s\n\n", s.base, clientID, s.sign("client secret"))
+	field("MCP server URL", s.base+"/mcp")
+	field("Client ID", clientID)
+	if showSecret {
+		field("Client secret", s.sign("client secret"))
+		fmt.Fprintln(&panel, "\n  Save this secret now. It won't be shown again.")
+	}
+	fmt.Fprintf(&panel, "\n  Press %s to disconnect.\n\n  %s\n", styled("1", "Ctrl+C"), accent("Activity"))
+	return panel.String()
 }
 
 type tunnelOutcome int
@@ -156,7 +177,7 @@ func isQuicStartupTimeout(line string) bool {
 
 // tunnel fetches this machine's remotely-managed tunnel token and runs cloudflared until it stops.
 func tunnel(set *settings, connected func(base string)) error {
-	fmt.Println("Connecting...")
+	fmt.Println("  Connecting to Cloudflare...")
 	hostname, token, err := fetchTunnel(set, false)
 	if err != nil {
 		return err
@@ -266,7 +287,7 @@ func runCloudflared(token string, http2 bool, onConnected func()) (tunnelOutcome
 // so a command cannot disguise itself as something else.
 func logf(format string, a ...any) {
 	text := visible(fmt.Sprintf(format, a...))
-	fmt.Println(time.Now().Format("15:04:05") + "  " + strings.ReplaceAll(text, "\n", "\n          "))
+	fmt.Println(accent(time.Now().Format("15:04:05")) + "  " + strings.ReplaceAll(text, "\n", "\n          "))
 }
 
 // visible removes hidden characters, such as zero-width spaces, and keeps new lines and tabs.

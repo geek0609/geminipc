@@ -405,7 +405,7 @@ func (s *server) mcpLine() string {
 	if names == nil {
 		return ""
 	}
-	return "MCP servers: " + strings.Join(names, ", ") + "\n"
+	return strings.Join(names, ", ")
 }
 
 // mcpNote is what the instructions add when there are MCP tools.

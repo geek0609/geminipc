@@ -18,6 +18,8 @@ type settings struct {
 	TunnelToken string `json:"tunnelToken,omitempty"` // cached cloudflared token for transient relay outages
 	Key         string `json:"key"`                   // the client secret, tokens and links are made from this
 
+	SecretPending bool `json:"secretPending,omitempty"`
+
 	Computers  map[string]otherComputer `json:"computers,omitempty"`  // other computers that Gemini can use through this one
 	Projects   map[string]string        `json:"projects,omitempty"`   // folders by name, which Gemini can open
 	MCPServers map[string]mcpServer     `json:"mcpServers,omitempty"` // programs whose MCP tools Gemini may use, by name
@@ -67,7 +69,7 @@ func loadSettings() (settings, error) {
 		changed = true
 	}
 	if s.Key == "" {
-		s.Key = newKey()
+		s.replaceKey()
 		changed = true
 	}
 	if changed {
@@ -89,7 +91,7 @@ func loginCmd() error {
 		return err
 	}
 	if s.Key == "" {
-		s.Key = newKey()
+		s.replaceKey()
 	}
 	if err := s.save(); err != nil {
 		return err
@@ -103,10 +105,33 @@ func reset() error {
 	if err != nil {
 		return err
 	}
-	s.Key = newKey()
+	s.replaceKey()
 	if err := s.save(); err != nil {
 		return err
 	}
 	fmt.Println("The client secret was replaced. Restart geminipc to see the new one, then connect Gemini again.")
 	return nil
+}
+
+func (s *settings) replaceKey() {
+	s.Key = newKey()
+	s.SecretPending = true
+}
+
+// Only consume the one-time display after the tunnel connects. Reload so we
+// don't overwrite a reset or other settings changes made during startup.
+func (s *settings) takeSecret() (bool, error) {
+	if !s.SecretPending {
+		return false, nil
+	}
+	current, err := readSettings()
+	if err != nil || !current.SecretPending || current.Key != s.Key {
+		return false, err
+	}
+	current.SecretPending = false
+	if err := current.save(); err != nil {
+		return false, err
+	}
+	s.SecretPending = false
+	return true, nil
 }

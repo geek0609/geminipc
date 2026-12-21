@@ -139,10 +139,11 @@ func (s *settings) signIn() error {
 		started.PollInterval = 2
 	}
 
-	fmt.Printf("\nSign in with Google to get your geminipc address.\n"+
-		"Open this link in your browser:\n\n  %s\n\n"+
-		"Confirm the page shows code:  %s\n"+
-		"Waiting for approval...\n", started.AuthURL, started.UserCode)
+	fmt.Printf("\n  %s   Google sign-in\n\n"+
+		"  Verification code    %s\n"+
+		"  Approve only if your browser shows this code.\n\n"+
+		"  If the browser didn't open, follow this link\n  %s\n\n"+
+		"  Waiting for approval...\n", accent("geminipc"), styled("1;7", " "+visible(started.UserCode)+" "), started.AuthURL)
 	launchBrowser(started.AuthURL)
 
 	deadline := time.Now().Add(time.Duration(started.ExpiresIn) * time.Second)
@@ -184,7 +185,7 @@ func (s *settings) signIn() error {
 		s.Email = polled.Email
 		s.RelayToken = polled.RelayToken
 		s.TunnelToken = polled.TunnelToken
-		fmt.Printf("Signed in as %s (%s)\n", s.Email, s.Address)
+		fmt.Printf("  %s as %s\n", styled("1;32", "Signed in"), visible(s.Email))
 		return nil
 	}
 	return errors.New("sign-in timed out. Run geminipc to try again")

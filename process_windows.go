@@ -61,3 +61,9 @@ func start(cmd *exec.Cmd) (release func(), err error) {
 
 // stopAll has nothing to do: Windows stops everything when geminipc closes.
 func stopAll() {}
+
+func terminalCapabilities() (interactive, ansi bool) {
+	var mode uint32
+	interactive = windows.GetConsoleMode(windows.Stdout, &mode) == nil
+	return interactive, interactive && mode&windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0
+}

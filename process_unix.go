@@ -3,9 +3,12 @@
 package main
 
 import (
+	"os"
 	"os/exec"
 	"sync"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 const shellName = "bash"
@@ -42,4 +45,9 @@ func stopAll() {
 	for group := range groups {
 		syscall.Kill(-group, syscall.SIGKILL)
 	}
+}
+
+func terminalCapabilities() (interactive, ansi bool) {
+	_, err := unix.IoctlGetWinsize(int(os.Stdout.Fd()), unix.TIOCGWINSZ)
+	return err == nil, err == nil
 }
