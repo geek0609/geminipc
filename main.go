@@ -180,6 +180,7 @@ func runWithTimers(maxIdle, maxFor time.Duration) error {
 			srv.configureProtection(set)
 			addStopHook(srv.spillover.cleanup)
 			addStopHook(srv.undo.cleanup)
+			addStopHook(srv.secrets.clear)
 			newConfigWatcher(homeFile(".geminipc.json"), defaultReloadInterval).start(reloadCtx, srv)
 			// a header timeout only: longer ones would cut the 80-second waits for output and big downloads.
 			web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second}

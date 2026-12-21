@@ -80,6 +80,9 @@ func (s *server) forward(tool string, a arguments, given map[string]json.RawMess
 	var logged arguments
 	json.Unmarshal(args, &logged) // logged as the other computer reads it, because keys that differ only in case can resolve differently
 	parts := []string{tool, logged.Command, logged.Path, logged.Project, logged.Pattern, logged.Query}
+	if logged.EnvVar != "" {
+		parts = append(parts, "$"+logged.EnvVar)
+	}
 	if logged.Job != 0 || tool == "check_command" || tool == "stop_command" {
 		if logged.Job != 0 || tool == "stop_command" {
 			parts = append(parts, fmt.Sprintf("#%d", int(logged.Job)))

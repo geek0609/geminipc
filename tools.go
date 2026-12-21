@@ -41,6 +41,9 @@ type arguments struct {
 	Regex          bool       `json:"regex"`
 	IgnoreCase     *bool      `json:"ignore_case"`
 	Context        float64    `json:"context"`
+	EnvVar         string     `json:"env_var"`
+	Reason         string     `json:"reason"`
+	TTLMinutes     float64    `json:"ttl_minutes"`
 
 	Computer string `json:"computer"` // main, or the name of another computer
 }
@@ -115,7 +118,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 			name: "run_command", about: "Run a " + shellName + " command on the " + computer + ".",
 			required: []string{"command"}, properties: object{"command": text("Shell command for the selected computer"), "cwd": text("Working folder")},
 			run: func(a arguments) (string, error) {
-				j, err := startJob(a.Command, a.Cwd)
+				j, err := startJobWithEnv(a.Command, a.Cwd, s.secrets.snapshotEnv())
 				if err != nil {
 					return "", err
 				}
@@ -340,6 +343,17 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				return s.ledger.format(int(a.Limit)), nil
 			},
 		}, {
+			name: "request_secret", about: "Get a single-use 5-minute secure form link so the user can submit a secret straight into geminipc's RAM without pasting it into chat.",
+			required: []string{"env_var", "reason"},
+			properties: object{
+				"env_var":     text("Environment variable name to set (uppercase letters, digits, _, e.g. API_KEY)"),
+				"reason":      text("Short explanation shown to the user on the secure form"),
+				"ttl_minutes": number("Minutes to keep the secret in memory (1-60, default 15)"),
+			},
+			run: func(a arguments) (string, error) {
+				return s.requestSecretLink(a.EnvVar, a.Reason, int(a.TTLMinutes))
+			},
+		}, {
 			name: "open_project", about: "Get a saved project's folder and its AGENTS.md rules. Without a project, list the projects.", readOnly: true,
 			properties: object{"project": text("Project name")},
 			run:        func(a arguments) (string, error) { return s.openProject(a.Project) },
@@ -420,6 +434,8 @@ func callSummary(name string, a arguments) string {
 		return a.Path
 	case a.Query != "":
 		return a.Query
+	case a.EnvVar != "":
+		return "$" + a.EnvVar
 	case a.Project != "":
 		return a.Project
 	case a.Job != 0 || name == "check_command" || name == "stop_command":

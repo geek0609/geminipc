@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	hotkeyLegend = "Keys: [p]ause  [r]ead-only  [k]ill job  [n]ote  [u]ndo  [?]help  [Ctrl+C] quit"
+	hotkeyLegend = "Keys: [p]ause  [r]ead-only  [k]ill job  [n]ote  [u]ndo  [x]wipe secrets  [?]help  [Ctrl+C] quit"
 	maxNoteRunes = 1000
 )
 
@@ -33,8 +33,9 @@ type cockpitState struct {
 	bufLogs  []string
 	inPrompt bool
 
-	term rawTerminal
-	undo *undoTape
+	term    rawTerminal
+	undo    *undoTape
+	secrets *secretStore
 }
 
 var (
@@ -204,6 +205,11 @@ func (c *cockpitState) handleKey(b byte, r *bufio.Reader) {
 		}
 	case 'u', 'U':
 		c.handleUndoKey(r)
+	case 'x', 'X':
+		if c.secrets != nil {
+			c.secrets.clear()
+		}
+		logf("Cleared active RAM secrets")
 	case '?':
 		logf("%s", hotkeyLegend)
 	}

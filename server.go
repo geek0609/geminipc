@@ -54,6 +54,7 @@ type server struct {
 	undo         *undoTape
 	ledger       *activityLedger
 	cockpit      *cockpitState
+	secrets      *secretStore
 	lastActivity atomic.Int64
 
 	mu    sync.Mutex
@@ -62,6 +63,9 @@ type server struct {
 
 func newServer(base, key string) *server {
 	u := newUndoTape()
+	sec := newSecretStore()
+	c := newCockpitState(u)
+	c.secrets = sec
 	s := &server{
 		base:      base,
 		key:       key,
@@ -72,7 +76,8 @@ func newServer(base, key string) *server {
 		spillover: newSpilloverStore(),
 		undo:      u,
 		ledger:    newActivityLedger(),
-		cockpit:   newCockpitState(u),
+		cockpit:   c,
+		secrets:   sec,
 	}
 	s.lastActivity.Store(time.Now().UnixNano())
 	s.syncSecrets(settings{Key: key})
@@ -135,6 +140,8 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /oauth/authorize", s.authorize)
 	mux.HandleFunc("POST /oauth/token", s.token)
 	mux.HandleFunc("/mcp", s.mcp)
+	mux.HandleFunc("GET /link/secret/{token}", s.secretForm)
+	mux.HandleFunc("POST /link/secret/{token}", s.secretSubmit)
 	mux.HandleFunc("GET /link/{data}/{name}", s.download)
 	mux.HandleFunc("PUT /link/{data}/{name}", s.upload)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

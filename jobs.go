@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -69,7 +70,35 @@ func findJob(id int) *job {
 	return jobs[id]
 }
 
+func mergeEnv(base []string, extra map[string]string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	out := make([]string, 0, len(base)+len(extra))
+	for _, entry := range base {
+		k, _, _ := strings.Cut(entry, "=")
+		skip := false
+		for ek := range extra {
+			if (runtime.GOOS == "windows" && strings.EqualFold(k, ek)) || (runtime.GOOS != "windows" && k == ek) {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			out = append(out, entry)
+		}
+	}
+	for k, v := range extra {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
 func startJob(command, folder string) (*job, error) {
+	return startJobWithEnv(command, folder, nil)
+}
+
+func startJobWithEnv(command, folder string, extraEnv map[string]string) (*job, error) {
 	folder, err := filepath.Abs(folder)
 	if err != nil {
 		return nil, err
@@ -80,6 +109,9 @@ func startJob(command, folder string) (*job, error) {
 	}
 	cmd := shell(command)
 	cmd.Dir = folder
+	if len(extraEnv) > 0 {
+		cmd.Env = mergeEnv(os.Environ(), extraEnv)
+	}
 	// a pipe of our own, because cmd.Wait would otherwise wait for programs the command leaves running
 	output, input, err := os.Pipe()
 	if err != nil {
