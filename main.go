@@ -100,6 +100,7 @@ func run() error {
 			srv.others = set.Computers
 			srv.projects = set.Projects
 			srv.mcpTools = mcpTools
+			srv.configureProtection(set)
 			// a header timeout only: longer ones would cut the 80-second waits for output and big downloads.
 			web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second}
 			go web.Serve(listener)

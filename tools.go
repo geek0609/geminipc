@@ -90,15 +90,23 @@ func (s *server) tools() []tool {
 		}, {
 			name: "list_files", about: "List a folder. Folders end with /, files show their size in bytes.", readOnly: true,
 			properties: object{"path": path},
-			run:        func(a arguments) (string, error) { return listFiles(a.Path) },
+			run:        func(a arguments) (string, error) { return listFiles(a.Path, s.policy) },
 		}, {
 			name: "read_file", about: "Read a text file.", readOnly: true,
 			required: []string{"path"}, properties: object{"path": path, "offset": number("First line, from 1"), "limit": number("Number of lines")},
-			run: func(a arguments) (string, error) { return readFile(a.Path, int(a.Offset), int(a.Limit)) },
+			run: func(a arguments) (string, error) {
+				if err := s.policy.checkPath(a.Path); err != nil {
+					return "", err
+				}
+				return readFile(a.Path, int(a.Offset), int(a.Limit))
+			},
 		}, {
 			name: "download_link", about: "Get a link, valid for 15 minutes, to download any file from the " + computer + ", such as a PDF.", readOnly: true,
 			required: []string{"path"}, properties: object{"path": path},
 			run: func(a arguments) (string, error) {
+				if err := s.policy.checkPath(a.Path); err != nil {
+					return "", err
+				}
 				info, err := os.Stat(a.Path)
 				if err != nil {
 					return "", err
@@ -113,6 +121,9 @@ func (s *server) tools() []tool {
 			name: "upload_link", about: `Get a link, valid for 15 minutes, to upload a file to the ` + computer + ` with: curl -T FILE "LINK"`,
 			required: []string{"path"}, properties: object{"path": text("Full path of the new file")},
 			run: func(a arguments) (string, error) {
+				if err := s.policy.checkPath(a.Path); err != nil {
+					return "", err
+				}
 				logf("LINK to upload  %s", a.Path)
 				return s.newLink(a.Path, "PUT"), nil
 			},
@@ -120,6 +131,9 @@ func (s *server) tools() []tool {
 			name: "write_file", about: "Create or replace a text file.",
 			required: []string{"path", "content"}, properties: object{"path": path, "content": text("Full new content")},
 			run: func(a arguments) (string, error) {
+				if err := s.policy.checkPath(a.Path); err != nil {
+					return "", err
+				}
 				logf("WRITE %s", a.Path)
 				if err := os.MkdirAll(filepath.Dir(a.Path), 0o755); err != nil {
 					return "", err
@@ -130,6 +144,9 @@ func (s *server) tools() []tool {
 			name: "edit_file", about: "Replace one exact piece of text in a file.",
 			required: []string{"path", "old_text", "new_text"}, properties: object{"path": path, "old_text": text("Must appear exactly once"), "new_text": text("Replacement")},
 			run: func(a arguments) (string, error) {
+				if err := s.policy.checkPath(a.Path); err != nil {
+					return "", err
+				}
 				logf("EDIT  %s", a.Path)
 				data, err := os.ReadFile(a.Path)
 				if err != nil {
@@ -189,10 +206,9 @@ func (s *server) call(name string, input json.RawMessage) (string, error) {
 			}
 		}
 		// Go does not expand ~, so ~/a.txt would make a folder named ~
-		if rest, ok := strings.CutPrefix(a.Path, "~"); ok && (rest == "" || os.IsPathSeparator(rest[0])) {
-			if home, err := os.UserHomeDir(); err == nil {
-				a.Path = home + rest
-			}
+		a.Path = expandHome(a.Path)
+		if a.Cwd != "" {
+			a.Cwd = expandHome(a.Cwd)
 		}
 		path, err := filepath.Abs(a.Path)
 		if err != nil {
@@ -204,7 +220,15 @@ func (s *server) call(name string, input json.RawMessage) (string, error) {
 	return "", errors.New("unknown tool")
 }
 
-func listFiles(path string) (string, error) {
+func listFiles(path string, policy ...*pathPolicy) (string, error) {
+	var pol *pathPolicy
+	if len(policy) > 0 {
+		pol = policy[0]
+	}
+	m := pol.matcher()
+	if m.isDenied(path) {
+		return "", errPathBlocked
+	}
 	logf("LIST  %s", path)
 	entries, err := os.ReadDir(path)
 	if err != nil {
@@ -212,13 +236,17 @@ func listFiles(path string) (string, error) {
 	}
 	var out strings.Builder
 	for _, e := range entries {
+		full := filepath.Join(path, e.Name())
+		if m.isDenied(full) {
+			continue
+		}
 		info, err := e.Info()
 		if err != nil {
 			continue
 		}
 		// a link, or a junction on Windows, is listed as what it points to
 		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			if target, err := os.Stat(filepath.Join(path, e.Name())); err == nil {
+			if target, err := os.Stat(full); err == nil {
 				info = target
 			}
 		}

@@ -26,18 +26,33 @@ type server struct {
 	projects map[string]string  // saved project folders by name
 	mcpTools map[string]mcpTool // this computer's MCP servers' tools, by the name Gemini sees
 
+	policy   *pathPolicy
+	scrubber *secretScrubber
+
 	mu    sync.Mutex
 	codes map[string]code
 }
 
 func newServer(base, key string) *server {
-	return &server{base: base, key: key, codes: map[string]code{}}
+	s := &server{
+		base:     base,
+		key:      key,
+		codes:    map[string]code{},
+		policy:   newPathPolicy(nil),
+		scrubber: newSecretScrubber(),
+	}
+	s.syncSecrets(settings{Key: key})
+	return s
+}
+
+func hmacSign(key, text string) string {
+	h := hmac.New(sha256.New, []byte(key))
+	h.Write([]byte(text))
+	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
 }
 
 func (s *server) sign(text string) string {
-	h := hmac.New(sha256.New, []byte(s.key))
-	h.Write([]byte(text))
-	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
+	return hmacSign(s.key, text)
 }
 
 func same(a, b string) bool { return hmac.Equal([]byte(a), []byte(b)) }
@@ -155,15 +170,63 @@ func (s *server) answer(m request) any {
 		return object{"tools": list}
 	case "tools/call":
 		if t, ok := s.mcpTools[m.Params.Name]; ok {
-			return t.call(m.Params.Arguments)
+			return s.redactMCPResult(t.call(m.Params.Arguments))
 		}
 		text, err := s.call(m.Params.Name, m.Params.Arguments)
 		if err != nil {
 			text = "Error: " + err.Error()
 		}
+		text = s.scrubber.redact(text)
 		return object{"content": []object{{"type": "text", "text": text}}, "isError": err != nil}
 	}
 	return nil
+}
+
+func (s *server) redactMCPResult(res any) any {
+	if s.scrubber == nil {
+		return res
+	}
+	switch v := res.(type) {
+	case json.RawMessage:
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(v, &fields) != nil || fields == nil {
+			return res
+		}
+		var content []map[string]json.RawMessage
+		if json.Unmarshal(fields["content"], &content) != nil {
+			return res
+		}
+		changed := false
+		for _, item := range content {
+			var kind, text string
+			if json.Unmarshal(item["type"], &kind) == nil && kind == "text" && json.Unmarshal(item["text"], &text) == nil {
+				if red := s.scrubber.redact(text); red != text {
+					item["text"], _ = json.Marshal(red)
+					changed = true
+				}
+			}
+		}
+		if changed {
+			fields["content"], _ = json.Marshal(content)
+			if out, err := json.Marshal(fields); err == nil {
+				return json.RawMessage(out)
+			}
+		}
+		return res
+	case object:
+		if items, ok := v["content"].([]object); ok {
+			for _, item := range items {
+				if item["type"] == "text" {
+					if text, ok := item["text"].(string); ok {
+						item["text"] = s.scrubber.redact(text)
+					}
+				}
+			}
+		}
+		return v
+	default:
+		return res
+	}
 }
 
 // A link lets one file be downloaded or uploaded for 15 minutes, without signing in.
@@ -196,6 +259,10 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 	if path == "" {
 		return
 	}
+	if err := s.policy.checkPath(path); err != nil {
+		http.Error(w, err.Error(), 403)
+		return
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		http.Error(w, err.Error(), 404)
@@ -215,6 +282,10 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 	path := s.linkPath(w, r, "PUT")
 	if path == "" {
+		return
+	}
+	if err := s.policy.checkPath(path); err != nil {
+		http.Error(w, err.Error(), 403)
 		return
 	}
 	if _, err := os.Stat(path); err == nil && r.Header.Get("X-Replace") == "" {

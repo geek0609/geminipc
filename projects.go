@@ -31,11 +31,17 @@ func (s *server) openProject(name string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("there is no project named %s. Projects: %s", name, cmp.Or(strings.Join(names, ", "), "none"))
 	}
+	if err := s.policy.checkPath(folder); err != nil {
+		return "", err
+	}
 	if _, err := os.Stat(folder); err != nil {
 		return "", fmt.Errorf("could not open %s (%w). If it moved, the user can run geminipc project in its new folder", name, err)
 	}
 	answer := fmt.Sprintf("Project %s on this %s: %s\n\n", name, computer, folder)
-	file, text := rules(folder)
+	file, text, err := rules(folder, s.policy)
+	if err != nil {
+		return "", err
+	}
 	if file == "" {
 		return answer + "This project has no AGENTS.md or GEMINI.md.", nil
 	}
@@ -43,9 +49,15 @@ func (s *server) openProject(name string) (string, error) {
 }
 
 // rules reads the AGENTS.md in folder, or else its GEMINI.md, cut to maxRules bytes and without hidden characters.
-func rules(folder string) (file, text string) {
+func rules(folder string, policy *pathPolicy) (file, text string, err error) {
 	for _, name := range []string{"AGENTS.md", "GEMINI.md"} {
 		path := filepath.Join(folder, name)
+		if _, lerr := os.Lstat(path); lerr != nil {
+			continue
+		}
+		if err := policy.checkPath(path); err != nil {
+			return "", "", err
+		}
 		f, err := os.Open(path)
 		if err != nil {
 			continue
@@ -60,9 +72,9 @@ func rules(folder string) (file, text string) {
 		if len(data) > maxRules {
 			text += fmt.Sprintf("\n[cut here: read the rest with read_file from line %d]", strings.Count(text, "\n")+1)
 		}
-		return name, text
+		return name, text, nil
 	}
-	return "", ""
+	return "", "", nil
 }
 
 // goodName reports whether name has only lowercase letters, digits and -.

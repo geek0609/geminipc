@@ -23,6 +23,7 @@ type settings struct {
 	Computers  map[string]otherComputer `json:"computers,omitempty"`  // other computers that Gemini can use through this one
 	Projects   map[string]string        `json:"projects,omitempty"`   // folders by name, which Gemini can open
 	MCPServers map[string]mcpServer     `json:"mcpServers,omitempty"` // programs whose MCP tools Gemini may use, by name
+	DenyPaths  []string                 `json:"denyPaths,omitempty"`  // extra paths Gemini cannot read, write, list, or link
 }
 
 func homeFile(name ...string) string {
