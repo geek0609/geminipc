@@ -79,7 +79,13 @@ func (s *server) forward(tool string, a arguments, given map[string]json.RawMess
 	args, _ := json.Marshal(given)
 	var logged arguments
 	json.Unmarshal(args, &logged) // logged as the other computer reads it, because keys that differ only in case can resolve differently
-	logf("ON %s  %s", name, strings.Join(slices.DeleteFunc([]string{tool, logged.Command, logged.Path, logged.Project}, func(v string) bool { return v == "" }), " "))
+	parts := []string{tool, logged.Command, logged.Path, logged.Project, logged.Pattern, logged.Query}
+	if logged.Job != 0 || tool == "check_command" || tool == "stop_command" {
+		if logged.Job != 0 || tool == "stop_command" {
+			parts = append(parts, fmt.Sprintf("#%d", int(logged.Job)))
+		}
+	}
+	logf("ON %s  %s", name, strings.Join(slices.DeleteFunc(parts, func(v string) bool { return v == "" }), " "))
 	var result struct {
 		Content []struct{ Text string }
 		IsError bool
@@ -92,7 +98,11 @@ func (s *server) forward(tool string, a arguments, given map[string]json.RawMess
 		text += c.Text
 	}
 	if result.IsError {
-		return "", errors.New(strings.TrimPrefix(text, "Error: "))
+		msg := strings.TrimPrefix(text, "Error: ")
+		if strings.Contains(strings.ToLower(msg), "unknown tool") {
+			msg += " (the remote computer may need geminipc update)"
+		}
+		return "", errors.New(msg)
 	}
 	return stillRunning.ReplaceAllString(text, "[still running on "+name+" as job $1]"), nil
 }

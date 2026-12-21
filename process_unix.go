@@ -21,9 +21,9 @@ var (
 )
 
 // start runs a program in a session of its own, so it has no terminal to ask for a password on,
-// and its process group lets stopAll stop it with everything it started.
-// Calling release lets what it left running stay open.
-func start(cmd *exec.Cmd) (release func(), err error) {
+// and its process group lets kill and stopAll stop it with everything it started.
+// Calling release lets what it left running stay open and prevents killing a recycled PID.
+func start(cmd *exec.Cmd) (*procHandle, error) {
 	groupsMu.Lock()
 	defer groupsMu.Unlock()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -32,15 +32,26 @@ func start(cmd *exec.Cmd) (release func(), err error) {
 	}
 	group := cmd.Process.Pid
 	groups[group] = true
-	return func() {
-		groupsMu.Lock()
-		delete(groups, group)
-		groupsMu.Unlock()
+	return &procHandle{
+		kill: func() {
+			groupsMu.Lock()
+			alive := groups[group]
+			if alive {
+				_ = syscall.Kill(-group, syscall.SIGKILL)
+			}
+			groupsMu.Unlock()
+		},
+		release: func() {
+			groupsMu.Lock()
+			delete(groups, group)
+			groupsMu.Unlock()
+		},
 	}, nil
 }
 
-// stopAll keeps the lock, so nothing new can start while geminipc closes.
+// stopAll runs cleanup hooks, then keeps groupsMu locked so nothing new can start while geminipc closes.
 func stopAll() {
+	runStopHooks()
 	groupsMu.Lock()
 	for group := range groups {
 		syscall.Kill(-group, syscall.SIGKILL)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -12,6 +13,33 @@ import (
 	"time"
 )
 
+// procHandle owns a started process tree. Both kill and release are safe and idempotent in any order.
+type procHandle struct {
+	kill    func()
+	release func()
+}
+
+var (
+	stopHooksMu sync.Mutex
+	stopHooks   []func()
+)
+
+func addStopHook(fn func()) {
+	stopHooksMu.Lock()
+	stopHooks = append(stopHooks, fn)
+	stopHooksMu.Unlock()
+}
+
+func runStopHooks() {
+	stopHooksMu.Lock()
+	hooks := slices.Clone(stopHooks)
+	stopHooks = nil
+	stopHooksMu.Unlock()
+	for _, fn := range hooks {
+		fn()
+	}
+}
+
 // Cloudflare drops requests after about 100 seconds, so the output of longer commands is collected in parts.
 var maxWait = 80 * time.Second
 
@@ -20,6 +48,7 @@ type job struct {
 	id   int
 	done chan struct{}
 	end  string // how it ended, set before done is closed
+	proc *procHandle
 
 	command string
 	began   time.Time
@@ -65,13 +94,14 @@ func startJob(command, folder string) (*job, error) {
 	jobsMu.Unlock()
 
 	logf("#%d RUN  %s", j.id, command)
-	release, err := start(cmd)
+	proc, err := start(cmd)
 	input.Close()
 	if err != nil {
 		output.Close()
 		j.remove()
 		return nil, err
 	}
+	j.proc = proc
 	copied := make(chan struct{})
 	go func() {
 		io.Copy(j, output)
@@ -80,7 +110,7 @@ func startJob(command, folder string) (*job, error) {
 	}()
 	go func() {
 		cmd.Wait()
-		release()
+		proc.release()
 		// programs the command left running keep the pipe open, so their output is not awaited for long
 		select {
 		case <-copied:
@@ -94,6 +124,23 @@ func startJob(command, folder string) (*job, error) {
 	return j, nil
 }
 
+func jobFirstLine(command string, maxLen int) string {
+	first, _, _ := strings.Cut(command, "\n") // a heredoc would otherwise come back whole
+	if len(first) > maxLen {
+		return first[:maxLen]
+	}
+	return first
+}
+
+func jobStateSummary(j *job) (running bool, label string) {
+	select {
+	case <-j.done:
+		return false, j.end
+	default:
+		return true, fmt.Sprintf("running %ds", int(time.Since(j.began).Seconds()))
+	}
+}
+
 // noJob says which jobs are open, so a new chat can find work that an earlier one started.
 func noJob() string {
 	jobsMu.Lock()
@@ -101,19 +148,82 @@ func noJob() string {
 	var open []string
 	for _, id := range slices.Sorted(maps.Keys(jobs)) {
 		j := jobs[id]
-		first, _, _ := strings.Cut(j.command, "\n") // a heredoc would otherwise come back whole
+		first := jobFirstLine(j.command, 60)
 		state := fmt.Sprintf("%d min", int(time.Since(j.began).Minutes()))
-		select {
-		case <-j.done: // ended, but its output was never collected
-			state = j.end
-		default:
+		if running, doneLabel := jobStateSummary(j); !running {
+			state = doneLabel
 		}
-		open = append(open, fmt.Sprintf("%d (%.60s, %s)", id, first, state))
+		open = append(open, fmt.Sprintf("%d (%s, %s)", id, first, state))
 	}
 	if open == nil {
 		return "no such job, and none are open"
 	}
 	return "no such job. Open jobs: " + strings.Join(open, ", ")
+}
+
+func listJobs() string {
+	jobsMu.Lock()
+	defer jobsMu.Unlock()
+	if len(jobs) == 0 {
+		return "No open jobs."
+	}
+	var lines []string
+	for _, id := range slices.Sorted(maps.Keys(jobs)) {
+		j := jobs[id]
+		_, state := jobStateSummary(j)
+		lines = append(lines, fmt.Sprintf("#%d  %s  %s", id, state, jobFirstLine(j.command, 80)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func activeJobCount() int {
+	jobsMu.Lock()
+	defer jobsMu.Unlock()
+	count := 0
+	for _, j := range jobs {
+		if running, _ := jobStateSummary(j); running {
+			count++
+		}
+	}
+	return count
+}
+
+func runningJobs() []*job {
+	jobsMu.Lock()
+	defer jobsMu.Unlock()
+	var list []*job
+	for _, id := range slices.Sorted(maps.Keys(jobs)) {
+		j := jobs[id]
+		if running, _ := jobStateSummary(j); running {
+			list = append(list, j)
+		}
+	}
+	return list
+}
+
+func stopJobParts(id int) (out, state string, err error) {
+	j := findJob(id)
+	if j == nil {
+		return "", "", errors.New(noJob())
+	}
+	select {
+	case <-j.done:
+		j.remove()
+		return j.drainOutput(), "already finished: " + j.end, nil
+	default:
+	}
+	logf("#%d STOP", j.id)
+	if j.proc != nil {
+		j.proc.kill()
+	}
+	select {
+	case <-j.done:
+		j.remove()
+		return j.drainOutput(), "stopped", nil
+	case <-time.After(3 * time.Second):
+		j.remove()
+		return j.drainOutput(), "stop requested", nil
+	}
 }
 
 func (j *job) remove() {
@@ -145,9 +255,16 @@ func lastRedraws(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-// report waits for the command and returns its output since the last report.
-func (j *job) report() string {
-	state := ""
+func (j *job) drainOutput() string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := lastRedraws(string(j.out))
+	j.out = nil
+	return out
+}
+
+// reportParts waits for the command and returns its raw (unshortened) output and state tag.
+func (j *job) reportParts() (out, state string) {
 	select {
 	case <-j.done:
 		state = j.end
@@ -155,9 +272,11 @@ func (j *job) report() string {
 	case <-time.After(maxWait):
 		state = fmt.Sprintf("still running as job %d", j.id)
 	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	out := shorten(lastRedraws(string(j.out)))
-	j.out = nil
-	return out + "\n[" + state + "]"
+	return j.drainOutput(), state
+}
+
+// report waits for the command and returns its output since the last report.
+func (j *job) report() string {
+	out, state := j.reportParts()
+	return shorten(out) + "\n[" + state + "]"
 }

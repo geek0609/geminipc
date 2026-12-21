@@ -101,6 +101,7 @@ func run() error {
 			srv.projects = set.Projects
 			srv.mcpTools = mcpTools
 			srv.configureProtection(set)
+			addStopHook(srv.spillover.cleanup)
 			// a header timeout only: longer ones would cut the 80-second waits for output and big downloads.
 			web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second}
 			go web.Serve(listener)
@@ -236,7 +237,7 @@ func runCloudflared(token string, http2 bool, onConnected func()) (tunnelOutcome
 	if err != nil {
 		return outcomeFailed, "", err
 	}
-	release, err := start(cmd)
+	proc, err := start(cmd)
 	if err != nil {
 		return outcomeFailed, "", fmt.Errorf("could not start cloudflared (%w). To install it, run the install command from the README again", err)
 	}
@@ -252,7 +253,7 @@ func runCloudflared(token string, http2 bool, onConnected func()) (tunnelOutcome
 				if isRejectedTunnelLine(safe) {
 					rejectedCount++
 					if rejectedCount >= 3 {
-						_ = cmd.Process.Kill()
+						proc.kill()
 						break
 					}
 				}
@@ -270,7 +271,7 @@ func runCloudflared(token string, http2 bool, onConnected func()) (tunnelOutcome
 		}
 	}
 	_ = cmd.Wait()
-	release()
+	proc.release()
 
 	switch {
 	case ready:

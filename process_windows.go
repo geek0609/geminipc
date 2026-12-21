@@ -2,6 +2,7 @@ package main
 
 import (
 	"os/exec"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -18,8 +19,8 @@ func shell(command string) *exec.Cmd {
 }
 
 // start runs a program that Windows stops, with everything it started, when geminipc closes for any reason.
-// Calling release lets what it left running stay open.
-func start(cmd *exec.Cmd) (release func(), err error) {
+// Calling release lets what it left running stay open. Calling kill terminates the entire process tree.
+func start(cmd *exec.Cmd) (*procHandle, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, err
@@ -53,14 +54,36 @@ func start(cmd *exec.Cmd) (release func(), err error) {
 		cmd.Process.Kill()
 		return nil, err
 	}
-	return func() {
-		stopOnClose(0)
-		windows.CloseHandle(job)
+	var mu sync.Mutex
+	var closed bool
+	return &procHandle{
+		kill: func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if closed {
+				return
+			}
+			closed = true
+			_ = windows.TerminateJobObject(job, 1)
+			_ = windows.CloseHandle(job)
+		},
+		release: func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if closed {
+				return
+			}
+			closed = true
+			_ = stopOnClose(0)
+			_ = windows.CloseHandle(job)
+		},
 	}, nil
 }
 
-// stopAll has nothing to do: Windows stops everything when geminipc closes.
-func stopAll() {}
+// stopAll runs registered cleanup hooks. Windows stops assigned jobs when geminipc closes.
+func stopAll() {
+	runStopHooks()
+}
 
 func terminalCapabilities() (interactive, ansi bool) {
 	var mode uint32

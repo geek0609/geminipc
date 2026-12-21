@@ -14,17 +14,33 @@ import (
 
 var computer = map[string]string{"windows": "Windows PC", "darwin": "Mac", "linux": "Linux PC"}[runtime.GOOS]
 
+type textEdit struct {
+	OldText string `json:"old_text"`
+	NewText string `json:"new_text"`
+}
+
 type arguments struct {
-	Command string  `json:"command"`
-	Cwd     string  `json:"cwd"`
-	Job     float64 `json:"job"`
-	Path    string  `json:"path"`
-	Offset  float64 `json:"offset"`
-	Limit   float64 `json:"limit"`
-	Content string  `json:"content"`
-	OldText string  `json:"old_text"`
-	NewText string  `json:"new_text"`
-	Project string  `json:"project"`
+	Command        string     `json:"command"`
+	Cwd            string     `json:"cwd"`
+	Job            float64    `json:"job"`
+	Path           string     `json:"path"`
+	Offset         float64    `json:"offset"`
+	Limit          float64    `json:"limit"`
+	Content        string     `json:"content"`
+	OldText        string     `json:"old_text"`
+	NewText        string     `json:"new_text"`
+	Edits          []textEdit `json:"edits"`
+	Project        string     `json:"project"`
+	Pattern        string     `json:"pattern"`
+	Ext            string     `json:"ext"`
+	ModifiedWithin string     `json:"modified_within"`
+	MaxResults     float64    `json:"max_results"`
+	IncludeIgnored bool       `json:"include_ignored"`
+	Query          string     `json:"query"`
+	Glob           string     `json:"glob"`
+	Regex          bool       `json:"regex"`
+	IgnoreCase     *bool      `json:"ignore_case"`
+	Context        float64    `json:"context"`
 
 	Computer string `json:"computer"` // main, or the name of another computer
 }
@@ -51,8 +67,17 @@ func (t tool) describe() object {
 	}
 }
 
-func text(about string) object   { return object{"type": "string", "description": about} }
-func number(about string) object { return object{"type": "number", "description": about} }
+func text(about string) object    { return object{"type": "string", "description": about} }
+func number(about string) object  { return object{"type": "number", "description": about} }
+func boolean(about string) object { return object{"type": "boolean", "description": about} }
+
+func (s *server) formatEphemeral(out string) string {
+	if s.scrubber != nil {
+		out = s.scrubber.redact(out)
+	}
+	res, _ := shortenWithSpillover(out, s.spillover)
+	return res
+}
 
 func (s *server) tools() []tool {
 	folder, _ := os.Getwd()
@@ -75,7 +100,8 @@ func (s *server) tools() []tool {
 				if err != nil {
 					return "", err
 				}
-				return j.report(), nil
+				out, state := j.reportParts()
+				return s.formatEphemeral(out) + "\n[" + state + "]", nil
 			},
 		}, {
 			name: "check_command", about: "Get more output from a command that was still running.", readOnly: true,
@@ -85,15 +111,73 @@ func (s *server) tools() []tool {
 				if j == nil {
 					return "", errors.New(noJob())
 				}
-				return j.report(), nil
+				out, state := j.reportParts()
+				return s.formatEphemeral(out) + "\n[" + state + "]", nil
 			},
+		}, {
+			name: "stop_command", about: "Stop a running command and its child processes.",
+			required: []string{"job"}, properties: object{"job": number("Job number")},
+			run: func(a arguments) (string, error) {
+				out, state, err := stopJobParts(int(a.Job))
+				if err != nil {
+					return "", err
+				}
+				return s.formatEphemeral(out) + "\n[" + state + "]", nil
+			},
+		}, {
+			name: "list_jobs", about: "List open commands (running or finished with uncollected output).", readOnly: true,
+			properties: object{},
+			run:        func(arguments) (string, error) { return listJobs(), nil },
 		}, {
 			name: "list_files", about: "List a folder. Folders end with /, files show their size in bytes.", readOnly: true,
 			properties: object{"path": path},
-			run:        func(a arguments) (string, error) { return listFiles(a.Path, s.policy) },
+			run: func(a arguments) (string, error) {
+				out, err := listFilesRaw(a.Path, s.policy)
+				if err != nil {
+					return "", err
+				}
+				return s.formatEphemeral(out), nil
+			},
 		}, {
-			name: "read_file", about: "Read a text file.", readOnly: true,
-			required: []string{"path"}, properties: object{"path": path, "offset": number("First line, from 1"), "limit": number("Number of lines")},
+			name: "search_files", about: "Find files by name, extension, or recent modification time (newest first). Skips build/dependency folders by default.", readOnly: true,
+			properties: object{
+				"path":            path,
+				"pattern":         text("Substring or glob matched case-insensitively against filename and relative path"),
+				"ext":             text("File extension filter, e.g. pdf or .go"),
+				"modified_within": text("Only files modified within this window, e.g. 30m, 24h, 7d"),
+				"max_results":     number("Maximum matches to return (default 100, max 500)"),
+				"include_ignored": boolean("Include .git, node_modules, .venv, target, etc."),
+			},
+			run: func(a arguments) (string, error) {
+				out, err := searchFiles(a.Path, a, s.policy)
+				if err != nil {
+					return "", err
+				}
+				return s.formatEphemeral(out), nil
+			},
+		}, {
+			name: "grep_files", about: "Search text inside a file or folder.", readOnly: true,
+			required: []string{"query"},
+			properties: object{
+				"query":           text("Literal text or regex to search for"),
+				"path":            path,
+				"glob":            text("Filename filter, e.g. *.go"),
+				"regex":           boolean("Treat query as a Go RE2 regular expression"),
+				"ignore_case":     boolean("Case-insensitive search (default true)"),
+				"context":         number("Context lines before and after each match (0-5)"),
+				"max_results":     number("Maximum matches to return (default 100, max 500)"),
+				"include_ignored": boolean("Include .git, node_modules, .venv, target, etc."),
+			},
+			run: func(a arguments) (string, error) {
+				out, err := grepFiles(a.Path, a, s.policy)
+				if err != nil {
+					return "", err
+				}
+				return s.formatEphemeral(out), nil
+			},
+		}, {
+			name: "read_file", about: "Read a text file (or extract text from .docx, .xlsx, .pptx). Use a negative offset to tail the end.", readOnly: true,
+			required: []string{"path"}, properties: object{"path": path, "offset": number("First line from 1, or negative to read from the end"), "limit": number("Number of lines")},
 			run: func(a arguments) (string, error) {
 				if err := s.policy.checkPath(a.Path); err != nil {
 					return "", err
@@ -101,7 +185,7 @@ func (s *server) tools() []tool {
 				return readFile(a.Path, int(a.Offset), int(a.Limit))
 			},
 		}, {
-			name: "download_link", about: "Get a link, valid for 15 minutes, to download any file from the " + computer + ", such as a PDF.", readOnly: true,
+			name: "download_link", about: "Get a link, valid for 15 minutes, to download any file (or folder as ZIP) from the " + computer + ", such as a PDF.", readOnly: true,
 			required: []string{"path"}, properties: object{"path": path},
 			run: func(a arguments) (string, error) {
 				if err := s.policy.checkPath(a.Path); err != nil {
@@ -112,7 +196,8 @@ func (s *server) tools() []tool {
 					return "", err
 				}
 				if info.IsDir() {
-					return "", errors.New("this is a folder, so compress it to a file first")
+					logf("LINK to download (zip)  %s", a.Path)
+					return s.newLinkWithKind(a.Path, "GET", "zip"), nil
 				}
 				logf("LINK to download  %s", a.Path)
 				return s.newLink(a.Path, "GET"), nil
@@ -141,29 +226,30 @@ func (s *server) tools() []tool {
 				return "Saved", os.WriteFile(a.Path, []byte(a.Content), 0o644)
 			},
 		}, {
-			name: "edit_file", about: "Replace one exact piece of text in a file.",
-			required: []string{"path", "old_text", "new_text"}, properties: object{"path": path, "old_text": text("Must appear exactly once"), "new_text": text("Replacement")},
+			name: "edit_file", about: "Replace one exact piece of text in a file, or apply multiple edits atomically via edits.",
+			required: []string{"path"},
+			properties: object{
+				"path":     path,
+				"old_text": text("Must appear exactly once"),
+				"new_text": text("Replacement"),
+				"edits": object{
+					"type":        "array",
+					"description": "List of {old_text, new_text} replacements applied atomically in order",
+					"items": object{
+						"type": "object",
+						"properties": object{
+							"old_text": text("Must appear exactly once"),
+							"new_text": text("Replacement"),
+						},
+						"required": []string{"old_text", "new_text"},
+					},
+				},
+			},
 			run: func(a arguments) (string, error) {
 				if err := s.policy.checkPath(a.Path); err != nil {
 					return "", err
 				}
-				logf("EDIT  %s", a.Path)
-				data, err := os.ReadFile(a.Path)
-				if err != nil {
-					return "", err
-				}
-				content := string(data)
-				n := strings.Count(content, a.OldText)
-				// git for Windows checks files out with \r\n, but old_text usually comes with \n
-				if strings.Contains(content, "\r\n") && (n == 0 || !strings.Contains(a.OldText, "\n")) {
-					crlf := strings.NewReplacer("\r\n", "\r\n", "\n", "\r\n") // leaves \r\n that is already there
-					a.OldText, a.NewText = crlf.Replace(a.OldText), crlf.Replace(a.NewText)
-					n = strings.Count(content, a.OldText)
-				}
-				if n != 1 {
-					return "", fmt.Errorf("old_text appears %d times, not once. Copy it exactly from the file, with enough lines to be unique", n)
-				}
-				return "Saved", os.WriteFile(a.Path, []byte(strings.Replace(content, a.OldText, a.NewText, 1)), 0o644)
+				return editFile(a)
 			},
 		}, {
 			name: "open_project", about: "Get a saved project's folder and its AGENTS.md rules. Without a project, list the projects.", readOnly: true,
@@ -171,6 +257,50 @@ func (s *server) tools() []tool {
 			run:        func(a arguments) (string, error) { return s.openProject(a.Project) },
 		},
 	}
+}
+
+func applyEdits(content string, edits []textEdit, multi bool) (string, error) {
+	crlf := strings.NewReplacer("\r\n", "\r\n", "\n", "\r\n") // leaves \r\n that is already there
+	for i, e := range edits {
+		oldText, newText := e.OldText, e.NewText
+		n := strings.Count(content, oldText)
+		// git for Windows checks files out with \r\n, but old_text usually comes with \n
+		if strings.Contains(content, "\r\n") && (n == 0 || !strings.Contains(oldText, "\n")) {
+			oldText, newText = crlf.Replace(oldText), crlf.Replace(newText)
+			n = strings.Count(content, oldText)
+		}
+		if n != 1 {
+			if multi {
+				return "", fmt.Errorf("edit #%d: old_text appears %d times, not once. Copy it exactly from the file, with enough lines to be unique", i+1, n)
+			}
+			return "", fmt.Errorf("old_text appears %d times, not once. Copy it exactly from the file, with enough lines to be unique", n)
+		}
+		content = strings.Replace(content, oldText, newText, 1)
+	}
+	return content, nil
+}
+
+func editFile(a arguments) (string, error) {
+	multi := len(a.Edits) > 0
+	edits := a.Edits
+	if !multi {
+		edits = []textEdit{{OldText: a.OldText, NewText: a.NewText}}
+	}
+	for i, e := range edits {
+		if e.OldText == "" {
+			return "", fmt.Errorf("edit #%d: old_text must not be empty", i+1)
+		}
+	}
+	logf("EDIT  %s", a.Path)
+	data, err := os.ReadFile(a.Path)
+	if err != nil {
+		return "", err
+	}
+	updated, err := applyEdits(string(data), edits, multi)
+	if err != nil {
+		return "", err
+	}
+	return "Saved", os.WriteFile(a.Path, []byte(updated), 0o644)
 }
 
 func (s *server) call(name string, input json.RawMessage) (string, error) {
@@ -205,6 +335,21 @@ func (s *server) call(name string, input json.RawMessage) (string, error) {
 				return "", errors.New(field + " is missing")
 			}
 		}
+		if name == "edit_file" {
+			if given["edits"] != nil {
+				if given["old_text"] != nil || given["new_text"] != nil {
+					return "", errors.New("use either edits or old_text/new_text, not both")
+				}
+				if len(a.Edits) == 0 {
+					return "", errors.New("edits must contain at least one edit")
+				}
+			} else if given["old_text"] == nil || given["new_text"] == nil {
+				if given["old_text"] == nil {
+					return "", errors.New("old_text is missing")
+				}
+				return "", errors.New("new_text is missing")
+			}
+		}
 		// Go does not expand ~, so ~/a.txt would make a folder named ~
 		a.Path = expandHome(a.Path)
 		if a.Cwd != "" {
@@ -220,7 +365,7 @@ func (s *server) call(name string, input json.RawMessage) (string, error) {
 	return "", errors.New("unknown tool")
 }
 
-func listFiles(path string, policy ...*pathPolicy) (string, error) {
+func listFilesRaw(path string, policy ...*pathPolicy) (string, error) {
 	var pol *pathPolicy
 	if len(policy) > 0 {
 		pol = policy[0]
@@ -259,7 +404,15 @@ func listFiles(path string, policy ...*pathPolicy) (string, error) {
 	if out.Len() == 0 {
 		return "(empty)", nil
 	}
-	return shorten(out.String()), nil
+	return out.String(), nil
+}
+
+func listFiles(path string, policy ...*pathPolicy) (string, error) {
+	out, err := listFilesRaw(path, policy...)
+	if err != nil {
+		return "", err
+	}
+	return shorten(out), nil
 }
 
 // shortcut: bigger files are refused, not paged; read lines as a stream if Gemini needs to page through them
@@ -267,24 +420,46 @@ const maxRead = 20 << 20
 
 func readFile(path string, offset, limit int) (string, error) {
 	logf("READ  %s", path)
-	file, err := os.Open(path)
-	if err != nil {
-		return "", err
+	var text string
+	if ext, ok := isOfficeDoc(path); ok {
+		var err error
+		text, err = extractOfficeText(path, ext)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		file, err := os.Open(path)
+		if err != nil {
+			return "", err
+		}
+		defer file.Close()
+		// one byte past the limit shows a file is too big; the size from Stat is 0 for devices and /proc files
+		data, err := io.ReadAll(io.LimitReader(file, maxRead+1))
+		if err != nil {
+			return "", err
+		}
+		if bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
+			return "This is a binary file. Use download_link to get it.", nil
+		}
+		if len(data) > maxRead {
+			return "", fmt.Errorf("this file is over %d MB, so use run_command to search it or read part of it", maxRead>>20)
+		}
+		text = string(data)
 	}
-	defer file.Close()
-	// one byte past the limit shows a file is too big; the size from Stat is 0 for devices and /proc files
-	data, err := io.ReadAll(io.LimitReader(file, maxRead+1))
-	if err != nil {
-		return "", err
-	}
-	if bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
-		return "This is a binary file. Use download_link to get it.", nil
-	}
-	if len(data) > maxRead {
-		return "", fmt.Errorf("this file is over %d MB, so use run_command to search it or read part of it", maxRead>>20)
-	}
-	text := string(data)
-	if offset > 1 || limit > 0 {
+	startLine := max(offset, 1)
+	if offset < 0 {
+		lines := strings.Split(text, "\n")
+		if len(lines) > 0 && lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
+		}
+		start := max(len(lines)+offset, 0)
+		startLine = start + 1
+		lines = lines[start:]
+		if limit > 0 {
+			lines = lines[:min(limit, len(lines))]
+		}
+		text = strings.Join(lines, "\n")
+	} else if offset > 1 || limit > 0 {
 		lines := strings.Split(text, "\n")
 		lines = lines[min(max(offset-1, 0), len(lines)):]
 		if limit > 0 {
@@ -294,16 +469,8 @@ func readFile(path string, offset, limit int) (string, error) {
 	}
 	cut := shorten(text)
 	// paging is by line, so say where the cut part starts, unless it starts inside the first line
-	if n := strings.Count(text[:min(len(text), 12000)], "\n"); cut != text && n > 0 {
-		cut += fmt.Sprintf("\n[to read the cut part, use offset %d]", max(offset, 1)+n)
+	if n := strings.Count(utf8Prefix(text, shortenHalf), "\n"); cut != text && n > 0 {
+		cut += fmt.Sprintf("\n[to read the cut part, use offset %d]", startLine+n)
 	}
 	return cut, nil
-}
-
-// shorten keeps the start and end of long output: about 6,000 tokens, so one result never fills a free plan's 32k
-func shorten(s string) string {
-	if len(s) <= 24000 {
-		return s
-	}
-	return fmt.Sprintf("%s\n[... %d bytes cut ...]\n%s", s[:12000], len(s)-24000, s[len(s)-12000:])
 }

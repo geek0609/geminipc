@@ -108,7 +108,7 @@ func openMCP(name string, m mcpServer) ([]mcpTool, error) {
 	c := &mcpClient{name: name, stdin: stdin, out: &job{done: make(chan struct{})}, waiting: map[int]chan mcpMessage{}}
 	cmd.Stdout, cmd.Stderr = input, c.out
 	cmd.WaitDelay = time.Second // programs the server left running may keep stderr open
-	release, err := start(cmd)
+	proc, err := start(cmd)
 	input.Close()
 	if err != nil {
 		stdout.Close()
@@ -125,12 +125,12 @@ func openMCP(name string, m mcpServer) ([]mcpTool, error) {
 			} else {
 				logf("Stopped %s: %v", c.name, err)
 			}
-			cmd.Process.Kill()
+			proc.kill()
 		}
 	}()
 	go func() {
 		cmd.Wait()
-		release() // its process group number can be reused once it is gone
+		proc.release() // its process group number can be reused once it is gone
 		select {
 		case <-read:
 		case <-time.After(time.Second):
@@ -141,7 +141,7 @@ func openMCP(name string, m mcpServer) ([]mcpTool, error) {
 
 	until := time.Now().Add(60 * time.Second) // a first npx run downloads the server
 	fail := func(err error) ([]mcpTool, error) {
-		cmd.Process.Kill()
+		proc.kill()
 		if time.Now().After(until) {
 			err = errors.New("it did not finish starting within 60 seconds")
 		}
@@ -291,26 +291,6 @@ func (t mcpTool) call(args json.RawMessage) any {
 	if err != nil {
 		logf("Error: %v", err)
 		return object{"content": []object{{"type": "text", "text": "Error: " + err.Error()}}, "isError": true}
-	}
-	// shorten big text results so one tool call never fills a free plan's context
-	var content []map[string]json.RawMessage
-	if json.Unmarshal(fields["content"], &content) == nil {
-		changed := false
-		for _, item := range content {
-			var kind, text string
-			if json.Unmarshal(item["type"], &kind) == nil && kind == "text" && json.Unmarshal(item["text"], &text) == nil {
-				if cut := shorten(text); cut != text {
-					item["text"], _ = json.Marshal(cut)
-					changed = true
-				}
-			}
-		}
-		if changed {
-			fields["content"], _ = json.Marshal(content)
-			if out, err := json.Marshal(fields); err == nil {
-				return json.RawMessage(out)
-			}
-		}
 	}
 	return raw
 }

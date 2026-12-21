@@ -355,7 +355,7 @@ func TestLinks(t *testing.T) {
 	if data, _ := os.ReadFile(file); string(data) != "hello" {
 		t.Errorf("the file was changed to %q", data)
 	}
-	old, _ := json.Marshal(link{file, "GET", 1})
+	old, _ := json.Marshal(link{Path: file, Method: "GET", Until: 1})
 	data := base64.RawURLEncoding.EncodeToString(old)
 	if resp, _ := send(t, "GET", s.base+"/link/"+data+"."+s.sign("link "+data)+"/x", ""); resp.StatusCode != 403 {
 		t.Errorf("an expired link: got %d", resp.StatusCode)
