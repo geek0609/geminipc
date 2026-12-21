@@ -5,34 +5,49 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/semver"
 )
 
 const releases = "https://github.com/geek0609/geminipc/releases"
 
 // latestVersion returns the newest released version, such as v1.2.0.
 func latestVersion() (string, error) {
-	client := http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Head(releases + "/latest") // redirects to the newest release
+	return releaseTag(releases, time.Now())
+}
+
+func releaseTag(base string, now time.Time) (string, error) {
+	// GitHub's /latest redirect can be cached even after a release is published.
+	// Give each check a fresh URL and read only the first redirect.
+	client := http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Head(fmt.Sprintf("%s/latest?check=%d", base, now.UnixNano()))
 	if err != nil {
 		return "", fmt.Errorf("could not reach GitHub: %w", err)
 	}
-	resp.Body.Close()
-	if v := path.Base(resp.Request.URL.Path); resp.StatusCode == 200 && strings.HasPrefix(v, "v") {
-		return v, nil
+	defer resp.Body.Close()
+	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return "", fmt.Errorf("expected a release redirect from GitHub, got %s", resp.Status)
 	}
-	return "", errors.New("could not find the newest version on GitHub")
+	location, err := resp.Location()
+	if err != nil {
+		return "", fmt.Errorf("invalid release redirect: %w", err)
+	}
+	tag, ok := strings.CutPrefix(location.String(), base+"/tag/")
+	if !ok || !semver.IsValid(tag) {
+		return "", errors.New("invalid release tag from GitHub")
+	}
+	return tag, nil
 }
 
 func announceUpdate() {
 	if version == "dev" {
 		return
 	}
-	if v, err := latestVersion(); err == nil && v != version {
+	if v, err := latestVersion(); err == nil && semver.Compare(v, version) > 0 {
 		logf("geminipc %s is available (you have %s). To install it, run: geminipc update", v, version)
 	}
 }
@@ -42,7 +57,10 @@ func update() error {
 	if err != nil {
 		return err
 	}
-	if v == version {
+	if semver.Compare(v, version) < 0 {
+		return fmt.Errorf("GitHub reported %s, older than installed %s. Skipping downgrade", v, version)
+	}
+	if semver.Compare(v, version) == 0 {
 		fmt.Println("You have the newest version,", v)
 		return nil
 	}
