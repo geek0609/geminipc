@@ -489,43 +489,55 @@ func TestComputerChoice(t *testing.T) {
 	shown := func(s *server) string {
 		return rpc(t, s, "tools/list", object{}) + rpc(t, s, "initialize", object{"protocolVersion": "2025-06-18"})
 	}
-	if before := shown(alone); strings.Contains(before, `"computer"`) || !strings.Contains(before, "Run a "+shellName+" command on the "+computer+".") ||
+	if before := shown(alone); !strings.Contains(before, `"computer"`) || !strings.Contains(before, "Run a "+shellName+" command on the "+computer+".") ||
 		!strings.Contains(before, `from the user."`) || shown(empty) != before {
 		t.Errorf("an empty list of computers changed tools/list or initialize: %s", shown(empty))
 	}
 
-	var list struct {
-		Result struct {
-			Tools []struct {
-				Name, Description string
-				InputSchema       struct {
-					Properties map[string]struct{ Enum []string }
-					Required   []string
+	for _, srv := range []*server{alone, empty, many} {
+		var list struct {
+			Result struct {
+				Tools []struct {
+					Name        string
+					InputSchema struct {
+						Properties map[string]struct {
+							Type string
+							Enum json.RawMessage
+						}
+						Required []string
+					}
 				}
 			}
 		}
-	}
-	answer := rpc(t, many, "tools/list", object{})
-	if err := json.Unmarshal([]byte(answer), &list); err != nil || len(list.Result.Tools) == 0 {
-		t.Fatalf("%v: %s", err, answer)
-	}
-	for _, tool := range list.Result.Tools {
-		if schema := tool.InputSchema; !slices.Equal(schema.Properties["computer"].Enum, []string{"main", "desktop", "laptop"}) ||
-			!slices.Contains(schema.Required, "computer") || strings.Contains(tool.Description, computer) || strings.Contains(tool.Description, shellName) {
-			t.Errorf("%s: %+v", tool.Name, tool)
+		answer := rpc(t, srv, "tools/list", object{})
+		if err := json.Unmarshal([]byte(answer), &list); err != nil || len(list.Result.Tools) == 0 {
+			t.Fatalf("%v: %s", err, answer)
+		}
+		discovery := false
+		for _, tool := range list.Result.Tools {
+			schema := tool.InputSchema
+			if tool.Name == "list_computers" {
+				discovery = true
+				if len(schema.Required) != 0 || len(schema.Properties) != 0 {
+					t.Error("discovery should take no arguments")
+				}
+				continue
+			}
+			field := schema.Properties["computer"]
+			if field.Type != "string" || field.Enum != nil || !slices.Contains(schema.Required, "computer") {
+				t.Errorf("%s: %+v", tool.Name, schema)
+			}
+		}
+		if !discovery {
+			t.Error("missing list_computers")
 		}
 	}
-	for _, want := range []string{
-		"main: this " + computer + ", using " + shellName + ". desktop: Run a bash command on the Linux PC. laptop: Run a PowerShell command on the Windows PC. Use full paths on other computers",
-		"Run a shell command on the chosen computer.",
-		"open_project",
-	} {
-		if !strings.Contains(answer, want) {
-			t.Errorf("tools/list does not say %q", want)
-		}
+	main := "main: this " + computer + ", using " + shellName + "."
+	if got := callTool(t, alone, "list_computers", object{}); got != main {
+		t.Errorf("unexpected local list: %s", got)
 	}
-	if n := strings.Count(answer, "Use full paths on other computers"); n != 1 {
-		t.Errorf("the computers are described %d times, want once", n)
+	if got := callTool(t, many, "list_computers", object{}); got != main+"\ndesktop: Run a bash command on the Linux PC.\nlaptop: Run a PowerShell command on the Windows PC." {
+		t.Errorf("unexpected linked list: %s", got)
 	}
 	if got := shown(many); !strings.Contains(got, "used through the computer argument: desktop, laptop. To copy a file between computers, use download_link on one and curl on the other.") {
 		t.Errorf("initialize does not name the other computers: %s", got)

@@ -38,6 +38,12 @@ type tool struct {
 }
 
 func (t tool) describe() object {
+	// Clients cache schemas. Always advertise an explicit target, with no
+	// enum that could go stale. Legacy single-computer calls still work.
+	if t.name != "list_computers" {
+		t.properties["computer"] = text("Use main or a name from list_computers. Keep the same target for follow-up calls.")
+		t.required = append(t.required, "computer")
+	}
 	return object{
 		"name": t.name, "description": t.about,
 		"inputSchema": object{"type": "object", "properties": t.properties, "required": append([]string{}, t.required...)},
@@ -50,16 +56,20 @@ func number(about string) object { return object{"type": "number", "description"
 
 func (s *server) tools() []tool {
 	folder, _ := os.Getwd()
-	path := text("Full path, or relative to " + folder)
+	path := text("Full path on the selected computer, or relative to " + folder + " on main")
 	// with other computers each call picks one, so the descriptions name no system or shell
 	computer, shellName := computer, shellName
 	if len(s.others) > 0 {
 		computer, shellName = "chosen computer", "shell"
 	}
-	return s.withComputer([]tool{
+	return []tool{
 		{
+			name: "list_computers", about: "List configured computer names and shells. Use before choosing a target if unsure.", readOnly: true,
+			properties: object{},
+			run:        func(arguments) (string, error) { return s.listComputers(), nil },
+		}, {
 			name: "run_command", about: "Run a " + shellName + " command on the " + computer + ".",
-			required: []string{"command"}, properties: object{"command": text(shellName + " command"), "cwd": text("Working folder")},
+			required: []string{"command"}, properties: object{"command": text("Shell command for the selected computer"), "cwd": text("Working folder")},
 			run: func(a arguments) (string, error) {
 				j, err := startJob(a.Command, a.Cwd)
 				if err != nil {
@@ -143,7 +153,7 @@ func (s *server) tools() []tool {
 			properties: object{"project": text("Project name")},
 			run:        func(a arguments) (string, error) { return s.openProject(a.Project) },
 		},
-	})
+	}
 }
 
 func (s *server) call(name string, input json.RawMessage) (string, error) {
@@ -153,6 +163,10 @@ func (s *server) call(name string, input json.RawMessage) (string, error) {
 		if err := errors.Join(json.Unmarshal(input, &a), json.Unmarshal(input, &given)); err != nil {
 			return "", err
 		}
+	}
+	// Discovery is always local, even if the client supplies a target.
+	if name == "list_computers" {
+		a.Computer = "main"
 	}
 	// "" and null too: job numbers start at 1 on every computer, so a guess could reach the wrong job
 	if a.Computer == "" && len(s.others) > 0 {

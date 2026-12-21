@@ -102,26 +102,14 @@ func (s *server) names() []string {
 	return append([]string{"main"}, slices.Sorted(maps.Keys(s.others))...)
 }
 
-// withComputer makes every tool ask which computer to use, when there are other computers.
-func (s *server) withComputer(list []tool) []tool {
-	if len(s.others) == 0 {
-		return list
-	}
-	about := "Which computer to use. main: this " + computer + ", using " + shellName + "."
+// Report configured names on demand so cached tool definitions stay usable
+// after a computer is added or removed. This does not probe remote machines.
+func (s *server) listComputers() string {
+	lines := []string{"main: this " + computer + ", using " + shellName + "."}
 	for _, name := range s.names()[1:] {
-		about += " " + name + ": " + s.others[name].About
+		lines = append(lines, name+": "+s.others[name].About)
 	}
-	choice := object{"type": "string", "enum": s.names(), "description": about + " Use full paths on other computers, and pass the same computer to check_command."}
-	// described once, on run_command, because every chat pays for each repeat
-	short := object{"type": "string", "enum": s.names(), "description": "Which computer to use, as described in run_command."}
-	for i := range list {
-		list[i].required = append(list[i].required, "computer")
-		list[i].properties["computer"] = short
-		if list[i].name == "run_command" {
-			list[i].properties["computer"] = choice
-		}
-	}
-	return list
+	return strings.Join(lines, "\n")
 }
 
 // aboutOthers is the part of the instructions about the other computers.

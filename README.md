@@ -79,6 +79,9 @@ Gemini can use your other computers through the one you connected it to, your ma
 1. On the other computer, run `geminipc share`. Then run `geminipc` there and keep it open.
 2. On your main computer, run `geminipc add`, paste the line that `share` showed, and choose a name such as `laptop`.
 3. Restart geminipc on your main computer.
+4. Ask Gemini to call `list_computers` to see the configured names. This lists linked computers even when they are offline.
+
+If Gemini still reports a missing `computer` after upgrading from v2.0.0, reconnect the main computer's custom app in Gemini to refresh its tool definitions. You don't need to pair the computers again.
 
 Gemini reaches the other computers through your main one, so don't connect Gemini to them directly. Name the computer when you ask, for example:
 
