@@ -21,27 +21,21 @@ irm https://raw.githubusercontent.com/geek0609/geminipc/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/geek0609/geminipc/main/install.sh | sh
 ```
 
-This also installs [cloudflared](https://github.com/cloudflare/cloudflared), which connects your computer to Gemini, if you don't have it.
+This also installs [cloudflared](https://github.com/cloudflare/cloudflared), which tunnels your computer to Gemini, if you don't have it.
 
 ## Set up
 
-### 1. Start geminipc
+### 1. Start geminipc and sign in with Google
 
 ```
 geminipc
 ```
 
-The first time, it asks how Gemini should reach your computer:
+The first time you run `geminipc`, it opens your browser to sign in with Google and shows a short verification code in the terminal. Once you approve it, `geminipc` automatically provisions a permanent subdomain (`pc-<id>.dsashwin.dpdns.org`) and Cloudflare tunnel for this computer — no domain or Cloudflare account needed.
 
-| | 1. Your own domain | 2. Temporary address | 3. This computer only |
-|---|---|---|---|
-| **Pros** | The address never changes, so you set up Gemini once | No domain or account needed | Nothing can be reached from the internet |
-| **Cons** | Needs a domain on Cloudflare (the free plan is enough) | The address changes at every start, so you add it to Gemini again each time. Gemini tasks may refuse to download files from it | The Gemini website can't connect. Only for apps on the same computer, such as Antigravity |
-| **Best for** | Everyday use | Trying it out | Local apps |
-
-If you choose your own domain, geminipc opens Cloudflare in your browser to sign in, then asks for an address such as `pc.example.com`. It does the rest.
-
-To choose again later, run `geminipc setup`.
+- Each verified Google account can link up to **3 computers**.
+- Each computer keeps the same permanent address across restarts.
+- Works on headless/SSH servers too: open the printed sign-in link on your phone or laptop.
 
 ### 2. Connect Gemini
 
@@ -52,20 +46,9 @@ geminipc shows an MCP server URL, a client ID and a client secret. Keep it open 
 3. Enter the **client ID** and **client secret**. If you don't see those fields, click **Show more** next to **Advanced features**.
 4. Click **Next** and follow the steps. You don't need the redirect URI.
 
-The geminipc window shows "Gemini signed in" when it worked.
+The geminipc window shows "Gemini signed in" when it worked. You only need to add it to Gemini once.
 
 Google decides who can add custom apps. It currently [asks for](https://support.google.com/gemini/answer/17209137) a personal account, History turned on, English, and being 18 or over and in the US.
-
-<details>
-<summary>Connecting Antigravity instead (choice 3)</summary>
-
-Add this to `~/.gemini/config/mcp_config.json`, and replace `TOKEN` with the one that geminipc shows:
-
-```json
-{"mcpServers": {"geminipc": {"serverUrl": "http://127.0.0.1:3006/mcp", "headers": {"Authorization": "Bearer TOKEN"}}}}
-```
-
-</details>
 
 ## Use
 
@@ -76,8 +59,9 @@ Open a terminal in the folder you want Gemini to start in, and run `geminipc`. T
 | Command | What it does |
 |---|---|
 | `geminipc` | Gives Gemini access until you close the window |
+| `geminipc login` | Sign in with Google again or switch Google accounts |
+| `geminipc logout` | Sign out and delete this computer's subdomain and tunnel |
 | `geminipc update` | Installs the newest version. geminipc tells you when there is one |
-| `geminipc setup` | Lets you choose again how Gemini reaches your computer |
 | `geminipc reset` | Replaces the client secret, which disconnects Gemini |
 | `geminipc share` | Shows the line that lets your main computer use this one |
 | `geminipc add` | Lets Gemini use another computer through this one |
@@ -88,13 +72,13 @@ Open a terminal in the folder you want Gemini to start in, and run `geminipc`. T
 
 ## More than one computer
 
-Gemini can use your other computers through the one you connected it to, your main computer. Install geminipc on each of them and choose 1, your own domain, with an address such as `laptop.example.com`.
+Gemini can use your other computers through the one you connected it to, your main computer. Install geminipc on each computer and sign in with Google.
 
 1. On the other computer, run `geminipc share`. Then run `geminipc` there and keep it open.
 2. On your main computer, run `geminipc add`, paste the line that `share` showed, and choose a name such as `laptop`.
 3. Restart geminipc on your main computer.
 
-Gemini reaches the other computers through your main one, so don't connect Gemini to them directly. Antigravity connected to your main computer (choice 3) can use the other computers too. Name the computer when you ask, for example:
+Gemini reaches the other computers through your main one, so don't connect Gemini to them directly. Name the computer when you ask, for example:
 
 > @geminipc on laptop, find the PDF I downloaded yesterday and summarize it
 
@@ -112,7 +96,8 @@ To remove one, delete it from `~/.geminipc.json`.
 
 ## Safety
 
-- **The client secret is the password to your computer.** Don't share it, or screenshots that show it. If someone may have seen it, run `geminipc reset` and restart geminipc.
+- **The client secret is the password to your computer.** It is generated locally on your computer and never sent to the sign-in server. Don't share it, or screenshots that show it. If someone may have seen it, run `geminipc reset` and restart geminipc.
+- **Direct tunnel traffic.** The sign-in server only provisions your subdomain and Cloudflare tunnel; all MCP traffic and file links go directly between Gemini, Cloudflare, and your computer.
 - **Gemini can make mistakes**, and text in a file or web page can trick it. Google says Gemini asks you before it changes anything, so read what it asks.
 - **Closing the window** disconnects Gemini and stops its running commands. Programs it opened earlier stay open.
 - **Your main computer's client secret also opens every computer you added to it.** To cut one off, run `geminipc reset` on it.
@@ -121,13 +106,11 @@ To remove one, delete it from `~/.geminipc.json`.
 
 ## Uninstall
 
-Delete these files:
-
-- **Windows:** `geminipc.exe` and `cloudflared.exe` in `%LOCALAPPDATA%\Microsoft\WindowsApps`
-- **macOS and Linux:** `geminipc` and `cloudflared` in `~/.local/bin`
-- `.geminipc.json` in your user folder
-
-If you used your own domain, also delete the tunnel and its DNS record in Cloudflare, and the `.cloudflared` folder in your user folder unless you use cloudflared for something else. It holds your Cloudflare sign-in.
+1. Run `geminipc logout` to delete this computer's subdomain and Cloudflare tunnel.
+2. Delete these files:
+   - **Windows:** `geminipc.exe` and `cloudflared.exe` in `%LOCALAPPDATA%\Microsoft\WindowsApps`
+   - **macOS and Linux:** `geminipc` and `cloudflared` in `~/.local/bin`
+   - `.geminipc.json` in your user folder
 
 ## Build it yourself
 

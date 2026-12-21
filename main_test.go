@@ -530,10 +530,6 @@ func TestComputerChoice(t *testing.T) {
 	if got := shown(many); !strings.Contains(got, "used through the computer argument: desktop, laptop. To copy a file between computers, use download_link on one and curl on the other.") {
 		t.Errorf("initialize does not name the other computers: %s", got)
 	}
-	many.localOnly = true
-	if got := shown(many); !strings.Contains(got, "upload_link there and curl -T here") {
-		t.Errorf("local-only initialize does not explain how to copy files: %s", got)
-	}
 
 	for _, step := range []struct {
 		args object
@@ -605,10 +601,6 @@ func TestAddComputer(t *testing.T) {
 	if _, err := os.Stat(saved); err == nil {
 		t.Error("add saved an http address")
 	}
-	os.WriteFile(saved, []byte(`{"address": "temporary", "key": "k"}`), 0o600)
-	if err := share(); err == nil {
-		t.Error("share gave out a token for a temporary address")
-	}
 
 	// add checks and saves a valid https computer, and remove forgets it
 	tlsOther := httptest.NewTLSServer(other.handler())
@@ -643,9 +635,9 @@ func TestAddComputer(t *testing.T) {
 		t.Errorf("after remove: %+v %v", got.Computers, err)
 	}
 
-	// the settings of someone with one computer stay byte for byte the same, also after removing the last one
-	set := settings{Address: "pc.example.com", Tunnel: "t", Key: "k", Computers: map[string]otherComputer{}, Projects: map[string]string{}, MCPServers: map[string]mcpServer{}}
-	if data, _ := json.MarshalIndent(set, "", "  "); string(data) != "{\n  \"address\": \"pc.example.com\",\n  \"tunnel\": \"t\",\n  \"key\": \"k\"\n}" {
+	// the settings of someone with one computer stay clean, omitting empty optional maps
+	set := settings{Address: "pc-1234567890ab.dsashwin.dpdns.org", Key: "k", Computers: map[string]otherComputer{}, Projects: map[string]string{}, MCPServers: map[string]mcpServer{}}
+	if data, _ := json.MarshalIndent(set, "", "  "); string(data) != "{\n  \"address\": \"pc-1234567890ab.dsashwin.dpdns.org\",\n  \"key\": \"k\"\n}" {
 		t.Errorf("the settings changed: %s", data)
 	}
 }
@@ -989,5 +981,174 @@ func TestLongCommand(t *testing.T) {
 	}
 	if !strings.Contains(all, "[still running as job ") || strings.Count(all, "first") != 1 || strings.Count(all, "second") != 1 || !strings.HasSuffix(all, "[exit code 0]") {
 		t.Errorf("got %q", all)
+	}
+}
+
+func TestRelaySignInConnectLogout(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	var (
+		openedURL   string
+		polls       int
+		connectMode string
+		unlinked    bool
+		challenge   string
+	)
+	oldBrowser, oldSleep := launchBrowser, sleepPoll
+	launchBrowser = func(u string) { openedURL = u }
+	sleepPoll = func(time.Duration) {}
+	t.Cleanup(func() {
+		launchBrowser = oldBrowser
+		sleepPoll = oldSleep
+	})
+
+	var relayTS *httptest.Server
+	relayTS = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/auth/start":
+			var req struct {
+				MachineID     string `json:"machine_id"`
+				CodeChallenge string `json:"code_challenge"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.MachineID == "" || req.CodeChallenge == "" {
+				reply(w, 400, object{"error": "missing fields"})
+				return
+			}
+			challenge = req.CodeChallenge
+			reply(w, 200, object{
+				"login_id":      "login-1",
+				"user_code":     "ABCD-1234",
+				"auth_url":      relayTS.URL + "/auth/start?id=login-1",
+				"expires_in":    300,
+				"poll_interval": 1,
+			})
+		case "/v1/auth/poll":
+			var req struct {
+				LoginID      string `json:"login_id"`
+				CodeVerifier string `json:"code_verifier"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			sum := sha256.Sum256([]byte(req.CodeVerifier))
+			if base64.RawURLEncoding.EncodeToString(sum[:]) != challenge {
+				reply(w, 403, object{"error": "bad pkce"})
+				return
+			}
+			polls++
+			if polls == 1 {
+				reply(w, 202, object{"status": "pending"})
+				return
+			}
+			reply(w, 200, object{
+				"status":       "approved",
+				"email":        "alice@gmail.com",
+				"hostname":     "pc-aabbccddeeff.dsashwin.dpdns.org",
+				"relay_token":  "gpc_secret_relay_tok",
+				"tunnel_token": "cf_tun_tok_1",
+			})
+		case "/v1/tunnels/connect":
+			if r.Header.Get("Authorization") != "Bearer gpc_secret_relay_tok" {
+				reply(w, 401, object{"error": "revoked"})
+				return
+			}
+			var req struct {
+				Recover bool `json:"recover"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			switch connectMode {
+			case "503":
+				reply(w, 503, object{"error": "rate limited"})
+			case "401":
+				reply(w, 401, object{"error": "invalid or revoked sign-in"})
+			default:
+				tok := "cf_tun_tok_2"
+				if req.Recover {
+					tok = "cf_tun_tok_recovered"
+				}
+				reply(w, 200, object{
+					"email":        "alice@gmail.com",
+					"hostname":     "pc-aabbccddeeff.dsashwin.dpdns.org",
+					"tunnel_token": tok,
+				})
+			}
+		case "/v1/tunnels/unlink":
+			if r.Header.Get("Authorization") != "Bearer gpc_secret_relay_tok" {
+				reply(w, 401, object{"error": "unauthorized"})
+				return
+			}
+			unlinked = true
+			reply(w, 200, object{"status": "unlinked"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(relayTS.Close)
+	t.Setenv("GEMINIPC_API_URL", relayTS.URL)
+
+	// 1. First loadSettings signs in via relay and persists everything.
+	set, err := loadSettings()
+	if err != nil {
+		t.Fatalf("loadSettings: %v", err)
+	}
+	if openedURL != relayTS.URL+"/auth/start?id=login-1" || polls != 2 {
+		t.Fatalf("openedURL=%q polls=%d", openedURL, polls)
+	}
+	if set.Address != "pc-aabbccddeeff.dsashwin.dpdns.org" || set.Email != "alice@gmail.com" || set.RelayToken != "gpc_secret_relay_tok" || set.Key == "" || set.MachineID == "" {
+		t.Fatalf("unexpected settings: %+v", set)
+	}
+
+	// 2. Normal connect updates cached tunnel token.
+	host, tok, err := fetchTunnel(&set, false)
+	if err != nil || host != set.Address || tok != "cf_tun_tok_2" {
+		t.Fatalf("fetchTunnel normal: (%q, %q, %v)", host, tok, err)
+	}
+
+	// 3. Transient 503 falls back to cached tunnel token.
+	connectMode = "503"
+	host, tok, err = fetchTunnel(&set, false)
+	if err != nil || host != set.Address || tok != "cf_tun_tok_2" {
+		t.Fatalf("fetchTunnel 503 fallback: (%q, %q, %v)", host, tok, err)
+	}
+
+	// 4. 401 never falls back to cached token.
+	connectMode = "401"
+	if _, _, err := fetchTunnel(&set, false); err == nil {
+		t.Fatal("expected 401 to fail without fallback")
+	}
+
+	// 5. Recovery requests a fresh token.
+	connectMode = ""
+	_, tok, err = fetchTunnel(&set, true)
+	if err != nil || tok != "cf_tun_tok_recovered" {
+		t.Fatalf("fetchTunnel recover: (%q, %v)", tok, err)
+	}
+
+	// 6. Logout unlinks on relay and clears sign-in fields while preserving Key and MachineID.
+	savedKey, savedMachine := set.Key, set.MachineID
+	if err := logout(); err != nil {
+		t.Fatalf("logout: %v", err)
+	}
+	if !unlinked {
+		t.Fatal("logout did not call /v1/tunnels/unlink")
+	}
+	after, err := readSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Address != "" || after.RelayToken != "" || after.TunnelToken != "" || after.Key != savedKey || after.MachineID != savedMachine {
+		t.Fatalf("unexpected settings after logout: %+v", after)
+	}
+
+	// 7. Tunnel stderr classifiers match T3 Code's edge rejection and QUIC timeout lines.
+	if !isRejectedTunnelLine(`ERR Register tunnel error from server side error="Unauthorized: Tunnel not found"`) {
+		t.Error("missed rejected tunnel line")
+	}
+	if isRejectedTunnelLine(`INF Registered tunnel connection connIndex=0`) {
+		t.Error("false positive on healthy connection")
+	}
+	if !isQuicStartupTimeout(`ERR initial tunnel connection failed: context deadline exceeded`) {
+		t.Error("missed QUIC startup timeout")
 	}
 }

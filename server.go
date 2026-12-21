@@ -19,10 +19,9 @@ import (
 )
 
 type server struct {
-	base      string // such as https://pc.example.com
-	key       string
-	localOnly bool
-	others    map[string]otherComputer // other computers that Gemini can use through this one
+	base   string // such as https://pc-a3f8c219d04b.dsashwin.dpdns.org
+	key    string
+	others map[string]otherComputer // other computers that Gemini can use through this one
 
 	projects map[string]string  // saved project folders by name
 	mcpTools map[string]mcpTool // this computer's MCP servers' tools, by the name Gemini sees

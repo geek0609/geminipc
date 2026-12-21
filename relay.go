@@ -1,0 +1,274 @@
+package main
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var (
+	// Overridden in release/dev builds with -ldflags "-X main.relayURL=..." or GEMINIPC_API_URL.
+	relayURL = "https://api.dsashwin.dpdns.org"
+
+	// Redirects are refused so the machine's relay token never leaves the relay origin.
+	relayClient = &http.Client{
+		Timeout:       20 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+
+	launchBrowser = openBrowser
+	sleepPoll     = time.Sleep
+)
+
+func apiBase() string {
+	if v := strings.TrimSpace(os.Getenv("GEMINIPC_API_URL")); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	return strings.TrimRight(relayURL, "/")
+}
+
+type relayError struct {
+	Status     int
+	Message    string
+	RetryAfter time.Duration
+}
+
+func (e relayError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return fmt.Sprintf("sign-in server returned HTTP %d", e.Status)
+}
+
+func relayPost(path, bearer string, payload, out any) (int, time.Duration, error) {
+	var body io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return 0, 0, err
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest("POST", apiBase()+path, body)
+	if err != nil {
+		return 0, 0, err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := relayClient.Do(req)
+	if err != nil {
+		return 0, 0, fmt.Errorf("could not reach %s (%w)", apiBase(), err)
+	}
+	defer resp.Body.Close()
+
+	var retryAfter time.Duration
+	if secs, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && secs > 0 {
+		retryAfter = time.Duration(secs) * time.Second
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return resp.StatusCode, retryAfter, err
+	}
+	if resp.StatusCode >= 400 {
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(raw, &errBody)
+		return resp.StatusCode, retryAfter, relayError{
+			Status:     resp.StatusCode,
+			Message:    errBody.Error,
+			RetryAfter: retryAfter,
+		}
+	}
+	if out != nil && len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return resp.StatusCode, retryAfter, fmt.Errorf("unexpected response from sign-in server: %w", err)
+		}
+	}
+	return resp.StatusCode, retryAfter, nil
+}
+
+// signIn authenticates this computer with Google through the relay and provisions its deterministic subdomain.
+func (s *settings) signIn() error {
+	if s.MachineID == "" {
+		s.MachineID = strings.ToLower(rand.Text())
+	}
+	verifier := rand.Text() + rand.Text()
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	label, _ := os.Hostname()
+
+	var started struct {
+		LoginID      string `json:"login_id"`
+		UserCode     string `json:"user_code"`
+		AuthURL      string `json:"auth_url"`
+		ExpiresIn    int    `json:"expires_in"`
+		PollInterval int    `json:"poll_interval"`
+	}
+	_, _, err := relayPost("/v1/auth/start", "", object{
+		"machine_id":     s.MachineID,
+		"machine_label":  label,
+		"code_challenge": challenge,
+	}, &started)
+	if err != nil {
+		return err
+	}
+	if started.LoginID == "" || started.AuthURL == "" {
+		return errors.New("sign-in server returned an incomplete login session")
+	}
+	if started.ExpiresIn <= 0 {
+		started.ExpiresIn = 600
+	}
+	if started.PollInterval <= 0 {
+		started.PollInterval = 2
+	}
+
+	fmt.Printf("\nSign in with Google to get your geminipc address.\n"+
+		"Open this link in your browser:\n\n  %s\n\n"+
+		"Confirm the page shows code:  %s\n"+
+		"Waiting for approval...\n", started.AuthURL, started.UserCode)
+	launchBrowser(started.AuthURL)
+
+	deadline := time.Now().Add(time.Duration(started.ExpiresIn) * time.Second)
+	wait := time.Duration(started.PollInterval) * time.Second
+	for time.Now().Before(deadline) {
+		sleepPoll(wait)
+		var polled struct {
+			Status      string `json:"status"`
+			Email       string `json:"email"`
+			Hostname    string `json:"hostname"`
+			RelayToken  string `json:"relay_token"`
+			TunnelToken string `json:"tunnel_token"`
+		}
+		status, retryAfter, err := relayPost("/v1/auth/poll", "", object{
+			"login_id":      started.LoginID,
+			"code_verifier": verifier,
+			"origin_port":   3006,
+		}, &polled)
+		if err != nil {
+			var re relayError
+			if errors.As(err, &re) {
+				if re.Status == 429 || re.Status >= 500 {
+					if retryAfter > 0 {
+						sleepPoll(retryAfter)
+					}
+					continue
+				}
+				return re
+			}
+			continue
+		}
+		if status == 202 || polled.Status == "pending" {
+			continue
+		}
+		if polled.Hostname == "" || polled.RelayToken == "" || polled.TunnelToken == "" {
+			return errors.New("sign-in server returned an incomplete tunnel configuration")
+		}
+		s.Address = polled.Hostname
+		s.Email = polled.Email
+		s.RelayToken = polled.RelayToken
+		s.TunnelToken = polled.TunnelToken
+		fmt.Printf("Signed in as %s (%s)\n", s.Email, s.Address)
+		return nil
+	}
+	return errors.New("sign-in timed out. Run geminipc to try again")
+}
+
+// fetchTunnel asks the relay for this machine's hostname and Cloudflare Tunnel token.
+// On a transient relay outage (not 401/403), it falls back to the last saved token so geminipc can still start.
+func fetchTunnel(s *settings, recover bool) (hostname, token string, err error) {
+	var resp struct {
+		Email       string `json:"email"`
+		Hostname    string `json:"hostname"`
+		TunnelToken string `json:"tunnel_token"`
+	}
+	_, _, err = relayPost("/v1/tunnels/connect", s.RelayToken, object{
+		"origin_port": 3006,
+		"recover":     recover,
+	}, &resp)
+	if err != nil {
+		var re relayError
+		if errors.As(err, &re) && (re.Status == 401 || re.Status == 403) {
+			return "", "", re
+		}
+		if !recover && s.Address != "" && s.TunnelToken != "" {
+			fmt.Println("Could not reach the sign-in server; trying the saved tunnel...")
+			return s.Address, s.TunnelToken, nil
+		}
+		return "", "", err
+	}
+	if resp.Hostname == "" || resp.TunnelToken == "" {
+		return "", "", errors.New("sign-in server returned an empty tunnel token")
+	}
+	changed := s.Address != resp.Hostname || s.TunnelToken != resp.TunnelToken || (resp.Email != "" && s.Email != resp.Email)
+	s.Address = resp.Hostname
+	s.TunnelToken = resp.TunnelToken
+	if resp.Email != "" {
+		s.Email = resp.Email
+	}
+	if changed {
+		_ = s.save()
+	}
+	return resp.Hostname, resp.TunnelToken, nil
+}
+
+// logout revokes this computer on the relay (deleting its tunnel and DNS record) and clears local sign-in state.
+func logout() error {
+	s, err := readSettings()
+	if err != nil {
+		return err
+	}
+	if s.RelayToken == "" && s.Address == "" {
+		fmt.Println("You are not signed in.")
+		return nil
+	}
+	if s.RelayToken != "" {
+		if _, _, err := relayPost("/v1/tunnels/unlink", s.RelayToken, nil, nil); err != nil {
+			var re relayError
+			if !errors.As(err, &re) || re.Status != 401 {
+				fmt.Fprintf(os.Stderr, "Warning: could not remove tunnel from server (%v). Signing out locally.\n", err)
+			}
+		}
+	}
+	s.Address = ""
+	s.Email = ""
+	s.RelayToken = ""
+	s.TunnelToken = ""
+	if err := s.save(); err != nil {
+		return err
+	}
+	fmt.Println("Signed out. This computer's subdomain and tunnel were removed. Run geminipc to sign in again.")
+	return nil
+}
+
+func openBrowser(address string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", address)
+	case "darwin":
+		cmd = exec.Command("open", address)
+	default:
+		if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+			return
+		}
+		cmd = exec.Command("xdg-open", address)
+	}
+	_ = cmd.Start()
+}

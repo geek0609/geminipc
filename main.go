@@ -11,9 +11,9 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -21,8 +21,9 @@ import (
 
 const usage = `Usage:
   geminipc          let Gemini use this computer until you close the window
+  geminipc login    sign in with Google (or switch accounts)
+  geminipc logout   sign out and remove this computer's subdomain and tunnel
   geminipc update   install the newest version
-  geminipc setup    choose again how Gemini reaches this computer
   geminipc reset    replace the client secret, which disconnects Gemini
   geminipc share    show the line that lets your main computer use this one
   geminipc add      let Gemini use another computer through this one
@@ -38,10 +39,12 @@ func main() {
 	switch strings.Join(os.Args[1:], " ") {
 	case "":
 		err = run()
+	case "login", "setup":
+		err = loginCmd()
+	case "logout":
+		err = logout()
 	case "update":
 		err = update()
-	case "setup":
-		err = setup()
 	case "reset":
 		err = reset()
 	case "share":
@@ -90,27 +93,28 @@ func run() error {
 	defer stopAll()
 	mcpTools := startMCP(set.MCPServers)
 
+	var served sync.Once
 	serve := func(base string) {
-		srv := newServer(base, set.Key)
-		srv.localOnly = set.Address == localOnly
-		srv.others = set.Computers
-		srv.projects = set.Projects
-		srv.mcpTools = mcpTools
-		// a header timeout only: longer ones would cut the 80-second waits for output and big downloads.
-		web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second}
-		go web.Serve(listener)
-		srv.welcome(set.Address)
+		served.Do(func() {
+			srv := newServer(base, set.Key)
+			srv.others = set.Computers
+			srv.projects = set.Projects
+			srv.mcpTools = mcpTools
+			// a header timeout only: longer ones would cut the 80-second waits for output and big downloads.
+			web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second}
+			go web.Serve(listener)
+			srv.welcome(set.Email)
+		})
 	}
-	if set.Address == localOnly {
-		serve("http://" + listener.Addr().String())
-		select {}
-	}
-	return tunnel(set, listener.Addr().String(), serve)
+	return tunnel(&set, serve)
 }
 
-func (s *server) welcome(address string) {
+func (s *server) welcome(email string) {
 	folder, _ := os.Getwd()
 	fmt.Printf("\ngeminipc is on. Close this window or press Ctrl+C to stop.\nFolder: %s\n", folder)
+	if email != "" {
+		fmt.Printf("Account: %s\n", email)
+	}
 	if len(s.others) > 0 {
 		fmt.Printf("Other computers: %s\n", strings.Join(s.names()[1:], ", "))
 	}
@@ -119,58 +123,143 @@ func (s *server) welcome(address string) {
 	}
 	fmt.Print(s.mcpLine())
 	fmt.Println()
-	if address == localOnly {
-		fmt.Printf("To connect an app on this computer, use:\n  MCP server URL:  %s/mcp\n  Header:          Authorization: Bearer %s\n\n", s.base, s.accessToken())
-		return
-	}
-	when := "the first time"
-	if address == temporary {
-		when = "(this address only works until you close the window)"
-	}
-	fmt.Printf("To connect Gemini %s, enter these in its \"Connect to an MCP server\" form:\n"+
-		"  MCP server URL:  %s/mcp\n  Client ID:       %s\n  Client secret:   %s\n\n", when, s.base, clientID, s.sign("client secret"))
+	fmt.Printf("To connect Gemini the first time, enter these in its \"Connect to an MCP server\" form:\n"+
+		"  MCP server URL:  %s/mcp\n  Client ID:       %s\n  Client secret:   %s\n\n", s.base, clientID, s.sign("client secret"))
 }
 
-var temporaryURL = regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
+type tunnelOutcome int
 
-// tunnel connects Cloudflare to the local server and returns when the connection stops.
-func tunnel(set settings, local string, connected func(base string)) error {
-	fmt.Println("Connecting...")
-	// the empty config keeps the settings of any other tunnel on this computer out of this one
-	args := []string{"tunnel", "--config", os.DevNull, "--no-autoupdate", "--url", "http://" + local}
-	base := "https://" + set.Address
-	if set.Address != temporary {
-		args = append(args, "run", set.Tunnel)
+const (
+	outcomeFailed tunnelOutcome = iota
+	outcomeStopped
+	outcomeRejected
+	outcomeQuicTimeout
+)
+
+func isRejectedTunnelLine(line string) bool {
+	low := strings.ToLower(line)
+	if !strings.Contains(low, "register tunnel error from server side") {
+		return false
 	}
-	cmd := exec.Command("cloudflared", args...)
-	stderr, err := cmd.StderrPipe()
+	for _, needle := range []string{"unauthorized", "failed to get tunnel", "tunnel not found", "record for tunnel not found", "invalid tunnel secret"} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func isQuicStartupTimeout(line string) bool {
+	return strings.Contains(line, "initial tunnel connection failed") &&
+		(strings.Contains(line, "context deadline exceeded") || strings.Contains(line, "rpc: connection closed"))
+}
+
+// tunnel fetches this machine's remotely-managed tunnel token and runs cloudflared until it stops.
+func tunnel(set *settings, connected func(base string)) error {
+	fmt.Println("Connecting...")
+	hostname, token, err := fetchTunnel(set, false)
 	if err != nil {
 		return err
 	}
-	if _, err := start(cmd); err != nil {
-		return fmt.Errorf("could not start cloudflared (%w). To install it, run the install command from the README again", err)
-	}
-	output, ready := "", false
-	for lines := bufio.NewReader(stderr); err == nil; {
-		var line string
-		line, err = lines.ReadString('\n')
-		if ready {
-			continue
+
+	recovered, http2 := false, false
+	for {
+		outcome, output, err := runCloudflared(token, http2, func() {
+			connected("https://" + hostname)
+		})
+		if err != nil {
+			return err
 		}
-		output += line
-		if set.Address == temporary && temporaryURL.MatchString(line) {
-			base = temporaryURL.FindString(line)
-		}
-		if strings.Contains(line, "Registered tunnel connection") {
-			ready = true
-			connected(base)
+		switch outcome {
+		case outcomeRejected:
+			if !recovered {
+				recovered = true
+				fmt.Println("Tunnel credentials changed; re-provisioning...")
+				hostname, token, err = fetchTunnel(set, true)
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			return errors.New("the tunnel was refused by Cloudflare. Run geminipc login to sign in again\n" + output)
+		case outcomeQuicTimeout:
+			if !http2 {
+				http2 = true
+				fmt.Println("QUIC connection timed out; retrying over HTTP/2...")
+				continue
+			}
+			return errors.New("the tunnel did not start. Check your internet connection or firewall\n" + output)
+		case outcomeStopped:
+			return errors.New("the tunnel stopped. To connect again, run: geminipc")
+		default:
+			return errors.New("the tunnel did not start. Check the internet connection, or run geminipc login to sign in again\n" + output)
 		}
 	}
-	cmd.Wait()
-	if ready {
-		return errors.New("the tunnel stopped. To connect again, run: geminipc")
+}
+
+func runCloudflared(token string, http2 bool, onConnected func()) (tunnelOutcome, string, error) {
+	args := []string{"tunnel", "--no-autoupdate", "--loglevel", "info", "--output", "default"}
+	if http2 {
+		args = append(args, "--protocol", "http2")
 	}
-	return errors.New("the tunnel did not start. Check the internet connection, or run geminipc setup to choose again\n" + output)
+	args = append(args, "run")
+
+	cmd := exec.Command("cloudflared", args...)
+	// Passing TUNNEL_TOKEN via env keeps the token out of process command lines.
+	cmd.Env = append(os.Environ(), "TUNNEL_TOKEN="+token)
+	if strings.TrimSpace(os.Getenv("TUNNEL_POST_QUANTUM")) == "" {
+		cmd.Env = append(cmd.Env, "TUNNEL_POST_QUANTUM=true")
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return outcomeFailed, "", err
+	}
+	release, err := start(cmd)
+	if err != nil {
+		return outcomeFailed, "", fmt.Errorf("could not start cloudflared (%w). To install it, run the install command from the README again", err)
+	}
+
+	var output strings.Builder
+	ready, rejectedCount, quicTimedOut := false, 0, false
+	for lines := bufio.NewReader(stderr); ; {
+		line, rerr := lines.ReadString('\n')
+		if line != "" {
+			safe := strings.ReplaceAll(line, token, "<redacted>")
+			if !ready {
+				output.WriteString(safe)
+				if isRejectedTunnelLine(safe) {
+					rejectedCount++
+					if rejectedCount >= 3 {
+						_ = cmd.Process.Kill()
+						break
+					}
+				}
+				if isQuicStartupTimeout(safe) {
+					quicTimedOut = true
+				}
+				if strings.Contains(safe, "Registered tunnel connection") {
+					ready = true
+					onConnected()
+				}
+			}
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	_ = cmd.Wait()
+	release()
+
+	switch {
+	case ready:
+		return outcomeStopped, output.String(), nil
+	case rejectedCount >= 3:
+		return outcomeRejected, output.String(), nil
+	case quicTimedOut:
+		return outcomeQuicTimeout, output.String(), nil
+	default:
+		return outcomeFailed, output.String(), nil
+	}
 }
 
 // logf shows what Gemini does. Hidden characters are removed and extra lines are indented,
