@@ -22,7 +22,8 @@ type settings struct {
 
 	Computers  map[string]otherComputer `json:"computers,omitempty"`  // other computers that Gemini can use through this one
 	Projects   map[string]string        `json:"projects,omitempty"`   // folders by name, which Gemini can open
-	MCPServers map[string]mcpServer     `json:"mcpServers,omitempty"` // programs whose MCP tools Gemini may use, by name
+	MCPServers map[string]mcpServer     `json:"mcpServers,omitempty"` // programs or local HTTP endpoints whose MCP tools Gemini may use, by name
+	MCPMode    string                   `json:"mcpMode,omitempty"`    // "" / "direct" or "search"
 	DenyPaths  []string                 `json:"denyPaths,omitempty"`  // extra paths Gemini cannot read, write, list, or link
 }
 
@@ -40,7 +41,31 @@ func (s settings) save() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(homeFile(".geminipc.json"), data, 0o600)
+	target := homeFile(".geminipc.json")
+	tmp := target + "." + rand.Text()[:8] + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func readSettings() (s settings, err error) {
@@ -110,7 +135,7 @@ func reset() error {
 	if err := s.save(); err != nil {
 		return err
 	}
-	fmt.Println("The client secret was replaced. Restart geminipc to see the new one, then connect Gemini again.")
+	fmt.Println("The client secret was replaced. If geminipc is open, it will pick this up automatically (existing sessions disconnected). Run geminipc to see the new secret.")
 	return nil
 }
 

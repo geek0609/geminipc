@@ -350,12 +350,28 @@ func collectSettingsSecrets(set settings, clientSecret, refreshToken string) []s
 			secrets = append(secrets, c.Token)
 		}
 	}
+	addAuthValue := func(k, v string) {
+		expanded := os.ExpandEnv(v)
+		if isLikelySecretEnv(k, expanded) {
+			secrets = append(secrets, expanded)
+		}
+		// Headers like "Authorization: Bearer <token>" must also redact the bare <token>.
+		if scheme, rest, ok := strings.Cut(strings.TrimSpace(expanded), " "); ok {
+			switch strings.ToLower(scheme) {
+			case "bearer", "basic", "token":
+				tok := strings.TrimSpace(rest)
+				if len(tok) >= 8 {
+					secrets = append(secrets, tok)
+				}
+			}
+		}
+	}
 	for _, srv := range set.MCPServers {
 		for k, v := range srv.Env {
-			expanded := os.ExpandEnv(v)
-			if isLikelySecretEnv(k, expanded) {
-				secrets = append(secrets, expanded)
-			}
+			addAuthValue(k, v)
+		}
+		for k, v := range srv.Headers {
+			addAuthValue(k, v)
 		}
 	}
 	return secrets
@@ -374,6 +390,9 @@ func (s *server) syncSecrets(set settings) {
 }
 
 func (s *server) configureProtection(set settings) {
-	s.policy = newPathPolicy(set.DenyPaths)
+	pol := newPathPolicy(set.DenyPaths)
+	s.cfgMu.Lock()
+	s.policy = pol
+	s.cfgMu.Unlock()
 	s.syncSecrets(set)
 }

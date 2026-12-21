@@ -828,7 +828,7 @@ func TestLocalMCP(t *testing.T) {
 		oldOut := os.Stdout
 		os.Stdout = outW
 		defer func() { os.Stdout = oldOut }()
-		s.mcpTools = startMCP(map[string]mcpServer{
+		<-s.mcpMgr.startAsync(map[string]mcpServer{
 			"fake":    {Command: exe, Env: env, ExcludeTools: []string{"secret"}},
 			"crasher": {Command: exe, Env: env, IncludeTools: []string{"crash", "echo"}},
 			"none":    {Command: exe, Env: env, IncludeTools: []string{"missing"}},
@@ -848,10 +848,8 @@ func TestLocalMCP(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		// stopped here, because Windows cannot delete a test binary that is still running
-		for _, tool := range s.mcpTools {
-			tool.client.stdin.Close()
-			<-tool.client.out.done
-		}
+		s.mcpMgr.stopAll()
+		s.mcpMgr.wg.Wait()
 	})
 
 	var list struct {
@@ -907,15 +905,16 @@ func TestLocalMCP(t *testing.T) {
 		{"mcp_fake_bigtext", object{}, strings.Repeat("x", 12000) + "\n[... 6000 bytes cut ...]\n"},
 		{"mcp_fake_secret", object{}, "Error: unknown tool"},
 		{"mcp_crasher_fail", object{}, "Error: unknown tool"},
-		{"mcp_crasher_crash", object{}, "Error: crasher stopped (exit code 3): boom. Restart geminipc"},
-		{"mcp_crasher_echo", object{"text": "hi"}, "Error: crasher stopped"},
+		{"mcp_crasher_crash", object{}, "Error: crasher stopped (exit code 3): boom. It will restart automatically on the next call."},
+		{"mcp_crasher_echo", object{"text": "hi"}, "hi"},
 	} {
 		if got := callTool(t, s, step.tool, step.args); !strings.HasPrefix(got, step.want) {
 			t.Errorf("%s %v: got %q, want %q", step.tool, step.args, got, step.want)
 		}
 	}
 
-	hang := s.mcpTools["mcp_fake_hang"].client
+	hangTool, _ := s.mcpMgr.lookup("mcp_fake_hang")
+	hang := hangTool.client
 	if _, err := hang.call("tools/call", object{"name": "hang", "arguments": object{}}, 200*time.Millisecond); err == nil || !strings.Contains(err.Error(), "fake did not answer") {
 		t.Errorf("hang: got %v", err)
 	}
@@ -951,6 +950,7 @@ func TestMCPImport(t *testing.T) {
 	want := map[string]mcpServer{
 		"My Files": {Command: "npx", Args: []string{"-y", "files"}, Env: map[string]string{"TOKEN": "$FILES_TOKEN"}, Cwd: "/tmp", ExcludeTools: []string{"delete"}},
 		"notes":    {Command: "notes", IncludeTools: []string{"read"}, ExcludeTools: []string{"wipe"}},
+		"web":      {URL: "https://example.com/mcp", Headers: map[string]string{"Authorization": "Bearer x"}},
 	}
 	if err != nil || !reflect.DeepEqual(servers, want) {
 		t.Errorf("got %+v %v", servers, err)

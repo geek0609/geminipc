@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -36,14 +37,18 @@ type callMeta struct {
 }
 
 type server struct {
-	base   string // such as https://pc-a3f8c219d04b.dsashwin.dpdns.org
-	key    string
-	others map[string]otherComputer // other computers that Gemini can use through this one
+	base string // such as https://pc-a3f8c219d04b.dsashwin.dpdns.org
 
-	projects map[string]string  // saved project folders by name
-	mcpTools map[string]mcpTool // this computer's MCP servers' tools, by the name Gemini sees
+	cfgMu    sync.RWMutex
+	key      string
+	others   map[string]otherComputer // other computers that Gemini can use through this one
+	projects map[string]string        // saved project folders by name
+	policy   *pathPolicy
+	mcpMode  string // "" / "direct" or "search"
 
-	policy       *pathPolicy
+	mcpMgr   *mcpManager
+	mcpTools map[string]mcpTool // legacy direct map used by existing tests
+
 	scrubber     *secretScrubber
 	spillover    *spilloverStore
 	undo         *undoTape
@@ -62,6 +67,7 @@ func newServer(base, key string) *server {
 		key:       key,
 		codes:     map[string]code{},
 		policy:    newPathPolicy(nil),
+		mcpMgr:    newMCPManager(),
 		scrubber:  newSecretScrubber(),
 		spillover: newSpilloverStore(),
 		undo:      u,
@@ -71,6 +77,36 @@ func newServer(base, key string) *server {
 	s.lastActivity.Store(time.Now().UnixNano())
 	s.syncSecrets(settings{Key: key})
 	return s
+}
+
+func (s *server) currentKey() string {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.key
+}
+
+func (s *server) snapshotOthers() map[string]otherComputer {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return maps.Clone(s.others)
+}
+
+func (s *server) snapshotProjects() map[string]string {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return maps.Clone(s.projects)
+}
+
+func (s *server) currentPolicy() *pathPolicy {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.policy
+}
+
+func (s *server) currentMCPMode() string {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.mcpMode
 }
 
 func (s *server) touchActivity() {
@@ -84,7 +120,7 @@ func hmacSign(key, text string) string {
 }
 
 func (s *server) sign(text string) string {
-	return hmacSign(s.key, text)
+	return hmacSign(s.currentKey(), text)
 }
 
 func same(a, b string) bool { return hmac.Equal([]byte(a), []byte(b)) }
@@ -193,8 +229,10 @@ func (s *server) answer(m request) any {
 		return object{}
 	case "tools/list":
 		var list []object
+		hasProjects := len(s.snapshotProjects()) > 0
+		hasOthers := len(s.snapshotOthers()) > 0
 		for _, t := range s.tools() {
-			if t.name == "open_project" && len(s.projects) == 0 && len(s.others) == 0 {
+			if t.name == "open_project" && !hasProjects && !hasOthers {
 				continue // still callable, so it can say there are none
 			}
 			list = append(list, t.describe())
@@ -205,32 +243,47 @@ func (s *server) answer(m request) any {
 		if s.cockpit != nil && s.cockpit.paused.Load() {
 			return object{"content": []object{{"type": "text", "text": "Error: " + errPausedMsg}}, "isError": true}
 		}
-		if t, ok := s.mcpTools[m.Params.Name]; ok {
-			if s.cockpit != nil && s.cockpit.readOnly.Load() && !mcpToolIsReadOnly(t.about) {
-				return object{"content": []object{{"type": "text", "text": "Error: " + errReadOnlyMsg}}, "isError": true}
+		if m.Params.Name == "find_mcp_tools" && s.hasMCP() {
+			text, err := s.findMCPTools(m.Params.Arguments)
+			if err != nil {
+				text = "Error: " + err.Error()
 			}
-			res := s.finishMCPResult(t.call(m.Params.Arguments))
-			note := ""
+			text = s.scrubber.redact(text)
 			if s.cockpit != nil {
-				note = s.cockpit.takeNote()
-			}
-			if note != "" {
-				res = prependMCPNote(res, note)
-				logf("NOTE delivered to Gemini")
+				if note := s.cockpit.takeNote(); note != "" {
+					text = formatSteerNote(note) + text
+					logf("NOTE delivered to Gemini")
+				}
 			}
 			status := "ok"
-			if mcpResultIsError(res) {
+			if err != nil {
 				status = "error"
 			}
 			if s.ledger != nil {
-				s.ledger.record(activityEntry{
-					Computer: "main",
-					Tool:     m.Params.Name,
-					Summary:  string(m.Params.Arguments),
-					Status:   status,
-				}, s.scrubber)
+				s.ledger.record(activityEntry{Computer: "main", Tool: "find_mcp_tools", Summary: string(m.Params.Arguments), Status: status}, s.scrubber)
 			}
-			return res
+			return object{"content": []object{{"type": "text", "text": text}}, "isError": err != nil}
+		}
+		if m.Params.Name == "call_mcp_tool" && s.hasMCP() {
+			var wrap struct {
+				Name      string          `json:"name"`
+				Arguments json.RawMessage `json:"arguments"`
+			}
+			if err := json.Unmarshal(m.Params.Arguments, &wrap); err != nil || wrap.Name == "" {
+				msg := "Error: name is missing"
+				if err != nil {
+					msg = "Error: " + err.Error()
+				}
+				return object{"content": []object{{"type": "text", "text": msg}}, "isError": true}
+			}
+			t, ok := s.lookupMCPTool(wrap.Name)
+			if !ok {
+				return object{"content": []object{{"type": "text", "text": "Error: unknown MCP tool " + wrap.Name}}, "isError": true}
+			}
+			return s.invokeMCPTool(t, wrap.Name, wrap.Arguments)
+		}
+		if t, ok := s.lookupMCPTool(m.Params.Name); ok {
+			return s.invokeMCPTool(t, m.Params.Name, m.Params.Arguments)
 		}
 		if s.cockpit != nil && s.cockpit.readOnly.Load() && !s.isToolReadOnly(m.Params.Name) {
 			return object{"content": []object{{"type": "text", "text": "Error: " + errReadOnlyMsg}}, "isError": true}
@@ -268,6 +321,32 @@ func (s *server) answer(m request) any {
 		return object{"content": []object{{"type": "text", "text": text}}, "isError": err != nil}
 	}
 	return nil
+}
+
+func (s *server) invokeMCPTool(t mcpTool, toolName string, rawArgs json.RawMessage) any {
+	if s.cockpit != nil && s.cockpit.readOnly.Load() && !mcpToolIsReadOnly(t.about) {
+		return object{"content": []object{{"type": "text", "text": "Error: " + errReadOnlyMsg}}, "isError": true}
+	}
+	res := s.finishMCPResult(t.call(rawArgs))
+	if s.cockpit != nil {
+		if note := s.cockpit.takeNote(); note != "" {
+			res = prependMCPNote(res, note)
+			logf("NOTE delivered to Gemini")
+		}
+	}
+	status := "ok"
+	if mcpResultIsError(res) {
+		status = "error"
+	}
+	if s.ledger != nil {
+		s.ledger.record(activityEntry{
+			Computer: "main",
+			Tool:     toolName,
+			Summary:  string(rawArgs),
+			Status:   status,
+		}, s.scrubber)
+	}
+	return res
 }
 
 func formatSteerNote(note string) string {
@@ -480,7 +559,7 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, errPausedMsg, http.StatusServiceUnavailable)
 		return
 	}
-	if err := s.policy.checkPath(l.Path); err != nil {
+	if err := s.currentPolicy().checkPath(l.Path); err != nil {
 		http.Error(w, err.Error(), 403)
 		return
 	}
@@ -514,7 +593,7 @@ func (s *server) serveZip(w http.ResponseWriter, root string) {
 		http.Error(w, "This folder is no longer a folder.", 404)
 		return
 	}
-	m := s.policy.matcher()
+	m := s.currentPolicy().matcher()
 	var fileCount int
 	var totalBytes int64
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
@@ -612,7 +691,7 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, errReadOnlyMsg, http.StatusForbidden)
 		return
 	}
-	if err := s.policy.checkPath(path); err != nil {
+	if err := s.currentPolicy().checkPath(path); err != nil {
 		http.Error(w, err.Error(), 403)
 		return
 	}

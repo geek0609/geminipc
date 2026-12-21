@@ -1,0 +1,165 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"time"
+)
+
+const defaultReloadInterval = 2 * time.Second
+
+type configWatcher struct {
+	path     string
+	interval time.Duration
+
+	seeded   bool
+	lastMod  time.Time
+	lastSize int64
+	lastHash [32]byte
+
+	hasBad  bool
+	badMod  time.Time
+	badSize int64
+}
+
+func newConfigWatcher(path string, interval time.Duration) *configWatcher {
+	if interval <= 0 {
+		interval = defaultReloadInterval
+	}
+	w := &configWatcher{path: path, interval: interval}
+	w.seed()
+	return w
+}
+
+func (w *configWatcher) seed() {
+	info, err := os.Stat(w.path)
+	if err != nil {
+		return
+	}
+	data, err := os.ReadFile(w.path)
+	if err != nil {
+		return
+	}
+	w.seeded = true
+	w.lastMod = info.ModTime()
+	w.lastSize = info.Size()
+	w.lastHash = sha256.Sum256(data)
+}
+
+func (w *configWatcher) start(ctx context.Context, s *server) {
+	go func() {
+		tick := time.NewTicker(w.interval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				_, _ = w.pollOnce(s)
+			}
+		}
+	}()
+}
+
+// pollOnce inspects the config file and applies hot-reloadable fields if changed and valid.
+// Invalid JSON or transient read errors log once per file state and keep the previous valid config.
+func (w *configWatcher) pollOnce(s *server) (bool, error) {
+	info, err := os.Stat(w.path)
+	if err != nil {
+		return false, err
+	}
+	if w.seeded && info.ModTime().Equal(w.lastMod) && info.Size() == w.lastSize {
+		return false, nil
+	}
+	data, err := os.ReadFile(w.path)
+	if err != nil {
+		if !w.hasBad || !info.ModTime().Equal(w.badMod) || info.Size() != w.badSize {
+			logf("Config reload skipped: could not read %s (%v); keeping previous settings", w.path, err)
+			w.hasBad, w.badMod, w.badSize = true, info.ModTime(), info.Size()
+		}
+		return false, err
+	}
+	sum := sha256.Sum256(data)
+	if w.seeded && sum == w.lastHash {
+		w.lastMod = info.ModTime()
+		w.lastSize = info.Size()
+		return false, nil
+	}
+	var next settings
+	if err := json.Unmarshal(data, &next); err != nil {
+		if !w.hasBad || !info.ModTime().Equal(w.badMod) || info.Size() != w.badSize {
+			logf("Config reload skipped: invalid JSON in %s (%v); keeping previous settings", w.path, err)
+			w.hasBad, w.badMod, w.badSize = true, info.ModTime(), info.Size()
+		}
+		return false, err
+	}
+	w.hasBad = false
+	w.seeded = true
+	w.lastMod = info.ModTime()
+	w.lastSize = info.Size()
+	w.lastHash = sum
+
+	s.applyReloadedSettings(next)
+	return true, nil
+}
+
+func diffMapKeys[V any](oldMap, newMap map[string]V) (added, removed []string) {
+	for k := range newMap {
+		if _, ok := oldMap[k]; !ok {
+			added = append(added, k)
+		}
+	}
+	for k := range oldMap {
+		if _, ok := newMap[k]; !ok {
+			removed = append(removed, k)
+		}
+	}
+	slices.Sort(added)
+	slices.Sort(removed)
+	return added, removed
+}
+
+func (s *server) applyReloadedSettings(next settings) {
+	newPol := newPathPolicy(next.DenyPaths)
+
+	s.cfgMu.Lock()
+	compAdded, compRemoved := diffMapKeys(s.others, next.Computers)
+	projAdded, projRemoved := diffMapKeys(s.projects, next.Projects)
+	keyChanged := next.Key != "" && next.Key != s.key
+	if keyChanged {
+		s.key = next.Key
+	}
+	effectiveKey := s.key
+	s.others = maps.Clone(next.Computers)
+	s.projects = maps.Clone(next.Projects)
+	s.policy = newPol
+	s.mcpMode = strings.TrimSpace(next.MCPMode)
+	s.cfgMu.Unlock()
+
+	if len(compAdded) > 0 {
+		logf("Reloaded computers added: %s", strings.Join(compAdded, ", "))
+	}
+	if len(compRemoved) > 0 {
+		logf("Reloaded computers removed: %s", strings.Join(compRemoved, ", "))
+	}
+	if len(projAdded) > 0 {
+		logf("Reloaded projects added: %s", strings.Join(projAdded, ", "))
+	}
+	if len(projRemoved) > 0 {
+		logf("Reloaded projects removed: %s", strings.Join(projRemoved, ", "))
+	}
+	if keyChanged {
+		logf("Client secret rotated (existing Gemini sessions disconnected)")
+	}
+
+	next.Key = effectiveKey
+	s.syncSecrets(next)
+	if s.mcpMgr != nil {
+		s.mcpMgr.reconcile(next.MCPServers)
+	}
+}

@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -155,19 +156,31 @@ func runWithTimers(maxIdle, maxFor time.Duration) error {
 	}()
 	defer restoreTerminal()
 	defer stopAll()
-	mcpTools := startMCP(set.MCPServers)
+	mcpMgr := newMCPManager()
+	ready := mcpMgr.startAsync(set.MCPServers)
+	select {
+	case <-ready:
+	case <-time.After(mcpBootWait):
+	}
+	addStopHook(mcpMgr.stopAll)
 	started := time.Now()
+	reloadCtx, reloadCancel := context.WithCancel(context.Background())
+	addStopHook(reloadCancel)
 
 	var served sync.Once
 	serve := func(base string) {
 		served.Do(func() {
 			srv := newServer(base, set.Key)
-			srv.others = set.Computers
-			srv.projects = set.Projects
-			srv.mcpTools = mcpTools
+			srv.cfgMu.Lock()
+			srv.others = maps.Clone(set.Computers)
+			srv.projects = maps.Clone(set.Projects)
+			srv.mcpMode = strings.TrimSpace(set.MCPMode)
+			srv.cfgMu.Unlock()
+			srv.mcpMgr = mcpMgr
 			srv.configureProtection(set)
 			addStopHook(srv.spillover.cleanup)
 			addStopHook(srv.undo.cleanup)
+			newConfigWatcher(homeFile(".geminipc.json"), defaultReloadInterval).start(reloadCtx, srv)
 			// a header timeout only: longer ones would cut the 80-second waits for output and big downloads.
 			web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second}
 			go web.Serve(listener)
@@ -217,10 +230,10 @@ func (s *server) welcome(email string, showSecret bool) string {
 	fmt.Fprintf(&panel, "\n  %s   %s\n\n", accent("geminipc"), styled("1;32", "Connected"))
 	field("Account", email)
 	field("Folder", folder)
-	if len(s.others) > 0 {
+	if others := s.snapshotOthers(); len(others) > 0 {
 		field("Other computers", strings.Join(s.names()[1:], ", "))
 	}
-	field("Projects", strings.Join(slices.Sorted(maps.Keys(s.projects)), ", "))
+	field("Projects", strings.Join(slices.Sorted(maps.Keys(s.snapshotProjects())), ", "))
 	field("MCP servers", s.mcpLine())
 	if showSecret {
 		fmt.Fprintf(&panel, "\n  %s\n  Gemini > Settings > Connected Apps > Custom apps\n\n", accent("Connect Gemini"))

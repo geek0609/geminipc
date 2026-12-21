@@ -101,9 +101,11 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 	path := text("Full path on the selected computer, or relative to " + folder + " on main")
 	// with other computers each call picks one, so the descriptions name no system or shell
 	computer, shellName := computer, shellName
-	if len(s.others) > 0 {
+	others := s.snapshotOthers()
+	if len(others) > 0 {
 		computer, shellName = "chosen computer", "shell"
 	}
+	pol := s.currentPolicy()
 	return []tool{
 		{
 			name: "list_computers", about: "List configured computer names and shells. Use before choosing a target if unsure.", readOnly: true,
@@ -176,7 +178,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 			name: "list_files", about: "List a folder. Folders end with /, files show their size in bytes.", readOnly: true,
 			properties: object{"path": path},
 			run: func(a arguments) (string, error) {
-				out, err := listFilesRaw(a.Path, s.policy)
+				out, err := listFilesRaw(a.Path, pol)
 				if err != nil {
 					return "", err
 				}
@@ -197,7 +199,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				"include_ignored": boolean("Include .git, node_modules, .venv, target, etc."),
 			},
 			run: func(a arguments) (string, error) {
-				out, err := searchFiles(a.Path, a, s.policy)
+				out, err := searchFiles(a.Path, a, pol)
 				if err != nil {
 					return "", err
 				}
@@ -221,7 +223,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				"include_ignored": boolean("Include .git, node_modules, .venv, target, etc."),
 			},
 			run: func(a arguments) (string, error) {
-				out, err := grepFiles(a.Path, a, s.policy)
+				out, err := grepFiles(a.Path, a, pol)
 				if err != nil {
 					return "", err
 				}
@@ -235,7 +237,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 			name: "read_file", about: "Read a text file (or extract text from .docx, .xlsx, .pptx). Use a negative offset to tail the end.", readOnly: true,
 			required: []string{"path"}, properties: object{"path": path, "offset": number("First line from 1, or negative to read from the end"), "limit": number("Number of lines")},
 			run: func(a arguments) (string, error) {
-				if err := s.policy.checkPath(a.Path); err != nil {
+				if err := pol.checkPath(a.Path); err != nil {
 					return "", err
 				}
 				return readFile(a.Path, int(a.Offset), int(a.Limit))
@@ -244,7 +246,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 			name: "download_link", about: "Get a link, valid for 15 minutes, to download any file (or folder as ZIP) from the " + computer + ", such as a PDF.", readOnly: true,
 			required: []string{"path"}, properties: object{"path": path},
 			run: func(a arguments) (string, error) {
-				if err := s.policy.checkPath(a.Path); err != nil {
+				if err := pol.checkPath(a.Path); err != nil {
 					return "", err
 				}
 				info, err := os.Stat(a.Path)
@@ -262,7 +264,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 			name: "upload_link", about: `Get a link, valid for 15 minutes, to upload a file to the ` + computer + ` with: curl -T FILE "LINK"`,
 			required: []string{"path"}, properties: object{"path": text("Full path of the new file")},
 			run: func(a arguments) (string, error) {
-				if err := s.policy.checkPath(a.Path); err != nil {
+				if err := pol.checkPath(a.Path); err != nil {
 					return "", err
 				}
 				logf("LINK to upload  %s", a.Path)
@@ -272,7 +274,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 			name: "write_file", about: "Create or replace a text file.",
 			required: []string{"path", "content"}, properties: object{"path": path, "content": text("Full new content")},
 			run: func(a arguments) (string, error) {
-				if err := s.policy.checkPath(a.Path); err != nil {
+				if err := pol.checkPath(a.Path); err != nil {
 					return "", err
 				}
 				if err := os.MkdirAll(filepath.Dir(a.Path), 0o755); err != nil {
@@ -313,7 +315,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				},
 			},
 			run: func(a arguments) (string, error) {
-				if err := s.policy.checkPath(a.Path); err != nil {
+				if err := pol.checkPath(a.Path); err != nil {
 					return "", err
 				}
 				return editFileWithUndo(a, s.undo, meta)
@@ -322,7 +324,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 			name: "trash_file", about: "Move a file or folder to ~/.geminipc-trash instead of permanently deleting it.",
 			required: []string{"path"}, properties: object{"path": path},
 			run: func(a arguments) (string, error) {
-				msg, undoID, err := trashFile(a.Path, s.policy, s.undo)
+				msg, undoID, err := trashFile(a.Path, pol, s.undo)
 				if err != nil {
 					return "", err
 				}
@@ -450,12 +452,13 @@ func (s *server) callWithMeta(name string, input json.RawMessage, meta *callMeta
 		meta.summary = callSummary(name, a)
 	}
 	// "" and null too: job numbers start at 1 on every computer, so a guess could reach the wrong job
-	if a.Computer == "" && len(s.others) > 0 {
+	others := s.snapshotOthers()
+	if a.Computer == "" && len(others) > 0 {
 		return "", fmt.Errorf("computer is missing. Use one of: %s", strings.Join(s.names(), ", "))
 	}
 	// before filepath.Abs, which would turn C:\Users into /home/x/C:\Users
 	if a.Computer != "" && a.Computer != "main" {
-		if _, ok := s.others[a.Computer]; !ok {
+		if _, ok := others[a.Computer]; !ok {
 			return "", fmt.Errorf("there is no computer named %s. Use one of: %s", a.Computer, strings.Join(s.names(), ", "))
 		}
 		return s.forward(name, a, given)

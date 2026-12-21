@@ -19,26 +19,28 @@ const maxRules = 24000
 // openProject gives a saved project's folder and rules, or lists the projects when name is empty.
 func (s *server) openProject(name string) (string, error) {
 	logf("OPEN  %s", cmp.Or(name, "(list)"))
-	names := slices.Sorted(maps.Keys(s.projects))
+	projects := s.snapshotProjects()
+	names := slices.Sorted(maps.Keys(projects))
 	if name == "" {
 		var out strings.Builder
 		for _, n := range names {
-			fmt.Fprintf(&out, "%s  %s\n", n, s.projects[n])
+			fmt.Fprintf(&out, "%s  %s\n", n, projects[n])
 		}
 		return cmp.Or(out.String(), "There are no projects on this computer. The user can add one by running geminipc project in its folder."), nil
 	}
-	folder, ok := s.projects[name]
+	folder, ok := projects[name]
 	if !ok {
 		return "", fmt.Errorf("there is no project named %s. Projects: %s", name, cmp.Or(strings.Join(names, ", "), "none"))
 	}
-	if err := s.policy.checkPath(folder); err != nil {
+	pol := s.currentPolicy()
+	if err := pol.checkPath(folder); err != nil {
 		return "", err
 	}
 	if _, err := os.Stat(folder); err != nil {
 		return "", fmt.Errorf("could not open %s (%w). If it moved, the user can run geminipc project in its new folder", name, err)
 	}
 	answer := fmt.Sprintf("Project %s on this %s: %s\n\n", name, computer, folder)
-	file, text, err := rules(folder, s.policy)
+	file, text, err := rules(folder, pol)
 	if err != nil {
 		return "", err
 	}
@@ -112,7 +114,7 @@ func addProject(input *bufio.Scanner) error {
 		if err := s.save(); err != nil {
 			return err
 		}
-		fmt.Printf("Added %s. Gemini follows its AGENTS.md, so add only folders you trust. Restart geminipc to let Gemini open it.\n", name)
+		fmt.Printf("Added %s. Gemini follows its AGENTS.md, so add only folders you trust. If geminipc is open, it will pick this up automatically.\n", name)
 		return nil
 	}
 }
