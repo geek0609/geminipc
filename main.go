@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"errors"
+	"flag"
 	"fmt"
 	"maps"
 	"net"
@@ -20,7 +21,9 @@ import (
 )
 
 const usage = `Usage:
-  geminipc          let Gemini use this computer until you close the window
+  geminipc [flags]  let Gemini use this computer until you close the window
+    --idle <dur>    disconnect after <dur> with no requests or running jobs (e.g. 2h)
+    --for <dur>     disconnect unconditionally after <dur> (e.g. 4h)
   geminipc login    sign in with Google (or switch accounts)
   geminipc logout   sign out and remove this computer's subdomain and tunnel
   geminipc update   install the newest version
@@ -34,11 +37,67 @@ const usage = `Usage:
 
 var version = "dev" // set when a release is built
 
+func parseRunFlags(args []string) (idleFor, maxFor time.Duration, err error) {
+	fs := flag.NewFlagSet("geminipc", flag.ContinueOnError)
+	fs.SetOutput(ioDiscard{})
+	idle := fs.Duration("idle", 0, "disconnect after idle duration")
+	total := fs.Duration("for", 0, "disconnect after total duration")
+	if err := fs.Parse(args); err != nil {
+		return 0, 0, err
+	}
+	if fs.NArg() > 0 {
+		return 0, 0, fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	var setIdle, setFor bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "idle":
+			setIdle = true
+		case "for":
+			setFor = true
+		}
+	})
+	if setIdle && *idle <= 0 {
+		return 0, 0, errors.New("--idle must be a positive duration")
+	}
+	if setFor && *total <= 0 {
+		return 0, 0, errors.New("--for must be a positive duration")
+	}
+	return *idle, *total, nil
+}
+
+type ioDiscard struct{}
+
+func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
+
+func shouldShutdownTimer(now, started, lastAct time.Time, maxIdle, maxFor time.Duration, activeJobs int) (bool, string) {
+	if maxFor > 0 && now.Sub(started) >= maxFor {
+		return true, "Session time limit reached; disconnecting."
+	}
+	if maxIdle > 0 && activeJobs == 0 && now.Sub(lastAct) >= maxIdle {
+		return true, "Idle timeout reached; disconnecting."
+	}
+	return false, ""
+}
+
 func main() {
 	var err error
+	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "-") && os.Args[1] != "-h" && os.Args[1] != "--help" {
+		idleFor, maxFor, ferr := parseRunFlags(os.Args[1:])
+		if ferr != nil {
+			fmt.Fprintln(os.Stderr, "Error:", ferr)
+			fmt.Fprintln(os.Stderr, usage)
+			os.Exit(2)
+		}
+		if err = runWithTimers(idleFor, maxFor); err != nil {
+			fmt.Fprintln(os.Stderr, "Error:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	switch strings.Join(os.Args[1:], " ") {
 	case "":
-		err = run()
+		err = runWithTimers(0, 0)
 	case "login", "setup":
 		err = loginCmd()
 	case "logout":
@@ -72,6 +131,10 @@ func main() {
 }
 
 func run() error {
+	return runWithTimers(0, 0)
+}
+
+func runWithTimers(maxIdle, maxFor time.Duration) error {
 	listener, err := net.Listen("tcp", "127.0.0.1:3006") // also makes sure only one copy runs
 	if err != nil {
 		return fmt.Errorf("geminipc seems to be running in another window (%w)", err)
@@ -90,8 +153,10 @@ func run() error {
 		stopAll()
 		os.Exit(0)
 	}()
+	defer restoreTerminal()
 	defer stopAll()
 	mcpTools := startMCP(set.MCPServers)
+	started := time.Now()
 
 	var served sync.Once
 	serve := func(base string) {
@@ -102,6 +167,7 @@ func run() error {
 			srv.mcpTools = mcpTools
 			srv.configureProtection(set)
 			addStopHook(srv.spillover.cleanup)
+			addStopHook(srv.undo.cleanup)
 			// a header timeout only: longer ones would cut the 80-second waits for output and big downloads.
 			web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second}
 			go web.Serve(listener)
@@ -116,6 +182,25 @@ func run() error {
 				fmt.Println("Run geminipc in a terminal to see your new client secret.")
 			}
 			fmt.Print(srv.welcome(set.Email, showSecret))
+			if interactive {
+				if err := srv.cockpit.startInteractive(newRawTerminal()); err != nil {
+					logf("Hotkeys unavailable: %v", err)
+				}
+			}
+			if maxIdle > 0 || maxFor > 0 {
+				go func() {
+					tick := time.NewTicker(5 * time.Second)
+					defer tick.Stop()
+					for range tick.C {
+						lastAct := time.Unix(0, srv.lastActivity.Load())
+						if done, msg := shouldShutdownTimer(time.Now(), started, lastAct, maxIdle, maxFor, activeJobCount()); done {
+							logf("%s", msg)
+							stopAll()
+							os.Exit(0)
+						}
+					}
+				}()
+			}
 		})
 	}
 	return tunnel(&set, serve)
@@ -145,6 +230,9 @@ func (s *server) welcome(email string, showSecret bool) string {
 	if showSecret {
 		field("Client secret", s.sign("client secret"))
 		fmt.Fprintln(&panel, "\n  Save this secret now. It won't be shown again.")
+	}
+	if interactive {
+		fmt.Fprintf(&panel, "\n  %s\n", hotkeyLegend)
 	}
 	fmt.Fprintf(&panel, "\n  Press %s to disconnect.\n\n  %s\n", styled("1", "Ctrl+C"), accent("Activity"))
 	return panel.String()
@@ -289,7 +377,12 @@ func runCloudflared(token string, http2 bool, onConnected func()) (tunnelOutcome
 // so a command cannot disguise itself as something else.
 func logf(format string, a ...any) {
 	text := visible(fmt.Sprintf(format, a...))
-	fmt.Println(accent(time.Now().Format("15:04:05")) + "  " + strings.ReplaceAll(text, "\n", "\n          "))
+	line := accent(time.Now().Format("15:04:05")) + "  " + strings.ReplaceAll(text, "\n", "\n          ") + "\n"
+	if c := activeCockpit.Load(); c != nil {
+		c.logLine(line)
+		return
+	}
+	writeStdout(line)
 }
 
 // visible removes hidden characters, such as zero-width spaces, and keeps new lines and tabs.

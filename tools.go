@@ -72,14 +72,31 @@ func number(about string) object  { return object{"type": "number", "description
 func boolean(about string) object { return object{"type": "boolean", "description": about} }
 
 func (s *server) formatEphemeral(out string) string {
-	if s.scrubber != nil {
-		out = s.scrubber.redact(out)
-	}
-	res, _ := shortenWithSpillover(out, s.spillover)
+	res, _ := s.formatEphemeralMeta(out)
 	return res
 }
 
+func (s *server) formatEphemeralMeta(out string) (res, spillPath string) {
+	if s.scrubber != nil {
+		out = s.scrubber.redact(out)
+	}
+	return shortenWithSpillover(out, s.spillover)
+}
+
+func (s *server) isToolReadOnly(name string) bool {
+	for _, t := range s.tools() {
+		if t.name == name {
+			return t.readOnly
+		}
+	}
+	return false
+}
+
 func (s *server) tools() []tool {
+	return s.toolsWithMeta(nil)
+}
+
+func (s *server) toolsWithMeta(meta *callMeta) []tool {
 	folder, _ := os.Getwd()
 	path := text("Full path on the selected computer, or relative to " + folder + " on main")
 	// with other computers each call picks one, so the descriptions name no system or shell
@@ -100,8 +117,19 @@ func (s *server) tools() []tool {
 				if err != nil {
 					return "", err
 				}
+				if s.cockpit != nil {
+					s.cockpit.updateTitle()
+				}
 				out, state := j.reportParts()
-				return s.formatEphemeral(out) + "\n[" + state + "]", nil
+				if s.cockpit != nil {
+					s.cockpit.updateTitle()
+				}
+				formatted, spill := s.formatEphemeralMeta(out)
+				if meta != nil {
+					meta.status = state
+					meta.spillPath = spill
+				}
+				return formatted + "\n[" + state + "]", nil
 			},
 		}, {
 			name: "check_command", about: "Get more output from a command that was still running.", readOnly: true,
@@ -112,7 +140,15 @@ func (s *server) tools() []tool {
 					return "", errors.New(noJob())
 				}
 				out, state := j.reportParts()
-				return s.formatEphemeral(out) + "\n[" + state + "]", nil
+				if s.cockpit != nil {
+					s.cockpit.updateTitle()
+				}
+				formatted, spill := s.formatEphemeralMeta(out)
+				if meta != nil {
+					meta.status = state
+					meta.spillPath = spill
+				}
+				return formatted + "\n[" + state + "]", nil
 			},
 		}, {
 			name: "stop_command", about: "Stop a running command and its child processes.",
@@ -122,7 +158,15 @@ func (s *server) tools() []tool {
 				if err != nil {
 					return "", err
 				}
-				return s.formatEphemeral(out) + "\n[" + state + "]", nil
+				if s.cockpit != nil {
+					s.cockpit.updateTitle()
+				}
+				formatted, spill := s.formatEphemeralMeta(out)
+				if meta != nil {
+					meta.status = state
+					meta.spillPath = spill
+				}
+				return formatted + "\n[" + state + "]", nil
 			},
 		}, {
 			name: "list_jobs", about: "List open commands (running or finished with uncollected output).", readOnly: true,
@@ -136,7 +180,11 @@ func (s *server) tools() []tool {
 				if err != nil {
 					return "", err
 				}
-				return s.formatEphemeral(out), nil
+				formatted, spill := s.formatEphemeralMeta(out)
+				if meta != nil {
+					meta.spillPath = spill
+				}
+				return formatted, nil
 			},
 		}, {
 			name: "search_files", about: "Find files by name, extension, or recent modification time (newest first). Skips build/dependency folders by default.", readOnly: true,
@@ -153,7 +201,11 @@ func (s *server) tools() []tool {
 				if err != nil {
 					return "", err
 				}
-				return s.formatEphemeral(out), nil
+				formatted, spill := s.formatEphemeralMeta(out)
+				if meta != nil {
+					meta.spillPath = spill
+				}
+				return formatted, nil
 			},
 		}, {
 			name: "grep_files", about: "Search text inside a file or folder.", readOnly: true,
@@ -173,7 +225,11 @@ func (s *server) tools() []tool {
 				if err != nil {
 					return "", err
 				}
-				return s.formatEphemeral(out), nil
+				formatted, spill := s.formatEphemeralMeta(out)
+				if meta != nil {
+					meta.spillPath = spill
+				}
+				return formatted, nil
 			},
 		}, {
 			name: "read_file", about: "Read a text file (or extract text from .docx, .xlsx, .pptx). Use a negative offset to tail the end.", readOnly: true,
@@ -219,11 +275,22 @@ func (s *server) tools() []tool {
 				if err := s.policy.checkPath(a.Path); err != nil {
 					return "", err
 				}
-				logf("WRITE %s", a.Path)
 				if err := os.MkdirAll(filepath.Dir(a.Path), 0o755); err != nil {
 					return "", err
 				}
-				return "Saved", os.WriteFile(a.Path, []byte(a.Content), 0o644)
+				undoID, _ := s.undo.snapshotBeforeWrite("write", a.Path)
+				if undoID > 0 {
+					logf("WRITE %s  (#u%d)", a.Path, undoID)
+				} else {
+					logf("WRITE %s", a.Path)
+				}
+				if err := os.WriteFile(a.Path, []byte(a.Content), 0o644); err != nil {
+					return "", err
+				}
+				if meta != nil {
+					meta.undoID = undoID
+				}
+				return "Saved", nil
 			},
 		}, {
 			name: "edit_file", about: "Replace one exact piece of text in a file, or apply multiple edits atomically via edits.",
@@ -249,7 +316,26 @@ func (s *server) tools() []tool {
 				if err := s.policy.checkPath(a.Path); err != nil {
 					return "", err
 				}
-				return editFile(a)
+				return editFileWithUndo(a, s.undo, meta)
+			},
+		}, {
+			name: "trash_file", about: "Move a file or folder to ~/.geminipc-trash instead of permanently deleting it.",
+			required: []string{"path"}, properties: object{"path": path},
+			run: func(a arguments) (string, error) {
+				msg, undoID, err := trashFile(a.Path, s.policy, s.undo)
+				if err != nil {
+					return "", err
+				}
+				if meta != nil {
+					meta.undoID = undoID
+				}
+				return msg, nil
+			},
+		}, {
+			name: "recent_activity", about: "Show the last 25 actions performed in this geminipc session and any open jobs.", readOnly: true,
+			properties: object{"limit": number("Maximum entries to show (default 25, max 25)")},
+			run: func(a arguments) (string, error) {
+				return s.ledger.format(int(a.Limit)), nil
 			},
 		}, {
 			name: "open_project", about: "Get a saved project's folder and its AGENTS.md rules. Without a project, list the projects.", readOnly: true,
@@ -281,6 +367,10 @@ func applyEdits(content string, edits []textEdit, multi bool) (string, error) {
 }
 
 func editFile(a arguments) (string, error) {
+	return editFileWithUndo(a, nil, nil)
+}
+
+func editFileWithUndo(a arguments, undo *undoTape, meta *callMeta) (string, error) {
 	multi := len(a.Edits) > 0
 	edits := a.Edits
 	if !multi {
@@ -291,7 +381,6 @@ func editFile(a arguments) (string, error) {
 			return "", fmt.Errorf("edit #%d: old_text must not be empty", i+1)
 		}
 	}
-	logf("EDIT  %s", a.Path)
 	data, err := os.ReadFile(a.Path)
 	if err != nil {
 		return "", err
@@ -300,10 +389,49 @@ func editFile(a arguments) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "Saved", os.WriteFile(a.Path, []byte(updated), 0o644)
+	undoID, _ := undo.snapshotBeforeWrite("edit", a.Path)
+	if undoID > 0 {
+		logf("EDIT  %s  (#u%d)", a.Path, undoID)
+	} else {
+		logf("EDIT  %s", a.Path)
+	}
+	if err := os.WriteFile(a.Path, []byte(updated), 0o644); err != nil {
+		return "", err
+	}
+	if meta != nil {
+		meta.undoID = undoID
+	}
+	return "Saved", nil
+}
+
+func callSummary(name string, a arguments) string {
+	switch {
+	case a.Command != "":
+		return a.Command
+	case a.Path != "":
+		if a.Pattern != "" {
+			return a.Path + " " + a.Pattern
+		}
+		if a.Query != "" {
+			return a.Path + " " + a.Query
+		}
+		return a.Path
+	case a.Query != "":
+		return a.Query
+	case a.Project != "":
+		return a.Project
+	case a.Job != 0 || name == "check_command" || name == "stop_command":
+		return fmt.Sprintf("#%d", int(a.Job))
+	default:
+		return ""
+	}
 }
 
 func (s *server) call(name string, input json.RawMessage) (string, error) {
+	return s.callWithMeta(name, input, nil)
+}
+
+func (s *server) callWithMeta(name string, input json.RawMessage, meta *callMeta) (string, error) {
 	var a arguments
 	given := map[string]json.RawMessage{}
 	if input != nil {
@@ -314,6 +442,12 @@ func (s *server) call(name string, input json.RawMessage) (string, error) {
 	// Discovery is always local, even if the client supplies a target.
 	if name == "list_computers" {
 		a.Computer = "main"
+	}
+	if meta != nil {
+		if a.Computer != "" {
+			meta.computer = a.Computer
+		}
+		meta.summary = callSummary(name, a)
 	}
 	// "" and null too: job numbers start at 1 on every computer, so a guess could reach the wrong job
 	if a.Computer == "" && len(s.others) > 0 {
@@ -326,7 +460,7 @@ func (s *server) call(name string, input json.RawMessage) (string, error) {
 		}
 		return s.forward(name, a, given)
 	}
-	for _, t := range s.tools() {
+	for _, t := range s.toolsWithMeta(meta) {
 		if t.name != name {
 			continue
 		}

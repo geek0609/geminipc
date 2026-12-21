@@ -49,8 +49,9 @@ func start(cmd *exec.Cmd) (*procHandle, error) {
 	}, nil
 }
 
-// stopAll runs cleanup hooks, then keeps groupsMu locked so nothing new can start while geminipc closes.
+// stopAll restores the terminal first, runs cleanup hooks, then keeps groupsMu locked so nothing new can start while geminipc closes.
 func stopAll() {
+	restoreTerminal()
 	runStopHooks()
 	groupsMu.Lock()
 	for group := range groups {

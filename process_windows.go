@@ -80,8 +80,9 @@ func start(cmd *exec.Cmd) (*procHandle, error) {
 	}, nil
 }
 
-// stopAll runs registered cleanup hooks. Windows stops assigned jobs when geminipc closes.
+// stopAll restores the terminal first, runs cleanup hooks, and exits. Windows stops assigned jobs when geminipc closes.
 func stopAll() {
+	restoreTerminal()
 	runStopHooks()
 }
 

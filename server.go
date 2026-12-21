@@ -18,8 +18,22 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+const (
+	errPausedMsg   = "geminipc is paused by the user at the terminal. Wait for the user to resume before retrying."
+	errReadOnlyMsg = "geminipc is in read-only mode (toggled by user at terminal). Only read-only tools are allowed."
+)
+
+type callMeta struct {
+	undoID    int
+	spillPath string
+	status    string
+	summary   string
+	computer  string
+}
 
 type server struct {
 	base   string // such as https://pc-a3f8c219d04b.dsashwin.dpdns.org
@@ -29,15 +43,20 @@ type server struct {
 	projects map[string]string  // saved project folders by name
 	mcpTools map[string]mcpTool // this computer's MCP servers' tools, by the name Gemini sees
 
-	policy    *pathPolicy
-	scrubber  *secretScrubber
-	spillover *spilloverStore
+	policy       *pathPolicy
+	scrubber     *secretScrubber
+	spillover    *spilloverStore
+	undo         *undoTape
+	ledger       *activityLedger
+	cockpit      *cockpitState
+	lastActivity atomic.Int64
 
 	mu    sync.Mutex
 	codes map[string]code
 }
 
 func newServer(base, key string) *server {
+	u := newUndoTape()
 	s := &server{
 		base:      base,
 		key:       key,
@@ -45,9 +64,17 @@ func newServer(base, key string) *server {
 		policy:    newPathPolicy(nil),
 		scrubber:  newSecretScrubber(),
 		spillover: newSpilloverStore(),
+		undo:      u,
+		ledger:    newActivityLedger(),
+		cockpit:   newCockpitState(u),
 	}
+	s.lastActivity.Store(time.Now().UnixNano())
 	s.syncSecrets(settings{Key: key})
 	return s
+}
+
+func (s *server) touchActivity() {
+	s.lastActivity.Store(time.Now().UnixNano())
 }
 
 func hmacSign(key, text string) string {
@@ -104,6 +131,7 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 		reply(w, 401, object{"error": "invalid_token"})
 		return
 	}
+	s.touchActivity()
 	if r.Method != "POST" {
 		w.Header().Set("Allow", "POST")
 		http.Error(w, "Use POST", 405)
@@ -174,17 +202,148 @@ func (s *server) answer(m request) any {
 		list = append(list, s.mcpList()...)
 		return object{"tools": list}
 	case "tools/call":
-		if t, ok := s.mcpTools[m.Params.Name]; ok {
-			return s.finishMCPResult(t.call(m.Params.Arguments))
+		if s.cockpit != nil && s.cockpit.paused.Load() {
+			return object{"content": []object{{"type": "text", "text": "Error: " + errPausedMsg}}, "isError": true}
 		}
-		text, err := s.call(m.Params.Name, m.Params.Arguments)
+		if t, ok := s.mcpTools[m.Params.Name]; ok {
+			if s.cockpit != nil && s.cockpit.readOnly.Load() && !mcpToolIsReadOnly(t.about) {
+				return object{"content": []object{{"type": "text", "text": "Error: " + errReadOnlyMsg}}, "isError": true}
+			}
+			res := s.finishMCPResult(t.call(m.Params.Arguments))
+			note := ""
+			if s.cockpit != nil {
+				note = s.cockpit.takeNote()
+			}
+			if note != "" {
+				res = prependMCPNote(res, note)
+				logf("NOTE delivered to Gemini")
+			}
+			status := "ok"
+			if mcpResultIsError(res) {
+				status = "error"
+			}
+			if s.ledger != nil {
+				s.ledger.record(activityEntry{
+					Computer: "main",
+					Tool:     m.Params.Name,
+					Summary:  string(m.Params.Arguments),
+					Status:   status,
+				}, s.scrubber)
+			}
+			return res
+		}
+		if s.cockpit != nil && s.cockpit.readOnly.Load() && !s.isToolReadOnly(m.Params.Name) {
+			return object{"content": []object{{"type": "text", "text": "Error: " + errReadOnlyMsg}}, "isError": true}
+		}
+		meta := &callMeta{computer: "main"}
+		text, err := s.callWithMeta(m.Params.Name, m.Params.Arguments, meta)
 		if err != nil {
 			text = "Error: " + err.Error()
 		}
 		text = s.scrubber.redact(text)
+		if s.cockpit != nil {
+			if note := s.cockpit.takeNote(); note != "" {
+				text = formatSteerNote(note) + text
+				logf("NOTE delivered to Gemini")
+			}
+		}
+		if m.Params.Name != "recent_activity" && s.ledger != nil {
+			status := meta.status
+			if status == "" {
+				if err != nil {
+					status = "error"
+				} else {
+					status = "ok"
+				}
+			}
+			s.ledger.record(activityEntry{
+				Computer:  meta.computer,
+				Tool:      m.Params.Name,
+				Summary:   meta.summary,
+				Status:    status,
+				UndoID:    meta.undoID,
+				SpillPath: meta.spillPath,
+			}, s.scrubber)
+		}
 		return object{"content": []object{{"type": "text", "text": text}}, "isError": err != nil}
 	}
 	return nil
+}
+
+func formatSteerNote(note string) string {
+	return "[Note from user at terminal: " + note + "]\n\n"
+}
+
+func mcpToolIsReadOnly(about object) bool {
+	ann, ok := about["annotations"].(object)
+	if !ok {
+		return false
+	}
+	ro, _ := ann["readOnlyHint"].(bool)
+	return ro
+}
+
+func mcpResultIsError(res any) bool {
+	switch v := res.(type) {
+	case object:
+		isErr, _ := v["isError"].(bool)
+		return isErr
+	case json.RawMessage:
+		var env struct {
+			IsError bool `json:"isError"`
+		}
+		_ = json.Unmarshal(v, &env)
+		return env.IsError
+	}
+	return false
+}
+
+func prependMCPNote(res any, note string) any {
+	prefix := formatSteerNote(note)
+	switch v := res.(type) {
+	case object:
+		if items, ok := v["content"].([]object); ok && len(items) > 0 {
+			if items[0]["type"] == "text" {
+				if txt, ok := items[0]["text"].(string); ok {
+					items[0]["text"] = prefix + txt
+					return v
+				}
+			}
+			v["content"] = append([]object{{"type": "text", "text": strings.TrimSpace(prefix)}}, items...)
+			return v
+		}
+		v["content"] = []object{{"type": "text", "text": strings.TrimSpace(prefix)}}
+		return v
+	case json.RawMessage:
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(v, &fields) != nil || fields == nil {
+			return res
+		}
+		var content []map[string]json.RawMessage
+		if json.Unmarshal(fields["content"], &content) != nil {
+			return res
+		}
+		if len(content) > 0 {
+			var kind, txt string
+			if json.Unmarshal(content[0]["type"], &kind) == nil && kind == "text" && json.Unmarshal(content[0]["text"], &txt) == nil {
+				content[0]["text"], _ = json.Marshal(prefix + txt)
+				fields["content"], _ = json.Marshal(content)
+				if out, err := json.Marshal(fields); err == nil {
+					return json.RawMessage(out)
+				}
+			}
+		}
+		noteText, _ := json.Marshal(strings.TrimSpace(prefix))
+		noteType, _ := json.Marshal("text")
+		content = append([]map[string]json.RawMessage{{"type": noteType, "text": noteText}}, content...)
+		fields["content"], _ = json.Marshal(content)
+		if out, err := json.Marshal(fields); err == nil {
+			return json.RawMessage(out)
+		}
+		return res
+	default:
+		return res
+	}
 }
 
 // transformMCPResult applies fn to every text content item in an MCP tool result.
@@ -316,6 +475,11 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.touchActivity()
+	if s.cockpit != nil && s.cockpit.paused.Load() {
+		http.Error(w, errPausedMsg, http.StatusServiceUnavailable)
+		return
+	}
 	if err := s.policy.checkPath(l.Path); err != nil {
 		http.Error(w, err.Error(), 403)
 		return
@@ -439,6 +603,15 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 	if path == "" {
 		return
 	}
+	s.touchActivity()
+	if s.cockpit != nil && s.cockpit.paused.Load() {
+		http.Error(w, errPausedMsg, http.StatusServiceUnavailable)
+		return
+	}
+	if s.cockpit != nil && s.cockpit.readOnly.Load() {
+		http.Error(w, errReadOnlyMsg, http.StatusForbidden)
+		return
+	}
 	if err := s.policy.checkPath(path); err != nil {
 		http.Error(w, err.Error(), 403)
 		return
@@ -447,11 +620,25 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `This file already exists. Use another name, or add -H "X-Replace: yes" to overwrite it.`, 409)
 		return
 	}
-	logf("SAVE  %s", path)
+	undoID, _ := s.undo.snapshotBeforeWrite("upload", path)
+	if undoID > 0 {
+		logf("SAVE  %s  (#u%d)", path, undoID)
+	} else {
+		logf("SAVE  %s", path)
+	}
 	if err := save(path, r.Body); err != nil {
 		logf("Error: %v", err)
 		http.Error(w, err.Error(), 500)
 		return
+	}
+	if s.ledger != nil {
+		s.ledger.record(activityEntry{
+			Computer: "main",
+			Tool:     "PUT /link",
+			Summary:  path,
+			Status:   "ok",
+			UndoID:   undoID,
+		}, s.scrubber)
 	}
 	w.WriteHeader(201)
 	fmt.Fprintln(w, "Saved", path)
