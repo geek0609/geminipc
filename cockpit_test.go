@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -197,11 +199,11 @@ func TestUndoTapeAndTrashFile(t *testing.T) {
 	fB := filepath.Join(dir, "capB.txt")
 	os.WriteFile(fA, []byte(strings.Repeat("a", 40)), 0o644)
 	os.WriteFile(fB, []byte(strings.Repeat("b", 40)), 0o644)
-	idA, err := capped.snapshotBeforeWrite("write", fA)
+	idA, err := capped.write("write", fA, strings.NewReader("new"), true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := capped.snapshotBeforeWrite("write", fB); err != nil {
+	if _, err := capped.write("write", fB, strings.NewReader("new"), true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := capped.revert(idA); err == nil || !strings.Contains(err.Error(), "no snapshot") {
@@ -311,6 +313,52 @@ func TestAutoShutdownTimersAndFlags(t *testing.T) {
 	} {
 		if _, _, err := parseRunFlags(bad); err == nil {
 			t.Errorf("parseRunFlags(%v) unexpectedly succeeded", bad)
+		}
+	}
+}
+
+func TestUndoRejectsLaterChanges(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		tape := newUndoTape()
+		t.Cleanup(tape.cleanup)
+		path := filepath.Join(t.TempDir(), "user.txt")
+		if existing {
+			if err := os.WriteFile(path, []byte("before"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		id, err := tape.write("write", path, strings.NewReader("saved"), true, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("later"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tape.revert(id); err == nil {
+			t.Fatal("undo accepted changed file")
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != "later" {
+			t.Fatal("lost subsequent edits", err)
+		}
+	}
+}
+
+func TestFailedUploadLeavesNoUndo(t *testing.T) {
+	tape := newUndoTape()
+	t.Cleanup(tape.cleanup)
+	path := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, reader := range []io.Reader{iotest.ErrReader(io.ErrUnexpectedEOF), strings.NewReader("conflict")} {
+		if _, err := tape.write("upload", path, reader, false, nil); err == nil {
+			t.Fatal("failed upload accepted")
+		}
+		if len(tape.list()) != 0 {
+			t.Fatal("failed upload created an undo entry")
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != "original" {
+			t.Fatal("upload changed file", err)
 		}
 	}
 }

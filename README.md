@@ -72,13 +72,41 @@ Open a terminal in the folder you want Gemini to start in, and run `geminipc`. T
 | `geminipc mcp` | Lets Gemini use the MCP servers you added to Antigravity or Gemini CLI |
 | `geminipc version` | Shows the installed version |
 
+### Session controls
+
+Run `geminipc --idle 30m --for 4h` to stop after 30 minutes without requests or running jobs, or after four hours even if a job is running. Both limits are optional.
+
+| Key | While geminipc is running in an interactive terminal |
+|---|---|
+| `p` | Pause or resume new tool calls. Existing commands keep running. |
+| `r` | Toggle read-only mode. This blocks new shell commands and file changes through this connection. |
+| `k` | Select a running job to stop. |
+| `n` | Send a note with the next tool response. |
+| `u` | Choose a file operation to undo on this computer. |
+| `x` | Clear pending secret requests and stop passing saved values to new commands. |
+| `?` | Show the controls. |
+
+Ask Gemini to show recent activity or list jobs. It can search filenames and file contents, read the end of a log, extract text from Word, Excel and PowerPoint files, and download a folder as a ZIP. Long command results can spill into temporary files for the session.
+
+### Recovering files
+
+Use `u` on the computer where the change happened. Writes, edits and uploads record the previous contents for files up to 10 MiB, with a 50 MiB session budget. Undo checks that the current contents still match what geminipc wrote. Snapshots expire when the session ends. Shell commands and imported tools have no undo history.
+
+The `trash_file` tool moves items into `~/.geminipc-trash`. They stay there after exit, so you can recover them manually or delete them to free space.
+
+### Providing a temporary secret
+
+Ask Gemini to use `request_secret` instead of pasting a credential into chat. Check the target computer, variable and purpose before opening the single-use form. The link expires in five minutes. Values must be 6 to 8192 bytes.
+
+**Every new shell command on that computer receives the value during its lifetime** (15 minutes by default, up to 60). Existing processes may keep their copy. Output filtering retains values in memory until exit to redact late results. It cannot prevent a command from saving, transforming or transmitting a credential. Use short-lived credentials with limited permissions.
+
 ## More than one computer
 
 Gemini can use your other computers through the one you connected it to, your main computer. Install geminipc on each computer and sign in with Google.
 
 1. On the other computer, run `geminipc share`. Then run `geminipc` there and keep it open.
 2. On your main computer, run `geminipc add`, paste the line that `share` showed, and choose a name such as `laptop`.
-3. Restart geminipc on your main computer.
+3. Wait a few seconds for the main computer to reload its settings.
 4. Ask Gemini to call `list_computers` to see the configured names. This lists linked computers even when they are offline.
 
 If Gemini still reports a missing `computer` after upgrading from v2.0.0, reconnect the main computer's custom app in Gemini to refresh its tool definitions. You don't need to pair the computers again.
@@ -89,17 +117,23 @@ Gemini reaches the other computers through your main one, so don't connect Gemin
 
 ## Projects
 
-Run `geminipc project` in a folder, choose a name, and restart geminipc. Gemini can then open the folder by name and follow its AGENTS.md.
+Run `geminipc project` in a folder, choose a name, and wait a few seconds. Gemini can then open the folder by name and follow its AGENTS.md.
 
 To remove a project, delete it from `~/.geminipc.json`.
 
 ## MCP servers
 
-Run `geminipc mcp` to copy the MCP servers you use in Antigravity or Gemini CLI, then restart geminipc. Gemini can then use their tools too. It copies them once, so run it again after you change them there.
+Run `geminipc mcp` to copy the MCP servers you use in Antigravity or Gemini CLI. The running server reloads the settings automatically. Gemini can then use their tools too. It copies them once, so run it again after you change them there.
 
-To remove one, delete it from `~/.geminipc.json`.
+Local processes and Streamable HTTP servers are supported. Use HTTPS for remote servers. Plain HTTP is limited to loopback addresses. If a local server crashes, geminipc can restart it on the next call without replaying the failed operation.
+
+For large tool collections, set `"mcpMode": "search"` in `~/.geminipc.json` to expose `find_mcp_tools` and `call_mcp_tool`. Imported tools are blocked in read-only mode unless you explicitly list their original names in that server's `readOnlyTools` array. Only allow tools you trust.
+
+Changes to computers, projects, MCP settings and denied paths reload about every two seconds. Invalid JSON keeps the previous settings active. Gemini may need a reconnect to see newly advertised tools.
 
 ## Safety
+
+Built-in file tools block the geminipc settings file and the Cloudflare configuration folder. Add paths to the `denyPaths` array in `~/.geminipc.json` for additional exclusions. Shell commands and imported tools run independently of these file restrictions.
 
 - **The client secret is the password to your computer.** It is generated locally on your computer and never sent to the sign-in server. Don't share it, or screenshots that show it. If someone may have seen it, run `geminipc reset` and restart geminipc.
 - **Direct tunnel traffic.** The sign-in server only provisions your subdomain and Cloudflare tunnel; all MCP traffic and file links go directly between Gemini, Cloudflare, and your computer.

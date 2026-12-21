@@ -25,6 +25,7 @@ const (
 	secretLinkTTL           = 5 * time.Minute
 	defaultSecretTTLMinutes = 15
 	maxSecretTTLMinutes     = 60
+	minSecretValueBytes     = 6
 	maxSecretValueBytes     = 8 << 10
 	maxSecretReasonRunes    = 200
 )
@@ -83,10 +84,11 @@ type storedSecret struct {
 // secretStore keeps pending one-time form links and active TTL-bound RAM secrets.
 // Nothing is ever written to disk.
 type secretStore struct {
-	mu      sync.Mutex
-	now     func() time.Time
-	pending map[string]*pendingSecret
-	active  map[string]storedSecret
+	mu         sync.Mutex
+	now        func() time.Time
+	pending    map[string]*pendingSecret
+	active     map[string]storedSecret
+	generation uint64
 }
 
 func newSecretStore() *secretStore {
@@ -175,6 +177,7 @@ func (st *secretStore) clear() {
 		return
 	}
 	st.mu.Lock()
+	st.generation++
 	clear(st.pending)
 	clear(st.active)
 	st.mu.Unlock()
@@ -292,8 +295,8 @@ func (s *server) secretSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	value := r.PostFormValue("value")
-	if value == "" || len(value) > maxSecretValueBytes {
-		renderSecretMessage(w, http.StatusBadRequest, "Invalid value", "The value must be non-empty and at most 8 KB.")
+	if len(value) < minSecretValueBytes || len(value) > maxSecretValueBytes || strings.ContainsRune(value, 0) {
+		renderSecretMessage(w, http.StatusBadRequest, "Invalid value", "Enter 6 to 8192 bytes without NUL characters. Reload the form to retry.")
 		return
 	}
 
@@ -309,16 +312,20 @@ func (s *server) secretSubmit(w http.ResponseWriter, r *http.Request) {
 	delete(s.secrets.pending, id)
 	envVar := req.envVar
 	ttlMin := req.ttlMinutes
-	s.secrets.active[envVar] = storedSecret{
-		value:     value,
-		expiresAt: now.Add(time.Duration(ttlMin) * time.Minute),
-	}
+	generation := s.secrets.generation
 	s.secrets.mu.Unlock()
 
-	// Register in scrubber outside secrets.mu (never nest subsystem locks).
-	if s.scrubber != nil {
-		s.scrubber.addDynamic(value)
+	// Publish only after redaction is ready. Clearing secrets while the scrubber
+	// is rebuilding also cancels this in-flight submission.
+	s.scrubber.addDynamic(value)
+	s.secrets.mu.Lock()
+	if generation != s.secrets.generation {
+		s.secrets.mu.Unlock()
+		renderSecretMessage(w, http.StatusGone, "Request cleared", "Request a new link to try again.")
+		return
 	}
+	s.secrets.active[envVar] = storedSecret{value: value, expiresAt: s.secrets.clock().Add(time.Duration(ttlMin) * time.Minute)}
+	s.secrets.mu.Unlock()
 	// Clear CSRF cookie.
 	http.SetCookie(w, &http.Cookie{
 		Name:     secretCSRFCookie,
@@ -342,7 +349,7 @@ func (s *server) requestSecretLink(envVar, reason string, ttlMinutes int) (strin
 	logf("LINK for secret  $%s", req.envVar)
 	return fmt.Sprintf(
 		"Ask the user to open this single-use link (expires in 5 minutes) and submit $%s directly into geminipc's memory:\n%s\n\n"+
-			"Do NOT ask the user to paste the secret into chat. Wait for the user to confirm they submitted it, then reference it in run_command as $%s (Linux/macOS) or $env:%s (Windows PowerShell). It will stay in memory for %d minutes and be redacted from tool outputs.",
+			"Do NOT ask the user to paste the secret into chat. Wait for the user to confirm they submitted it, then reference it in run_command as $%s (Linux/macOS) or $env:%s (Windows PowerShell). New commands receive it for %d minutes. Avoid printing, storing or transmitting the value.",
 		req.envVar, url, req.envVar, req.envVar, req.ttlMinutes,
 	), nil
 }

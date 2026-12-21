@@ -283,15 +283,11 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				if err := os.MkdirAll(filepath.Dir(a.Path), 0o755); err != nil {
 					return "", err
 				}
-				undoID, _ := s.undo.snapshotBeforeWrite("write", a.Path)
-				if undoID > 0 {
-					logf("WRITE %s  (#u%d)", a.Path, undoID)
-				} else {
-					logf("WRITE %s", a.Path)
-				}
-				if err := os.WriteFile(a.Path, []byte(a.Content), 0o644); err != nil {
+				undoID, err := s.undo.write("write", a.Path, strings.NewReader(a.Content), true, nil)
+				if err != nil {
 					return "", err
 				}
+				logf("WRITE %s  (#u%d)", a.Path, undoID)
 				if meta != nil {
 					meta.undoID = undoID
 				}
@@ -405,15 +401,11 @@ func editFileWithUndo(a arguments, undo *undoTape, meta *callMeta) (string, erro
 	if err != nil {
 		return "", err
 	}
-	undoID, _ := undo.snapshotBeforeWrite("edit", a.Path)
-	if undoID > 0 {
-		logf("EDIT  %s  (#u%d)", a.Path, undoID)
-	} else {
-		logf("EDIT  %s", a.Path)
-	}
-	if err := os.WriteFile(a.Path, []byte(updated), 0o644); err != nil {
+	undoID, err := undo.write("edit", a.Path, strings.NewReader(updated), true, data)
+	if err != nil {
 		return "", err
 	}
+	logf("EDIT %s  (#u%d)", a.Path, undoID)
 	if meta != nil {
 		meta.undoID = undoID
 	}

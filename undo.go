@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,7 @@ type undoEntry struct {
 	Size     int64
 	At       time.Time
 	Reverted bool
+	After    [sha256.Size]byte
 }
 
 // undoTape records reversible pre-edit snapshots (session temp dir) and persistent trash moves.
@@ -49,55 +51,99 @@ func newUndoTape() *undoTape {
 	}
 }
 
-func (u *undoTape) snapshotBeforeWrite(kind, targetPath string) (int, error) {
-	if u == nil {
-		return 0, nil
-	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.seq++
-	entry := &undoEntry{
-		ID:   u.seq,
-		Kind: kind,
-		Path: targetPath,
-		At:   time.Now(),
-	}
-	info, err := os.Stat(targetPath)
-	if errors.Is(err, fs.ErrNotExist) {
-		entry.Existed = false
-		u.entries = append(u.entries, entry)
-		return entry.ID, nil
-	}
+// Stage bytes outside the tape lock. A stalled upload cannot block undo.
+// Only publish a snapshot once the replacement has actually succeeded.
+func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expected []byte) (int, error) {
+	h := sha256.New()
+	temp, err := stageFile(path, io.TeeReader(data, h))
 	if err != nil {
 		return 0, err
 	}
-	if info.IsDir() {
-		return 0, nil
+	defer os.Remove(temp)
+	if u == nil {
+		return 0, os.Rename(temp, path)
 	}
-	entry.Existed = true
-	entry.Mode = info.Mode().Perm()
-	entry.Size = info.Size()
-	if u.maxSingle > 0 && info.Size() > u.maxSingle {
-		logf("(too large for undo snapshot: %s)", targetPath)
-		u.entries = append(u.entries, entry)
-		return entry.ID, nil
-	}
-	if u.dir == "" {
-		dir, derr := os.MkdirTemp("", "geminipc-undo-*")
-		if derr != nil {
-			return 0, derr
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	entry := &undoEntry{ID: u.seq + 1, Kind: kind, Path: path, At: time.Now()}
+	copy(entry.After[:], h.Sum(nil))
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if kind == "edit" {
+			return 0, err
 		}
-		u.dir = dir
+	case err != nil:
+		return 0, err
+	case !replace:
+		return 0, fs.ErrExist
+	case !info.Mode().IsRegular():
+		return 0, errors.New("only regular files can be replaced")
+	default:
+		if kind == "edit" {
+			if err := verifyContents(path, sha256.Sum256(expected)); err != nil {
+				return 0, err
+			}
+		}
+		entry.Existed = true
+		entry.Mode = info.Mode().Perm()
+		entry.Size = info.Size()
+		if err := os.Chmod(temp, entry.Mode); err != nil {
+			return 0, err
+		}
+		if u.maxSingle <= 0 || entry.Size <= u.maxSingle {
+			if u.dir == "" {
+				dir, err := os.MkdirTemp("", "geminipc-undo-*")
+				if err != nil {
+					return 0, err
+				}
+				u.dir = dir
+			}
+			entry.Snapshot = filepath.Join(u.dir, fmt.Sprintf("u-%d.bak", entry.ID))
+			if err := copyFileExact(path, entry.Snapshot, 0600); err != nil {
+				os.Remove(entry.Snapshot)
+				return 0, err
+			}
+		}
 	}
-	snapPath := filepath.Join(u.dir, fmt.Sprintf("u-%d.bak", entry.ID))
-	if cerr := copyFileExact(targetPath, snapPath, 0o600); cerr != nil {
-		return 0, cerr
+	if err := os.Rename(temp, path); err != nil {
+		if entry.Snapshot != "" {
+			os.Remove(entry.Snapshot)
+		}
+		return 0, err
 	}
-	entry.Snapshot = snapPath
-	u.total += info.Size()
+	if entry.Snapshot != "" {
+		u.total += entry.Size
+	} else if entry.Existed {
+		logf("(too large for undo snapshot: %s)", path)
+	}
+	u.seq++
 	u.entries = append(u.entries, entry)
 	u.evictLocked()
 	return entry.ID, nil
+}
+
+func verifyContents(path string, want [sha256.Size]byte) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("file is no longer a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	if [sha256.Size]byte(h.Sum(nil)) != want {
+		return fmt.Errorf("%s changed since the operation; refusing to overwrite or remove it", path)
+	}
+	return nil
 }
 
 func (u *undoTape) evictLocked() {
@@ -156,6 +202,7 @@ func (u *undoTape) revert(id int) (string, error) {
 		return "", errors.New("undo is unavailable")
 	}
 	u.mu.Lock()
+	defer u.mu.Unlock()
 	var target *undoEntry
 	for _, e := range u.entries {
 		if e.ID == id {
@@ -164,15 +211,12 @@ func (u *undoTape) revert(id int) (string, error) {
 		}
 	}
 	if target == nil {
-		u.mu.Unlock()
 		return "", fmt.Errorf("no undo entry #u%d", id)
 	}
 	if target.Reverted {
-		u.mu.Unlock()
 		return "", fmt.Errorf("#u%d was already undone", id)
 	}
 	entry := *target
-	u.mu.Unlock()
 
 	switch entry.Kind {
 	case "trash":
@@ -186,37 +230,39 @@ func (u *undoTape) revert(id int) (string, error) {
 			return "", err
 		}
 	default:
+		if err := verifyContents(entry.Path, entry.After); err != nil {
+			return "", err
+		}
 		if !entry.Existed {
-			info, err := os.Lstat(entry.Path)
-			if errors.Is(err, fs.ErrNotExist) {
-				// Already gone; mark reverted.
-			} else if err != nil {
-				return "", err
-			} else if info.IsDir() {
-				return "", fmt.Errorf("cannot remove %s because it is now a folder", entry.Path)
-			} else if err := os.Remove(entry.Path); err != nil {
+			if err := os.Remove(entry.Path); err != nil {
 				return "", err
 			}
 		} else {
 			if entry.Snapshot == "" {
 				return "", fmt.Errorf("no snapshot available for #u%d (file was too large or evicted)", id)
 			}
-			mode := entry.Mode
-			if mode == 0 {
-				mode = 0o644
-			}
-			if err := os.MkdirAll(filepath.Dir(entry.Path), 0o755); err != nil {
+			in, err := os.Open(entry.Snapshot)
+			if err != nil {
 				return "", err
 			}
-			if err := copyFileExact(entry.Snapshot, entry.Path, mode); err != nil {
+			temp, err := stageFile(entry.Path, in)
+			in.Close()
+			if err != nil {
 				return "", err
 			}
+			defer os.Remove(temp)
+			if err := os.Chmod(temp, entry.Mode); err != nil {
+				return "", err
+			}
+			if err := os.Rename(temp, entry.Path); err != nil {
+				return "", err
+			}
+			os.Remove(entry.Snapshot)
+			u.total -= entry.Size
+			target.Snapshot = ""
 		}
 	}
-
-	u.mu.Lock()
 	target.Reverted = true
-	u.mu.Unlock()
 	return fmt.Sprintf("reverted %s %s (#u%d)", entry.Kind, entry.Path, entry.ID), nil
 }
 

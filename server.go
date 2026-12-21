@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -432,68 +433,79 @@ func prependMCPNote(res any, note string) any {
 	}
 }
 
-// transformMCPResult applies fn to every text content item in an MCP tool result.
-func transformMCPResult(res any, fn func(string) string) any {
-	switch v := res.(type) {
-	case json.RawMessage:
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(v, &fields) != nil || fields == nil {
-			return res
+// Scrub nested structuredContent, resources and metadata too. Only ordinary
+// text blocks are shortened. UseNumber preserves large IDs across decoding.
+func (s *server) filterMCPResult(res any, shortenText bool) any {
+	data, raw := res.(json.RawMessage)
+	if raw {
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.UseNumber()
+		res = nil
+		if err := dec.Decode(&res); err != nil {
+			return mcpFilterError()
 		}
-		var content []map[string]json.RawMessage
-		if json.Unmarshal(fields["content"], &content) != nil {
-			return res
-		}
-		changed := false
-		for _, item := range content {
-			var kind, text string
-			if json.Unmarshal(item["type"], &kind) == nil && kind == "text" && json.Unmarshal(item["text"], &text) == nil {
-				if next := fn(text); next != text {
-					item["text"], _ = json.Marshal(next)
-					changed = true
-				}
+	}
+	var scrub func(any) any
+	scrub = func(value any) any {
+		switch v := value.(type) {
+		case string:
+			return s.scrubber.redact(v)
+		case json.Number:
+			if clean := s.scrubber.redact(v.String()); clean != v.String() {
+				return clean
+			}
+		case object:
+			out := make(object, len(v))
+			for k, child := range v {
+				out[s.scrubber.redact(k)] = scrub(child)
+			}
+			return out
+		case []any:
+			for i, child := range v {
+				v[i] = scrub(child)
+			}
+		case []object:
+			for i, child := range v {
+				v[i] = scrub(child).(object)
 			}
 		}
-		if changed {
-			fields["content"], _ = json.Marshal(content)
-			if out, err := json.Marshal(fields); err == nil {
-				return json.RawMessage(out)
+		return value
+	}
+	res = scrub(res)
+	if fields, ok := res.(object); ok && shortenText {
+		shortenBlock := func(item object) {
+			if text, ok := item["text"].(string); ok && item["type"] == "text" {
+				item["text"], _ = shortenWithSpillover(text, s.spillover)
 			}
 		}
-		return res
-	case object:
-		if items, ok := v["content"].([]object); ok {
+		switch items := fields["content"].(type) {
+		case []any:
+			for _, v := range items {
+				item, _ := v.(object)
+				shortenBlock(item)
+			}
+		case []object:
 			for _, item := range items {
-				if item["type"] == "text" {
-					if text, ok := item["text"].(string); ok {
-						item["text"] = fn(text)
-					}
-				}
+				shortenBlock(item)
 			}
 		}
-		return v
-	default:
-		return res
 	}
-}
-
-// finishMCPResult runs redaction BEFORE spillover/shortening on every MCP text content block.
-func (s *server) finishMCPResult(res any) any {
-	return transformMCPResult(res, func(text string) string {
-		if s.scrubber != nil {
-			text = s.scrubber.redact(text)
+	if raw {
+		data, err := json.Marshal(res)
+		if err != nil {
+			return mcpFilterError()
 		}
-		out, _ := shortenWithSpillover(text, s.spillover)
-		return out
-	})
+		return json.RawMessage(data)
+	}
+	return res
 }
 
-func (s *server) redactMCPResult(res any) any {
-	if s.scrubber == nil {
-		return res
-	}
-	return transformMCPResult(res, s.scrubber.redact)
+func mcpFilterError() object {
+	return object{"isError": true, "content": []object{{"type": "text", "text": "Error: invalid MCP result"}}}
 }
+
+func (s *server) finishMCPResult(res any) any { return s.filterMCPResult(res, true) }
+func (s *server) redactMCPResult(res any) any { return s.filterMCPResult(res, false) }
 
 const (
 	maxZipFiles = 5_000
@@ -706,17 +718,17 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `This file already exists. Use another name, or add -H "X-Replace: yes" to overwrite it.`, 409)
 		return
 	}
-	undoID, _ := s.undo.snapshotBeforeWrite("upload", path)
-	if undoID > 0 {
-		logf("SAVE  %s  (#u%d)", path, undoID)
-	} else {
-		logf("SAVE  %s", path)
-	}
-	if err := save(path, r.Body); err != nil {
+	undoID, err := s.undo.write("upload", path, r.Body, r.Header.Get("X-Replace") != "", nil)
+	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			http.Error(w, "File already exists", 409)
+			return
+		}
 		logf("Error: %v", err)
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	logf("SAVE  %s  (#u%d)", path, undoID)
 	if s.ledger != nil {
 		s.ledger.record(activityEntry{
 			Computer: "main",
@@ -732,21 +744,32 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 
 // save writes to a temporary name first, so a broken upload never replaces a good file.
 func save(path string, from io.Reader) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	// a name of its own, so neither a second upload nor the user's own name.part is touched
-	file, err := os.OpenFile(path+"."+rand.Text()[:8]+".part", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+	temp, err := stageFile(path, from)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
+	defer os.Remove(temp)
+	return os.Rename(temp, path)
+}
+
+// The caller owns the completed temporary file.
+func stageFile(path string, from io.Reader) (string, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "", err
+	}
+	// a name of its own, so neither a second upload nor the user's own name.part is touched
+	file, err := os.OpenFile(path+"."+rand.Text()[:8]+".part", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+
 	_, err = io.Copy(file, from)
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		return err
+		os.Remove(file.Name())
+		return "", err
 	}
-	return os.Rename(file.Name(), path)
+	return file.Name(), nil
 }

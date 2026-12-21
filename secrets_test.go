@@ -108,6 +108,12 @@ func TestSecretHandoffHappyPathAndSecurity(t *testing.T) {
 		t.Errorf("mismatched CSRF got %d, want 403", r.StatusCode)
 	}
 
+	for _, invalid := range []string{"12345", "abc\x00def"} {
+		rejected := url.Values{"csrf": {formCSRF}, "value": {invalid}}.Encode()
+		if r, _ := send(t, "POST", secretURL, rejected, "Content-Type", "application/x-www-form-urlencoded", "Cookie", csrfCookie.String()); r.StatusCode != 400 || len(s.secrets.snapshotEnv()) != 0 {
+			t.Fatal("invalid secret accepted")
+		}
+	}
 	// 4. Valid POST consumes link and stores secret in RAM only.
 	if r, postBody := send(t, "POST", secretURL, form, "Content-Type", "application/x-www-form-urlencoded", "Cookie", csrfCookie.String()); r.StatusCode != 200 || !strings.Contains(postBody, "Saved $MY_SECRET") {
 		t.Fatalf("POST secret submit = %d:\n%s", r.StatusCode, postBody)

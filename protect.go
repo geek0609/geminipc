@@ -223,12 +223,12 @@ func (sc *secretScrubber) setStatic(secrets []string) {
 }
 
 func (sc *secretScrubber) addDynamic(value string) {
-	if len(value) < 6 {
+	if len(value) < minSecretValueBytes {
 		return
 	}
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
-	sc.dynamic = append(sc.dynamic, expandSecretVariants([]string{value}, 6)...)
+	sc.dynamic = append(sc.dynamic, expandSecretVariants([]string{value}, minSecretValueBytes)...)
 	sc.rebuildLocked()
 }
 
