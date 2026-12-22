@@ -279,7 +279,19 @@ func isQuicStartupTimeout(line string) bool {
 		(strings.Contains(line, "context deadline exceeded") || strings.Contains(line, "rpc: connection closed"))
 }
 
-// tunnel fetches this machine's remotely-managed tunnel token and runs cloudflared until it stops.
+const (
+	reconnectMin = time.Second
+	reconnectMax = time.Minute
+)
+
+var (
+	startTunnel    = runCloudflared
+	reconnectSleep = time.Sleep
+)
+
+// tunnel fetches this machine's remotely-managed tunnel token and runs cloudflared.
+// Problems before the first connection are returned. After it, the tunnel is started again
+// whenever it stops, so a network problem does not end the commands Gemini is running.
 func tunnel(set *settings, connected func(base string)) error {
 	fmt.Println("  Connecting to Cloudflare...")
 	hostname, token, err := fetchTunnel(set, false)
@@ -287,37 +299,68 @@ func tunnel(set *settings, connected func(base string)) error {
 		return err
 	}
 
-	recovered, http2 := false, false
+	online, recovered, http2 := false, false, false
+	delay := reconnectMin
 	for {
-		outcome, output, err := runCloudflared(token, http2, func() {
+		var since time.Time
+		outcome, output, err := startTunnel(token, http2, func() {
+			since, recovered = time.Now(), false
+			if online {
+				logf("Tunnel reconnected")
+				return
+			}
+			online = true
 			connected("https://" + hostname)
 		})
-		if err != nil {
+		if err != nil && !online {
 			return err
 		}
-		switch outcome {
-		case outcomeRejected:
-			if !recovered {
-				recovered = true
-				fmt.Println("Tunnel credentials changed; re-provisioning...")
-				hostname, token, err = fetchTunnel(set, true)
-				if err != nil {
-					return err
-				}
-				continue
-			}
+		recover := false
+		switch {
+		case err != nil:
+			logf("%v", err)
+		case outcome == outcomeRejected && !recovered:
+			recovered, recover = true, true
+			logf("Tunnel credentials changed; re-provisioning...")
+		case outcome == outcomeQuicTimeout && !http2:
+			http2 = true
+			logf("QUIC connection timed out; retrying over HTTP/2...")
+			continue
+		case online:
+		case outcome == outcomeRejected:
 			return errors.New("the tunnel was refused by Cloudflare. Run geminipc login to sign in again\n" + output)
-		case outcomeQuicTimeout:
-			if !http2 {
-				http2 = true
-				fmt.Println("QUIC connection timed out; retrying over HTTP/2...")
-				continue
-			}
+		case outcome == outcomeQuicTimeout:
 			return errors.New("the tunnel did not start. Check your internet connection or firewall\n" + output)
-		case outcomeStopped:
-			return errors.New("the tunnel stopped. To connect again, run: geminipc")
 		default:
 			return errors.New("the tunnel did not start. Check the internet connection, or run geminipc login to sign in again\n" + output)
+		}
+
+		if !since.IsZero() && time.Since(since) >= reconnectMax {
+			delay = reconnectMin // it had been working, so this is a new problem
+		}
+		for {
+			if online {
+				logf("The tunnel is down. Commands keep running. Trying again in %s", delay)
+				reconnectSleep(delay)
+				delay = min(delay*2, reconnectMax)
+				if err := set.refreshSignIn(); err != nil {
+					return err
+				}
+			}
+			var next string
+			next, token, err = fetchTunnel(set, recover)
+			if err == nil {
+				if online && next != hostname {
+					return errors.New("this computer's address changed. To connect with the new one, run: geminipc")
+				}
+				hostname = next
+				break
+			}
+			var refused relayError
+			if !online || errors.As(err, &refused) && (refused.Status == 401 || refused.Status == 403) {
+				return err
+			}
+			logf("%v", err)
 		}
 	}
 }

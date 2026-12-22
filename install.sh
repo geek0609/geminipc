@@ -17,7 +17,15 @@ install() {
   mkdir -p "$folder"
 
   echo "Downloading geminipc"
-  curl -fL --progress-bar -o "$folder/geminipc.new" "https://github.com/geek0609/geminipc/releases/latest/download/geminipc-$os-$arch"
+  release=https://github.com/geek0609/geminipc/releases/latest/download
+  curl -fL --progress-bar -o "$folder/geminipc.new" "$release/geminipc-$os-$arch"
+  want=$(curl -fsSL "$release/checksums.txt" | awk -v name="geminipc-$os-$arch" '$2 == name || $2 == "*" name { print $1 }')
+  if command -v sha256sum >/dev/null; then got=$(sha256sum "$folder/geminipc.new"); else got=$(shasum -a 256 "$folder/geminipc.new"); fi
+  if [ -z "$want" ] || [ "${got%% *}" != "$want" ]; then
+    rm -f "$folder/geminipc.new"
+    echo "geminipc does not match its checksum, or the checksum could not be downloaded. Try again." >&2
+    exit 1
+  fi
   chmod +x "$folder/geminipc.new"
   mv "$folder/geminipc.new" "$folder/geminipc"
 

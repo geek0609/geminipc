@@ -1,8 +1,11 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -73,15 +76,7 @@ func update() error {
 		name += ".exe"
 	}
 	fmt.Println("Downloading", v)
-	resp, err := http.Get(releases + "/download/" + v + "/" + name)
-	if err != nil {
-		return fmt.Errorf("could not download %s: %w", name, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("could not download %s: %s", name, resp.Status)
-	}
-	if err := save(program+".new", resp.Body); err != nil {
+	if err := downloadRelease(releases+"/download/"+v, name, program+".new"); err != nil {
 		return err
 	}
 	if err := os.Chmod(program+".new", 0o755); err != nil {
@@ -97,6 +92,61 @@ func update() error {
 	os.Remove(program + ".old") // not removeOldVersion, because on Linux this program's own path now ends in .old
 	fmt.Println("Installed", v+". If geminipc is open, restart it.")
 	return nil
+}
+
+// a slow connection still gets a few MB in this time, and a stalled one does not hang forever
+var downloadClient = &http.Client{Timeout: 10 * time.Minute}
+
+const maxProgram = 200 << 20
+
+func getRelease(address string) (io.ReadCloser, error) {
+	resp, err := downloadClient.Get(address)
+	if err != nil {
+		return nil, fmt.Errorf("could not download: %w", err)
+	}
+	if resp.StatusCode != 200 {
+		resp.Body.Close()
+		return nil, fmt.Errorf("could not download %s: %s", address, resp.Status)
+	}
+	return resp.Body, nil
+}
+
+// downloadRelease saves a release file only if it matches the release's checksums.txt.
+// That catches damaged downloads. It does not protect against someone who can change the release itself.
+func downloadRelease(base, name, target string) error {
+	list, err := getRelease(base + "/checksums.txt")
+	if err != nil {
+		return err
+	}
+	defer list.Close()
+	sums, err := io.ReadAll(io.LimitReader(list, 64<<10))
+	if err != nil {
+		return fmt.Errorf("could not download checksums.txt: %w", err)
+	}
+	want := ""
+	for line := range strings.Lines(string(sums)) {
+		if f := strings.Fields(line); len(f) == 2 && strings.TrimPrefix(f[1], "*") == name {
+			want = strings.ToLower(f[0])
+		}
+	}
+	if len(want) != sha256.Size*2 {
+		return fmt.Errorf("checksums.txt has no checksum for %s. Nothing was installed", name)
+	}
+	body, err := getRelease(base + "/" + name)
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	h := sha256.New()
+	temp, err := stageFile(target, io.TeeReader(io.LimitReader(body, maxProgram), h))
+	if err != nil {
+		return fmt.Errorf("could not download %s: %w", name, err)
+	}
+	defer os.Remove(temp)
+	if got := hex.EncodeToString(h.Sum(nil)); got != want {
+		return fmt.Errorf("%s does not match its checksum. Nothing was installed. Try again", name)
+	}
+	return os.Rename(temp, target)
 }
 
 func programFile() (string, error) {

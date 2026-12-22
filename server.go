@@ -71,7 +71,7 @@ func newServer(base, key string) *server {
 		base:      base,
 		key:       key,
 		codes:     map[string]code{},
-		policy:    newPathPolicy(nil),
+		policy:    newPathPolicy(nil, nil),
 		mcpMgr:    newMCPManager(),
 		scrubber:  newSecretScrubber(),
 		spillover: newSpilloverStore(),

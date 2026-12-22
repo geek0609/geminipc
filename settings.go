@@ -25,6 +25,7 @@ type settings struct {
 	MCPServers map[string]mcpServer     `json:"mcpServers,omitempty"` // programs or local HTTP endpoints whose MCP tools Gemini may use, by name
 	MCPMode    string                   `json:"mcpMode,omitempty"`    // "" / "direct" or "search"
 	DenyPaths  []string                 `json:"denyPaths,omitempty"`  // extra paths Gemini cannot read, write, list, or link
+	AllowPaths []string                 `json:"allowPaths,omitempty"` // exceptions to the sensitive paths that are blocked by default
 }
 
 func homeFile(name ...string) string {

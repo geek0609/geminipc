@@ -1,0 +1,53 @@
+# Working on geminipc
+
+A Go program that lets Gemini run commands and use files on the user's computer over MCP. It is public and people install it with one command, so a mistake here can expose someone's whole computer.
+
+## Before you finish a change
+
+```sh
+gofmt -l .        # nothing new listed
+go vet ./...
+go test ./...     # add -race on Linux or macOS; CI does
+```
+
+- Build all five targets with `CGO_ENABLED=0` when you touch a file with a system in its name: windows/amd64, darwin/amd64, darwin/arm64, linux/amd64, linux/arm64.
+- Test what you changed, including how it fails. Say what you did not test. "Verified" means you ran it.
+- Update README.md when users would notice the change.
+- Have someone other than the author, a person or another model, review changes to sign-in, links, path rules, secrets, undo or updating.
+
+## Code
+
+- One flat `package main`. The only dependencies are `golang.org/x/sys` and `golang.org/x/mod`. Ask before adding another.
+- Messages are plain English and say what to do next. Comments say why, not what.
+- New settings need `omitempty`. Settings are saved whole, so read the file again right before changing it. A copy read at startup may be days old and would undo the user's later changes.
+
+## Security rules
+
+- Output goes: tool, redact, spill to a file, shorten, add the user's note. Never write unredacted output to a file, the log or the ledger.
+- Every built-in tool that takes a path checks `pathPolicy`, and links check it again when they are used. Moving a folder counts as access to everything in it.
+- `readOnly: true` means Gemini may run the tool without asking the user. Use it only for tools that change nothing and run nothing.
+- Never put a token on a command line, in the log or in an error. Never follow redirects with a token.
+- Do not claim that path rules or redaction contain shell commands. They don't.
+
+## Easy to break
+
+- Gemini caches tool definitions. Every built-in tool except `list_computers` keeps a required `computer` string with no `enum`. Never send `null` where a schema needs a list.
+- Cloudflare ends requests after about 100 seconds, so nothing may wait longer than `maxWait`. Pausing answers with an error at once.
+- The tunnel only passes `/.well-known/`, `/oauth/`, `/mcp` and `/link/`. The relay sets that, so a new route has to live under one of them.
+- Do not repeat a tool call after a crash or timeout, because it may already have run.
+- Never hold the locks of two subsystems at once. Copy what you need and unlock. `logMu` is always taken last.
+- `os.Exit` skips `defer`, so the terminal is restored in `stopAll`.
+- Commands have no terminal on purpose, so that ones that ask a question fail instead of hanging.
+
+## Releasing
+
+Only when the user asks. CI has to pass on Windows, macOS and Linux first.
+
+1. Push a branch, open a pull request and wait for CI.
+2. Tag that commit: `git tag -m v1.2.3 v1.2.3`, then push the tag. CI builds, publishes `checksums.txt` and tests the installers.
+3. Fast-forward `main` once the release is out. People install with the scripts on `main`, so they must not expect files that no release has yet.
+4. Run `geminipc update` from the previous version, then try sign-in, a command, a file edit and undo with Gemini. Tell the user which of these you did not do.
+
+## Not planned
+
+Serving local web apps through the tunnel (they would share an origin with sign-in and links), typing into running commands, and a remote control page. Ask before starting any of these.

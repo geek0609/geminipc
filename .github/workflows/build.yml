@@ -23,6 +23,9 @@ jobs:
           go-version: stable
       - run: go vet ./...
       - run: go test ./...
+        if: runner.os == 'Windows'
+      - run: go test -race ./...
+        if: runner.os != 'Windows'
 
   build:
     needs: test
@@ -42,6 +45,9 @@ jobs:
             CGO_ENABLED=0 GOOS=${target%-*} GOARCH=${target#*-} \
               go build -trimpath -ldflags "-s -w -X main.version=$GITHUB_REF_NAME" -o "$file" .
           done
+          cd dist
+          sha256sum geminipc-* >checksums.txt
+          sha256sum -c checksums.txt
       - name: Publish the release
         if: startsWith(github.ref, 'refs/tags/v')
         run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes

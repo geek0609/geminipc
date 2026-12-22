@@ -222,13 +222,7 @@ func (c *cockpitState) handleKillKey(r *bufio.Reader) {
 		logf("No running jobs.")
 	case 1:
 		id := running[0].id
-		_, _, err := stopJobParts(id)
-		c.updateTitle()
-		if err != nil {
-			logf("Error: %v", err)
-		} else {
-			logf("Killed job #%d", id)
-		}
+		c.killJob(id)
 	default:
 		c.promptMu.Lock()
 		c.beginPrompt()
@@ -244,10 +238,8 @@ func (c *cockpitState) handleKillKey(r *bufio.Reader) {
 		}
 		if strings.EqualFold(choice, "all") {
 			for _, j := range running {
-				_, _, _ = stopJobParts(j.id)
+				c.killJob(j.id)
 			}
-			c.updateTitle()
-			logf("Killed %d jobs", len(running))
 			return
 		}
 		id, err := strconv.Atoi(strings.TrimPrefix(choice, "#"))
@@ -255,13 +247,17 @@ func (c *cockpitState) handleKillKey(r *bufio.Reader) {
 			logf("Cancelled (invalid job number %q)", choice)
 			return
 		}
-		_, _, err = stopJobParts(id)
-		c.updateTitle()
-		if err != nil {
-			logf("Error: %v", err)
-		} else {
-			logf("Killed job #%d", id)
-		}
+		c.killJob(id)
+	}
+}
+
+func (c *cockpitState) killJob(id int) {
+	_, state, err := stopJobParts(id)
+	c.updateTitle()
+	if err != nil {
+		logf("Error: %v", err)
+	} else {
+		logf("Job #%d: %s", id, state)
 	}
 }
 

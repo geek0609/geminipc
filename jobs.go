@@ -44,6 +44,9 @@ func runStopHooks() {
 // Cloudflare drops requests after about 100 seconds, so the output of longer commands is collected in parts.
 var maxWait = 80 * time.Second
 
+// how long stopping a command may take before it is reported as still running
+var stopWait = 3 * time.Second
+
 // A job is a command that Gemini started.
 type job struct {
 	id   int
@@ -252,9 +255,9 @@ func stopJobParts(id int) (out, state string, err error) {
 	case <-j.done:
 		j.remove()
 		return j.drainOutput(), "stopped", nil
-	case <-time.After(3 * time.Second):
-		j.remove()
-		return j.drainOutput(), "stop requested", nil
+	case <-time.After(stopWait):
+		// it stays listed, so nobody mistakes a job that would not die for a stopped one
+		return j.drainOutput() + "\nStop was requested, but the command has not exited yet.", fmt.Sprintf("still running as job %d", j.id), nil
 	}
 }
 

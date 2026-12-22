@@ -21,7 +21,7 @@ irm https://raw.githubusercontent.com/geek0609/geminipc/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/geek0609/geminipc/main/install.sh | sh
 ```
 
-This also installs [cloudflared](https://github.com/cloudflare/cloudflared), which tunnels your computer to Gemini, if you don't have it.
+The installers and `geminipc update` check the download against the checksum published with the release. This also installs [cloudflared](https://github.com/cloudflare/cloudflared), which tunnels your computer to Gemini, if you don't have it.
 
 ## Set up
 
@@ -133,11 +133,16 @@ Changes to computers, projects, MCP settings and denied paths reload about every
 
 ## Safety
 
-Built-in file tools block the geminipc settings file and the Cloudflare configuration folder. Add paths to the `denyPaths` array in `~/.geminipc.json` for additional exclusions. Shell commands and imported tools run independently of these file restrictions.
+Built-in file tools block the geminipc settings file, the Cloudflare configuration folder, and common places in your home folder that hold keys, tokens and browser sessions, such as `~/.ssh`, `~/.aws` and browser profiles. The full list is `sensitivePaths` in [protect.go](protect.go).
+
+Add paths to the `denyPaths` array in `~/.geminipc.json` to block more. To let Gemini use something that is blocked by default, add it to `allowPaths`, for example `"allowPaths": ["~/.ssh/config"]`. `denyPaths` and geminipc's own files stay blocked either way.
+
+**Shell commands and imported tools ignore these restrictions.** They can read anything you can.
 
 - **The client secret is the password to your computer.** It is generated locally on your computer and never sent to the sign-in server. Don't share it, or screenshots that show it. If someone may have seen it, run `geminipc reset` and restart geminipc.
 - **Direct tunnel traffic.** The sign-in server only provisions your subdomain and Cloudflare tunnel; all MCP traffic and file links go directly between Gemini, Cloudflare, and your computer.
 - **Gemini can make mistakes**, and text in a file or web page can trick it. Google says Gemini asks you before it changes anything, so read what it asks.
+- **If the connection drops**, geminipc keeps running commands going and reconnects by itself.
 - **Closing the window** disconnects Gemini and stops its running commands. Programs it opened earlier stay open.
 - **Your main computer's client secret also opens every computer you added to it.** To cut one off, run `geminipc reset` on it.
 - **A project's AGENTS.md is text from its folder**, and Gemini follows it, so add only folders you trust.

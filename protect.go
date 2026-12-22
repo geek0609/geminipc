@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -41,10 +42,27 @@ func stripWindowsLongPrefix(p string) string {
 	if rest, ok := strings.CutPrefix(p, `\\?\unc\`); ok {
 		return `\\` + rest
 	}
-	if rest, ok := strings.CutPrefix(p, `\\?\`); ok {
+	// other \\?\ paths, such as \\?\Volume{...}, stay as they are and unusualWindowsPath refuses them
+	if rest, ok := strings.CutPrefix(p, `\\?\`); ok && len(rest) > 1 && rest[1] == ':' {
 		return rest
 	}
 	return p
+}
+
+var driveShare = regexp.MustCompile(`(?i)^\\\\[^\\]+\\([a-z]|admin)\$(\\|$)`)
+
+// unusualWindowsPath finds other names for a local file that would not match the deny list:
+// device paths, a drive's administrative share, and NTFS streams such as file::$DATA.
+func unusualWindowsPath(clean string) bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	for _, prefix := range []string{`\\.\`, `\\?\`, `\??\`} {
+		if strings.HasPrefix(clean, prefix) {
+			return true
+		}
+	}
+	return driveShare.MatchString(clean) || strings.Contains(clean[len(filepath.VolumeName(clean)):], ":")
 }
 
 func normalizeCaseForFS(p string) string {
@@ -115,6 +133,9 @@ func canonicalPath(p string) (string, error) {
 		return "", err
 	}
 	clean := filepath.Clean(stripWindowsLongPrefix(abs))
+	if unusualWindowsPath(clean) {
+		return "", errPathBlocked
+	}
 	resolved := resolveSymlinks(clean)
 	return normalizeCaseForFS(filepath.Clean(resolved)), nil
 }
@@ -123,22 +144,54 @@ func canonicalPath(p string) (string, error) {
 // Hard-denied home paths are resolved dynamically so test overrides of HOME/USERPROFILE work.
 type pathPolicy struct {
 	extraRaw []string
+	allowRaw []string // lifts sensitivePaths only, never geminipc's own files or denyPaths
 }
 
-func newPathPolicy(extra []string) *pathPolicy {
-	var cleaned []string
-	for _, p := range extra {
-		p = strings.TrimSpace(p)
-		if p != "" {
-			cleaned = append(cleaned, p)
+func newPathPolicy(extra, allow []string) *pathPolicy {
+	clean := func(paths []string) (out []string) {
+		for _, p := range paths {
+			if p = strings.TrimSpace(p); p != "" {
+				out = append(out, p)
+			}
 		}
+		return out
 	}
-	return &pathPolicy{extraRaw: cleaned}
+	return &pathPolicy{extraRaw: clean(extra), allowRaw: clean(allow)}
 }
+
+// sensitivePaths are places in the home folder that hold keys, tokens and browser sessions.
+// They are blocked unless allowPaths in the settings says otherwise.
+var sensitivePaths = append([]string{
+	".ssh", ".gnupg", ".password-store", ".aws", ".azure", ".kube", ".config/gcloud", ".config/gh",
+	".docker/config.json", ".git-credentials", ".config/git/credentials", ".netrc", "_netrc", ".npmrc", ".pypirc",
+	".cargo/credentials", ".cargo/credentials.toml", ".terraform.d/credentials.tfrc.json", ".vault-token",
+}, map[string][]string{
+	"windows": {
+		"AppData/Local/Google/Chrome/User Data", "AppData/Local/Microsoft/Edge/User Data",
+		"AppData/Local/BraveSoftware/Brave-Browser/User Data", "AppData/Local/Chromium/User Data",
+		"AppData/Local/Vivaldi/User Data", "AppData/Roaming/Opera Software", "AppData/Roaming/Mozilla/Firefox",
+		"AppData/Local/Microsoft/Credentials", "AppData/Roaming/Microsoft/Credentials", "AppData/Roaming/Microsoft/Protect",
+		"AppData/Roaming/gcloud", "AppData/Roaming/GitHub CLI", "AppData/Roaming/gnupg",
+	},
+	"darwin": {
+		"Library/Keychains", "Library/Cookies", "Library/Safari",
+		"Library/Application Support/Google/Chrome", "Library/Application Support/Microsoft Edge",
+		"Library/Application Support/BraveSoftware", "Library/Application Support/Chromium",
+		"Library/Application Support/Vivaldi", "Library/Application Support/com.operasoftware.Opera",
+		"Library/Application Support/Firefox",
+	},
+	"linux": {
+		".config/google-chrome", ".config/microsoft-edge", ".config/BraveSoftware", ".config/chromium",
+		".config/vivaldi", ".config/opera", ".mozilla", ".local/share/keyrings",
+		"snap/firefox", "snap/chromium",
+	},
+}[runtime.GOOS]...)
 
 type pathMatcher struct {
 	denied         []string
 	deniedPrefixes []string // e.g. <home>/.geminipc.json.
+	sensitive      []string
+	allowed        []string
 }
 
 func (p *pathPolicy) matcher() pathMatcher {
@@ -151,6 +204,11 @@ func (p *pathPolicy) matcher() pathMatcher {
 		if cf, err := canonicalPath(filepath.Join(home, ".cloudflared")); err == nil {
 			m.denied = append(m.denied, cf)
 		}
+		for _, name := range sensitivePaths {
+			if c, err := canonicalPath(filepath.Join(home, filepath.FromSlash(name))); err == nil {
+				m.sensitive = append(m.sensitive, c)
+			}
+		}
 	}
 	if p != nil {
 		for _, raw := range p.extraRaw {
@@ -158,23 +216,26 @@ func (p *pathPolicy) matcher() pathMatcher {
 				m.denied = append(m.denied, c)
 			}
 		}
+		for _, raw := range p.allowRaw {
+			if c, err := canonicalPath(raw); err == nil {
+				m.allowed = append(m.allowed, c)
+			}
+		}
 	}
 	return m
 }
 
-func (m pathMatcher) matches(target string) bool {
+// within reports whether target is one of the folders or files, or inside one.
+func within(target string, folders []string) bool {
 	sep := string(filepath.Separator)
-	for _, d := range m.denied {
-		if target == d {
-			return true
-		}
-		prefix := d
-		if !strings.HasSuffix(prefix, sep) {
-			prefix += sep
-		}
-		if strings.HasPrefix(target, prefix) {
-			return true
-		}
+	return slices.ContainsFunc(folders, func(d string) bool {
+		return target == d || strings.HasPrefix(target, strings.TrimSuffix(d, sep)+sep)
+	})
+}
+
+func (m pathMatcher) matches(target string) bool {
+	if within(target, m.denied) || within(target, m.sensitive) && !within(target, m.allowed) {
+		return true
 	}
 	for _, pre := range m.deniedPrefixes {
 		if strings.HasPrefix(target, pre) {
@@ -190,6 +251,22 @@ func (m pathMatcher) isDenied(path string) bool {
 		return true // fail closed
 	}
 	return m.matches(target)
+}
+
+// holdsDenied reports whether a folder has a blocked file or folder somewhere inside it.
+func (m pathMatcher) holdsDenied(folder string) bool {
+	target, err := canonicalPath(folder)
+	if err != nil {
+		return true
+	}
+	for _, d := range slices.Concat(m.denied, m.sensitive) {
+		if within(d, []string{target}) && m.matches(d) {
+			if _, err := os.Lstat(d); err == nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (p *pathPolicy) isDenied(path string) bool {
@@ -390,7 +467,7 @@ func (s *server) syncSecrets(set settings) {
 }
 
 func (s *server) configureProtection(set settings) {
-	pol := newPathPolicy(set.DenyPaths)
+	pol := newPathPolicy(set.DenyPaths, set.AllowPaths)
 	s.cfgMu.Lock()
 	s.policy = pol
 	s.cfgMu.Unlock()

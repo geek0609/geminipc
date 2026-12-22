@@ -125,7 +125,7 @@ func diffMapKeys[V any](oldMap, newMap map[string]V) (added, removed []string) {
 }
 
 func (s *server) applyReloadedSettings(next settings) {
-	newPol := newPathPolicy(next.DenyPaths)
+	newPol := newPathPolicy(next.DenyPaths, next.AllowPaths)
 
 	s.cfgMu.Lock()
 	compAdded, compRemoved := diffMapKeys(s.others, next.Computers)

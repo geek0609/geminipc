@@ -298,6 +298,10 @@ func trashFile(src string, pol *pathPolicy, undo *undoTape) (msg string, undoID 
 	if filepath.Dir(abs) == abs {
 		return "", 0, errors.New("refusing to trash the filesystem root")
 	}
+	// in the trash its contents would have a new path, which the policy does not block
+	if pol.matcher().holdsDenied(abs) {
+		return "", 0, errors.New("this folder has files inside that are blocked by geminipc security policy")
+	}
 	trashDir := homeFile(".geminipc-trash")
 	canonSrc, err := canonicalPath(abs)
 	if err != nil {

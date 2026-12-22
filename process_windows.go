@@ -63,8 +63,10 @@ func start(cmd *exec.Cmd) (*procHandle, error) {
 			if closed {
 				return
 			}
+			if windows.TerminateJobObject(job, 1) != nil {
+				return // keep the handle, so stopping can be tried again
+			}
 			closed = true
-			_ = windows.TerminateJobObject(job, 1)
 			_ = windows.CloseHandle(job)
 		},
 		release: func() {

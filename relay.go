@@ -224,9 +224,34 @@ func fetchTunnel(s *settings, recover bool) (hostname, token string, err error) 
 		s.Email = resp.Email
 	}
 	if changed {
-		_ = s.save()
+		_ = s.saveTunnel()
 	}
 	return resp.Hostname, resp.TunnelToken, nil
+}
+
+// saveTunnel saves only what the relay returned. Reconnecting can happen days after startup,
+// so writing all of s would undo later changes, such as a reset client secret.
+func (s *settings) saveTunnel() error {
+	current, err := readSettings()
+	if err != nil || current.RelayToken != s.RelayToken {
+		return err // signed out, or signed in again, in another window
+	}
+	current.Address, current.Email, current.TunnelToken = s.Address, s.Email, s.TunnelToken
+	return current.save()
+}
+
+// refreshSignIn picks up a login or logout made in another window. Unreadable settings are ignored,
+// because the user may be editing them.
+func (s *settings) refreshSignIn() error {
+	current, err := readSettings()
+	if err != nil {
+		return nil
+	}
+	if current.RelayToken == "" {
+		return errors.New("this computer was signed out. To sign in again, run: geminipc")
+	}
+	s.Address, s.Email, s.RelayToken, s.TunnelToken = current.Address, current.Email, current.RelayToken, current.TunnelToken
+	return nil
 }
 
 // logout revokes this computer on the relay (deleting its tunnel and DNS record) and clears local sign-in state.
