@@ -63,6 +63,7 @@ Open a terminal in the folder you want Gemini to start in, and run `geminipc`. T
 | `geminipc` | Gives Gemini access until you close the window |
 | `geminipc login` | Sign in with Google again or switch Google accounts |
 | `geminipc logout` | Sign out and delete this computer's subdomain and tunnel |
+| `geminipc delete-account` | Deletes your account from the sign-in server and disconnects all of its computers |
 | `geminipc update` | Installs the newest version. geminipc tells you when there is one |
 | `geminipc reset` | Replaces the client secret, which disconnects Gemini |
 | `geminipc share` | Shows the line that lets your main computer use this one |
@@ -142,7 +143,9 @@ Add paths to the `denyPaths` array in `~/.geminipc.json` to block more. To let G
 - **The client secret is the password to your computer.** It is generated locally on your computer and never sent to the sign-in server. Don't share it, or screenshots that show it. If someone may have seen it, run `geminipc reset` and restart geminipc.
 - **Direct tunnel traffic.** The sign-in server only provisions your subdomain and Cloudflare tunnel; all MCP traffic and file links go directly between Gemini, Cloudflare, and your computer.
 - **Gemini can make mistakes**, and text in a file or web page can trick it. Google says Gemini asks you before it changes anything, so read what it asks.
-- **A download link opens its file or folder for anyone who has it**, for 15 minutes. Gemini may create one without asking you.
+- **A download link opens its file or folder for anyone who has it**, for 15 minutes. geminipc tells Gemini to ask you before it creates one, but Gemini decides whether to ask. If you connected Gemini before v2.2.0, reconnect the custom app to get this change.
+- **Google may keep what Gemini reads.** Custom apps need History turned on. [Google says](https://support.google.com/gemini/answer/13594961) human reviewers see some chats, and that it keeps reviewed chats for up to three years, even if you delete them. Don't use geminipc with confidential work, client or regulated data.
+- **The sign-in server stores your email address, Google account ID and computer names.** See its [privacy policy](https://api.dsashwin.dpdns.org/privacy) and [terms](https://api.dsashwin.dpdns.org/terms). To delete your data, run `geminipc delete-account`.
 - **If the connection drops**, geminipc keeps running commands going and reconnects by itself.
 - **Closing the window** disconnects Gemini and stops its running commands. Programs it opened earlier stay open.
 - **Your main computer's client secret also opens every computer you added to it.** To cut one off, run `geminipc reset` on it.
@@ -151,7 +154,7 @@ Add paths to the `denyPaths` array in `~/.geminipc.json` to block more. To let G
 
 ## Uninstall
 
-1. Run `geminipc logout` to delete this computer's subdomain and Cloudflare tunnel.
+1. Run `geminipc logout` to delete this computer's subdomain and Cloudflare tunnel. To delete your whole account, run `geminipc delete-account` instead.
 2. Delete these files:
    - **Windows:** `geminipc.exe` and `cloudflared.exe` in `%LOCALAPPDATA%\Microsoft\WindowsApps`
    - **macOS and Linux:** `geminipc` and `cloudflared` in `~/.local/bin`

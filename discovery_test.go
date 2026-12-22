@@ -356,7 +356,8 @@ func TestDownloadLinkFolderZip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/zip" {
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/zip" ||
+		resp.Header.Get("X-Content-Type-Options") != "nosniff" || resp.Header.Get("Content-Disposition") != `attachment; filename="my folder.zip"` {
 		t.Fatalf("zip download: status=%d ct=%q", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
 	body, _ := io.ReadAll(resp.Body)

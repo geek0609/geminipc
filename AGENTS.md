@@ -25,7 +25,7 @@ go test ./...     # add -race on Linux or macOS; CI does
 
 - Output goes: tool, redact, spill to a file, shorten, add the user's note. Never write unredacted output to a file, the log or the ledger.
 - Every built-in tool that takes a path checks `pathPolicy`, and links check it again when they are used. Moving a folder counts as access to everything in it.
-- `readOnly: true` means Gemini may run the tool without asking the user. Use it only for tools that change nothing and run nothing.
+- `readOnly: true` means Gemini may run the tool without asking the user, and read-only mode allows it. Use it only for tools that change nothing and run nothing. Add `asks: true` when Gemini should ask anyway, as for `download_link`, which makes a file public.
 - Never put a token on a command line, in the log or in an error. Never follow redirects with a token.
 - Do not claim that path rules or redaction contain shell commands. They don't.
 

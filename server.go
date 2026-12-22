@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -568,6 +569,16 @@ func (s *server) linkPath(w http.ResponseWriter, r *http.Request, method string)
 	return l.Path
 }
 
+// asDownload makes browsers save a file instead of showing it, so a link can't serve a web page.
+func asDownload(w http.ResponseWriter, name string) {
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": name})
+	if disposition == "" {
+		disposition = "attachment"
+	}
+	w.Header().Set("Content-Disposition", disposition)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+}
+
 func (s *server) download(w http.ResponseWriter, r *http.Request) {
 	l, ok := s.parseLink(w, r, "GET")
 	if !ok {
@@ -598,6 +609,7 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logf("SEND  %s (%d bytes)", l.Path, info.Size())
+	asDownload(w, filepath.Base(l.Path))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeContent(w, r, "", info.ModTime(), file)
 }
@@ -648,7 +660,7 @@ func (s *server) serveZip(w http.ResponseWriter, root string) {
 	}
 	logf("SEND  %s (%d files, zip)", root, fileCount)
 	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+safeZipName(filepath.Base(root))+`.zip"`)
+	asDownload(w, safeZipName(filepath.Base(root))+".zip")
 	zw := zip.NewWriter(w)
 	defer zw.Close()
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {

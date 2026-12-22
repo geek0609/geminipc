@@ -50,7 +50,8 @@ type arguments struct {
 
 type tool struct {
 	name, about string
-	readOnly    bool
+	readOnly    bool // changes and runs nothing, so read-only mode allows it
+	asks        bool // Gemini should still ask the user first
 	required    []string
 	properties  object
 	run         func(a arguments) (string, error)
@@ -66,7 +67,7 @@ func (t tool) describe() object {
 	return object{
 		"name": t.name, "description": t.about,
 		"inputSchema": object{"type": "object", "properties": t.properties, "required": append([]string{}, t.required...)},
-		"annotations": object{"readOnlyHint": t.readOnly, "destructiveHint": !t.readOnly},
+		"annotations": object{"readOnlyHint": t.readOnly && !t.asks, "destructiveHint": !t.readOnly},
 	}
 }
 
@@ -246,7 +247,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				return readFile(a.Path, int(a.Offset), int(a.Limit))
 			},
 		}, {
-			name: "download_link", about: "Get a link, valid for 15 minutes, to download any file (or folder as ZIP) from the " + computer + ", such as a PDF.", readOnly: true,
+			name: "download_link", about: "Get a link, valid for 15 minutes, to download any file (or folder as ZIP) from the " + computer + ", such as a PDF. Anyone with the link can open it.", readOnly: true, asks: true,
 			required: []string{"path"}, properties: object{"path": path},
 			run: func(a arguments) (string, error) {
 				if err := pol.checkPath(a.Path); err != nil {

@@ -344,8 +344,9 @@ func TestLinks(t *testing.T) {
 		t.Errorf("an upload replaced a file without being asked to")
 	}
 	down := callTool(t, s, "download_link", object{"path": file})
-	if resp, body := send(t, "GET", down, ""); resp.StatusCode != 200 || body != "hello" {
-		t.Errorf("download: got %d %q", resp.StatusCode, body)
+	if resp, body := send(t, "GET", down, ""); resp.StatusCode != 200 || body != "hello" || resp.Header.Get("X-Content-Type-Options") != "nosniff" ||
+		resp.Header.Get("Content-Disposition") != `attachment; filename="a b.txt"` {
+		t.Errorf("download: got %d %q %v", resp.StatusCode, body, resp.Header)
 	}
 	for method, address := range map[string]string{"PUT": down, "GET": strings.Replace(down, "/link/", "/link/A", 1)} {
 		if resp, _ := send(t, method, address, "x"); resp.StatusCode != 403 {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
@@ -318,6 +319,63 @@ func logout() error {
 		return err
 	}
 	fmt.Println("Signed out. This computer's subdomain and tunnel were removed. Run geminipc to sign in again.")
+	return nil
+}
+
+// deleteAccount deletes everything the relay stores about the signed-in Google account.
+// Unlike logout, it keeps the sign-in when the relay refuses, because trying again needs it.
+func deleteAccount(input io.Reader) error {
+	s, err := readSettings()
+	if err != nil {
+		return err
+	}
+	if s.RelayToken == "" {
+		return errors.New("you are not signed in. Run geminipc login with the account you want to delete, then try again")
+	}
+	account := visible(s.Email)
+	if account == "" {
+		account = "your account"
+	}
+	fmt.Printf("This deletes %s from the sign-in server and disconnects all of its computers.\n"+
+		"Files on your computers stay as they are.\n\nType delete to continue: ", account)
+	answer := bufio.NewScanner(input)
+	answer.Scan()
+	if strings.TrimSpace(answer.Text()) != "delete" {
+		fmt.Println("Nothing was deleted.")
+		return nil
+	}
+	status, _, err := relayPost("/v1/account/delete", s.RelayToken, nil, nil)
+	if err != nil {
+		var re relayError
+		switch {
+		case !errors.As(err, &re):
+			return fmt.Errorf("could not confirm the deletion: %w. Run geminipc delete-account again. If it then says you are signed out, the deletion went through", err)
+		case re.Status == 401:
+			return errors.New("the sign-in server no longer knows this sign-in. The account may already be deleted. To check, run geminipc login and then geminipc delete-account")
+		case re.Status == 404:
+			return errors.New("this sign-in server can't delete accounts yet. Its website says how to ask for it")
+		}
+		return fmt.Errorf("the account was not deleted: %w", err)
+	}
+	if status != 200 && status != 202 {
+		return fmt.Errorf("the sign-in server gave an unexpected answer (HTTP %d). Try again later", status)
+	}
+	// Read again, because the user may have changed other settings or signed in with another account meanwhile.
+	current, err := readSettings()
+	if err != nil {
+		return err
+	}
+	if current.RelayToken == s.RelayToken {
+		current.Address, current.Email, current.RelayToken, current.TunnelToken = "", "", "", ""
+		if err := current.save(); err != nil {
+			return fmt.Errorf("the account was deleted, but the sign-in could not be removed from this computer: %w", err)
+		}
+	}
+	if status == 202 {
+		fmt.Println("Your computers are signed out. The server is still removing their tunnels and will then delete the rest of your data.")
+		return nil
+	}
+	fmt.Println("Your account was deleted.")
 	return nil
 }
 

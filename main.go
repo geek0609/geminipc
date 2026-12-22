@@ -27,6 +27,7 @@ const usage = `Usage:
     --for <dur>     disconnect unconditionally after <dur> (e.g. 4h)
   geminipc login    sign in with Google (or switch accounts)
   geminipc logout   sign out and remove this computer's subdomain and tunnel
+  geminipc delete-account  delete your account and disconnect all its computers
   geminipc update   install the newest version
   geminipc reset    replace the client secret, which disconnects Gemini
   geminipc share    show the line that lets your main computer use this one
@@ -103,6 +104,8 @@ func main() {
 		err = loginCmd()
 	case "logout":
 		err = logout()
+	case "delete-account":
+		err = deleteAccount(os.Stdin)
 	case "update":
 		err = update()
 	case "reset":
