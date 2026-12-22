@@ -328,7 +328,6 @@ func tunnel(set *settings, connected func(base string)) error {
 		case outcome == outcomeQuicTimeout && !http2:
 			http2 = true
 			logf("QUIC connection timed out; retrying over HTTP/2...")
-			continue
 		case online:
 		case outcome == outcomeRejected:
 			return errors.New("the tunnel was refused by Cloudflare. Run geminipc login to sign in again\n" + output)
@@ -400,7 +399,9 @@ func runCloudflared(token string, http2 bool, onConnected func()) (tunnelOutcome
 		if line != "" {
 			safe := strings.ReplaceAll(line, token, "<redacted>")
 			if !ready {
-				output.WriteString(safe)
+				if output.Len() < 64<<10 {
+					output.WriteString(safe)
+				}
 				if isRejectedTunnelLine(safe) {
 					rejectedCount++
 					if rejectedCount >= 3 {
@@ -411,9 +412,9 @@ func runCloudflared(token string, http2 bool, onConnected func()) (tunnelOutcome
 				if isQuicStartupTimeout(safe) {
 					quicTimedOut = true
 				}
-				if strings.Contains(safe, "Registered tunnel connection") {
+				// Stop is false when the time was already up and the process is being killed
+				if strings.Contains(safe, "Registered tunnel connection") && deadline.Stop() {
 					ready = true
-					deadline.Stop()
 					onConnected()
 				}
 			}

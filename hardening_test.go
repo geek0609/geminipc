@@ -260,7 +260,7 @@ func TestTunnelReconnect(t *testing.T) {
 		}
 	})
 	// the sign-in changes while the relay is answering, both when it answers and when it fails
-	for _, status := range []int{200, 503} {
+	for _, status := range []int{200, 401, 403, 503} {
 		for _, token := range []string{"", "new-token"} {
 			t.Run(fmt.Sprintf("sign-in changed to %q during %d", token, status), func(t *testing.T) {
 				calls := 0
@@ -290,6 +290,26 @@ func TestTunnelReconnect(t *testing.T) {
 				}
 			})
 		}
+	}
+	for _, token := range []string{"", "new-token"} {
+		t.Run(fmt.Sprintf("sign-in changed to %q before HTTP/2", token), func(t *testing.T) {
+			relay = healthy
+			change := func() {
+				s, _ := readSettings()
+				s.RelayToken = token
+				s.save()
+			}
+			// while starting, any change ends it; once it has connected, a new sign-in is used
+			tokens, _, _, err := play(t, []tunnelRun{{outcome: outcomeQuicTimeout, during: change}, {}})
+			if len(tokens) != 1 || !errors.Is(err, map[string]error{"": errSignedOut, "new-token": errSignInChanged}[token]) {
+				t.Errorf("starting: %d runs, err %v", len(tokens), err)
+			}
+			want := map[string]int{"": 2, "new-token": 3}[token]
+			tokens, _, _, err = play(t, []tunnelRun{{connects: true, outcome: outcomeStopped}, {outcome: outcomeQuicTimeout, during: change}, {connects: true, outcome: outcomeStopped}})
+			if len(tokens) != want || err == nil {
+				t.Errorf("reconnecting: %d runs, want %d, err %v", len(tokens), want, err)
+			}
+		})
 	}
 	t.Run("address changed", func(t *testing.T) {
 		calls := 0

@@ -204,15 +204,16 @@ func fetchTunnel(s *settings, recover bool) (hostname, token string, err error) 
 		"origin_port": 3006,
 		"recover":     recover,
 	}, &resp)
+	// first, because signing in again makes the relay refuse the old token
+	if err := s.checkSignIn(); err != nil {
+		return "", "", err
+	}
 	if err != nil {
 		var re relayError
 		if errors.As(err, &re) && (re.Status == 401 || re.Status == 403) {
 			return "", "", re
 		}
 		if !recover && s.Address != "" && s.TunnelToken != "" {
-			if err := s.checkSignIn(); err != nil {
-				return "", "", err
-			}
 			logf("Could not reach the sign-in server; trying the saved tunnel...")
 			return s.Address, s.TunnelToken, nil
 		}
@@ -221,9 +222,6 @@ func fetchTunnel(s *settings, recover bool) (hostname, token string, err error) 
 	if resp.Hostname == "" || resp.TunnelToken == "" {
 		return "", "", errors.New("sign-in server returned an empty tunnel token")
 	}
-	if err := s.checkSignIn(); err != nil {
-		return "", "", err
-	}
 	changed := s.Address != resp.Hostname || s.TunnelToken != resp.TunnelToken || (resp.Email != "" && s.Email != resp.Email)
 	s.Address = resp.Hostname
 	s.TunnelToken = resp.TunnelToken
@@ -231,7 +229,11 @@ func fetchTunnel(s *settings, recover bool) (hostname, token string, err error) 
 		s.Email = resp.Email
 	}
 	if changed {
-		if err := s.saveTunnel(); err != nil {
+		err := s.saveTunnel()
+		if errors.Is(err, errSignedOut) || errors.Is(err, errSignInChanged) {
+			return "", "", err
+		}
+		if err != nil {
 			logf("Could not save the tunnel settings: %v", err)
 		}
 	}
@@ -242,8 +244,11 @@ func fetchTunnel(s *settings, recover bool) (hostname, token string, err error) 
 // so writing all of s would undo later changes, such as a reset client secret.
 func (s *settings) saveTunnel() error {
 	current, err := readSettings()
-	if err != nil || current.RelayToken != s.RelayToken {
-		return err // signed out, or signed in again, in another window
+	if err != nil {
+		return err
+	}
+	if err := s.compareSignIn(current); err != nil {
+		return err
 	}
 	current.Address, current.Email, current.TunnelToken = s.Address, s.Email, s.TunnelToken
 	return current.save()
@@ -258,8 +263,15 @@ var (
 // so a tunnel of the old sign-in is not started. Unreadable settings are ignored, because the user may be editing them.
 func (s *settings) checkSignIn() error {
 	current, err := readSettings()
+	if err != nil {
+		return nil
+	}
+	return s.compareSignIn(current)
+}
+
+func (s *settings) compareSignIn(current settings) error {
 	switch {
-	case err != nil || current.RelayToken == s.RelayToken:
+	case current.RelayToken == s.RelayToken:
 		return nil
 	case current.RelayToken == "":
 		return errSignedOut
