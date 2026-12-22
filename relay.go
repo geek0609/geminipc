@@ -82,9 +82,10 @@ func relayPost(path, bearer string, payload, out any) (int, time.Duration, error
 		retryAfter = time.Duration(secs) * time.Second
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
+	if err != nil && resp.StatusCode < 400 {
 		return resp.StatusCode, retryAfter, err
 	}
+	// a refusal counts even when its body was cut off
 	if resp.StatusCode >= 400 {
 		var errBody struct {
 			Error string `json:"error"`
@@ -209,13 +210,19 @@ func fetchTunnel(s *settings, recover bool) (hostname, token string, err error) 
 			return "", "", re
 		}
 		if !recover && s.Address != "" && s.TunnelToken != "" {
-			fmt.Println("Could not reach the sign-in server; trying the saved tunnel...")
+			if err := s.checkSignIn(); err != nil {
+				return "", "", err
+			}
+			logf("Could not reach the sign-in server; trying the saved tunnel...")
 			return s.Address, s.TunnelToken, nil
 		}
 		return "", "", err
 	}
 	if resp.Hostname == "" || resp.TunnelToken == "" {
 		return "", "", errors.New("sign-in server returned an empty tunnel token")
+	}
+	if err := s.checkSignIn(); err != nil {
+		return "", "", err
 	}
 	changed := s.Address != resp.Hostname || s.TunnelToken != resp.TunnelToken || (resp.Email != "" && s.Email != resp.Email)
 	s.Address = resp.Hostname
@@ -224,7 +231,9 @@ func fetchTunnel(s *settings, recover bool) (hostname, token string, err error) 
 		s.Email = resp.Email
 	}
 	if changed {
-		_ = s.saveTunnel()
+		if err := s.saveTunnel(); err != nil {
+			logf("Could not save the tunnel settings: %v", err)
+		}
 	}
 	return resp.Hostname, resp.TunnelToken, nil
 }
@@ -240,15 +249,32 @@ func (s *settings) saveTunnel() error {
 	return current.save()
 }
 
-// refreshSignIn picks up a login or logout made in another window. Unreadable settings are ignored,
-// because the user may be editing them.
+var (
+	errSignedOut     = errors.New("this computer was signed out. To sign in again, run: geminipc")
+	errSignInChanged = errors.New("the sign-in changed in another window. To use it, run: geminipc")
+)
+
+// checkSignIn reports a login or logout made in another window while the relay was answering,
+// so a tunnel of the old sign-in is not started. Unreadable settings are ignored, because the user may be editing them.
+func (s *settings) checkSignIn() error {
+	current, err := readSettings()
+	switch {
+	case err != nil || current.RelayToken == s.RelayToken:
+		return nil
+	case current.RelayToken == "":
+		return errSignedOut
+	}
+	return errSignInChanged
+}
+
+// refreshSignIn picks up a login or logout made in another window.
 func (s *settings) refreshSignIn() error {
 	current, err := readSettings()
 	if err != nil {
 		return nil
 	}
 	if current.RelayToken == "" {
-		return errors.New("this computer was signed out. To sign in again, run: geminipc")
+		return errSignedOut
 	}
 	s.Address, s.Email, s.RelayToken, s.TunnelToken = current.Address, current.Email, current.RelayToken, current.TunnelToken
 	return nil

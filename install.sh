@@ -2,6 +2,8 @@
 # Installs geminipc, and cloudflared if it is missing, in ~/.local/bin.
 set -e
 
+download() { curl -fL --connect-timeout 30 --max-time 600 --progress-bar -o "$1" "$2"; }
+
 install() {
   os=$(uname -s | tr '[:upper:]' '[:lower:]')
   case $os in
@@ -18,8 +20,8 @@ install() {
 
   echo "Downloading geminipc"
   release=https://github.com/geek0609/geminipc/releases/latest/download
-  curl -fL --progress-bar -o "$folder/geminipc.new" "$release/geminipc-$os-$arch"
-  want=$(curl -fsSL "$release/checksums.txt" | awk -v name="geminipc-$os-$arch" '$2 == name || $2 == "*" name { print $1 }')
+  download "$folder/geminipc.new" "$release/geminipc-$os-$arch"
+  want=$(curl -fsSL --connect-timeout 30 --max-time 60 "$release/checksums.txt" | awk -v name="geminipc-$os-$arch" '$2 == name || $2 == "*" name { print $1 }')
   if command -v sha256sum >/dev/null; then got=$(sha256sum "$folder/geminipc.new"); else got=$(shasum -a 256 "$folder/geminipc.new"); fi
   if [ -z "$want" ] || [ "${got%% *}" != "$want" ]; then
     rm -f "$folder/geminipc.new"
@@ -33,9 +35,12 @@ install() {
     echo "Downloading cloudflared"
     url=https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-$os-$arch
     if [ "$os" = darwin ]; then
-      curl -fL --progress-bar "$url.tgz" | tar -xz -C "$folder"
+      download "$folder/cloudflared.tgz" "$url.tgz"
+      tar -xzf "$folder/cloudflared.tgz" -C "$folder"
+      rm -f "$folder/cloudflared.tgz"
     else
-      curl -fL --progress-bar -o "$folder/cloudflared" "$url"
+      download "$folder/cloudflared.new" "$url"
+      mv "$folder/cloudflared.new" "$folder/cloudflared"
     fi
     chmod +x "$folder/cloudflared"
   fi

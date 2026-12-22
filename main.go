@@ -287,6 +287,9 @@ const (
 var (
 	startTunnel    = runCloudflared
 	reconnectSleep = time.Sleep
+
+	// cloudflared can keep running without ever connecting. It is then stopped and started again.
+	connectWait = 2 * time.Minute
 )
 
 // tunnel fetches this machine's remotely-managed tunnel token and runs cloudflared.
@@ -357,7 +360,8 @@ func tunnel(set *settings, connected func(base string)) error {
 				break
 			}
 			var refused relayError
-			if !online || errors.As(err, &refused) && (refused.Status == 401 || refused.Status == 403) {
+			// after errSignInChanged the next try uses the new sign-in
+			if !online || errors.Is(err, errSignedOut) || errors.As(err, &refused) && (refused.Status == 401 || refused.Status == 403) {
 				return err
 			}
 			logf("%v", err)
@@ -387,6 +391,8 @@ func runCloudflared(token string, http2 bool, onConnected func()) (tunnelOutcome
 		return outcomeFailed, "", fmt.Errorf("could not start cloudflared (%w). To install it, run the install command from the README again", err)
 	}
 
+	deadline := time.AfterFunc(connectWait, proc.kill)
+	defer deadline.Stop()
 	var output strings.Builder
 	ready, rejectedCount, quicTimedOut := false, 0, false
 	for lines := bufio.NewReader(stderr); ; {
@@ -407,6 +413,7 @@ func runCloudflared(token string, http2 bool, onConnected func()) (tunnelOutcome
 				}
 				if strings.Contains(safe, "Registered tunnel connection") {
 					ready = true
+					deadline.Stop()
 					onConnected()
 				}
 			}

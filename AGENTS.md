@@ -19,7 +19,7 @@ go test ./...     # add -race on Linux or macOS; CI does
 
 - One flat `package main`. The only dependencies are `golang.org/x/sys` and `golang.org/x/mod`. Ask before adding another.
 - Messages are plain English and say what to do next. Comments say why, not what.
-- New settings need `omitempty`. Settings are saved whole, so read the file again right before changing it. A copy read at startup may be days old and would undo the user's later changes.
+- New settings need `omitempty`. Settings are saved whole, so read the file again right before changing it. A copy read at startup may be days old and would undo the user's later changes. Saving replaces the file in one step but takes no lock, so two windows saving at the same moment can still lose one change.
 
 ## Security rules
 
@@ -45,8 +45,9 @@ Only when the user asks. CI has to pass on Windows, macOS and Linux first.
 
 1. Push a branch, open a pull request and wait for CI.
 2. Tag that commit: `git tag -m v1.2.3 v1.2.3`, then push the tag. CI builds, publishes `checksums.txt` and tests the installers.
-3. Fast-forward `main` once the release is out. People install with the scripts on `main`, so they must not expect files that no release has yet.
-4. Run `geminipc update` from the previous version, then try sign-in, a command, a file edit and undo with Gemini. Tell the user which of these you did not do.
+3. Wait until every job of the tag has passed, including the three installer jobs. Check without signing in that `releases/latest/download/checksums.txt` lists all five programs and that each one downloads.
+4. Fast-forward `main`. People install with the scripts on `main`, so they must not expect files that no release has yet.
+5. Run `geminipc update` from the previous version, then try sign-in, a command, a file edit and undo with Gemini. Tell the user which of these you did not do.
 
 ## Not planned
 

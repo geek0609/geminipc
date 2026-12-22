@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -66,6 +67,15 @@ func TestSensitivePaths(t *testing.T) {
 	if got := callTool(t, s, "trash_file", object{"path": filepath.Join(home, "work")}); !strings.HasPrefix(got, "Moved") {
 		t.Errorf("trash work = %q", got)
 	}
+
+	// a blocked file that cannot be checked counts as there
+	func() {
+		defer func() { lstat = os.Lstat }()
+		lstat = func(string) (os.FileInfo, error) { return nil, os.ErrPermission }
+		if !s.currentPolicy().matcher().holdsDenied(home) {
+			t.Error("an unreadable blocked file was treated as missing")
+		}
+	}()
 
 	// an exception lifts only the default, and denyPaths still wins
 	s.configureProtection(settings{Key: s.key, AllowPaths: []string{"~/.ssh/config", "~/.geminipc.json"}})
@@ -249,6 +259,38 @@ func TestTunnelReconnect(t *testing.T) {
 			t.Errorf("%d runs, err %v", len(tokens), err)
 		}
 	})
+	// the sign-in changes while the relay is answering, both when it answers and when it fails
+	for _, status := range []int{200, 503} {
+		for _, token := range []string{"", "new-token"} {
+			t.Run(fmt.Sprintf("sign-in changed to %q during %d", token, status), func(t *testing.T) {
+				calls := 0
+				relay = func(bool) (int, object) {
+					if calls++; calls == 2 {
+						s, _ := readSettings()
+						s.RelayToken = token
+						s.save()
+						return status, object{"hostname": host, "tunnel_token": "of the old sign-in"}
+					}
+					return healthy(false)
+				}
+				runs := []tunnelRun{{connects: true, outcome: outcomeStopped}, {connects: true, outcome: outcomeStopped}}
+				want := 2
+				if token == "" {
+					want = 1 // the second run must not happen
+				}
+				tokens, _, _, err := play(t, runs)
+				if len(tokens) != want || err == nil {
+					t.Fatalf("%d runs, want %d, err %v", len(tokens), want, err)
+				}
+				if token == "" && !errors.Is(err, errSignedOut) {
+					t.Errorf("err = %v", err)
+				}
+				if token != "" && (tokens[1] != "normal" || calls != 3) {
+					t.Errorf("tokens %v after %d calls", tokens, calls)
+				}
+			})
+		}
+	}
 	t.Run("address changed", func(t *testing.T) {
 		calls := 0
 		relay = func(bool) (int, object) {
@@ -272,6 +314,59 @@ func TestTunnelReconnect(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRefusalWithCutOffBody(t *testing.T) {
+	tempHome(t)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(401)
+		w.Write([]byte("{"))
+	}))
+	defer ts.Close()
+	t.Setenv("GEMINIPC_API_URL", ts.URL)
+	set := settings{Address: "pc-1.example.org", RelayToken: "x", TunnelToken: "saved"}
+	if _, token, err := fetchTunnel(&set, false); err == nil || token != "" {
+		t.Errorf("got %q, %v", token, err)
+	}
+}
+
+// The test binary, run again as cloudflared.
+func TestRunCloudflared(t *testing.T) {
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder, name := t.TempDir(), "cloudflared"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(folder, name), data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", folder+string(os.PathListSeparator)+os.Getenv("PATH"))
+	defer func(old time.Duration) { connectWait = old }(connectWait)
+
+	run := func(mode string, wait time.Duration) (tunnelOutcome, int, time.Duration) {
+		t.Setenv("GEMINIPC_FAKE_CLOUDFLARED", mode)
+		connectWait = wait
+		connected, began := 0, time.Now()
+		outcome, _, err := runCloudflared("token", false, func() { connected++ })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return outcome, connected, time.Since(began)
+	}
+	if outcome, connected, took := run("hangs", 300*time.Millisecond); outcome != outcomeFailed || connected != 0 || took > 20*time.Second {
+		t.Errorf("hanging: outcome %d, connected %d times, took %s", outcome, connected, took)
+	}
+	if outcome, connected, _ := run("connects", 20*time.Second); outcome != outcomeStopped || connected != 1 {
+		t.Errorf("connecting: outcome %d, connected %d times", outcome, connected)
+	}
 }
 
 func TestDownloadRelease(t *testing.T) {

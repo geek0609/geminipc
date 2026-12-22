@@ -725,6 +725,16 @@ func TestMain(m *testing.M) {
 		fakeMCP()
 		os.Exit(0)
 	}
+	if mode := os.Getenv("GEMINIPC_FAKE_CLOUDFLARED"); mode != "" {
+		if mode == "connects" {
+			fmt.Fprintln(os.Stderr, "INF Registered tunnel connection connIndex=0")
+			time.Sleep(700 * time.Millisecond)
+			os.Exit(0)
+		}
+		fmt.Fprintln(os.Stderr, "ERR retrying")
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
 	m.Run()
 }
 

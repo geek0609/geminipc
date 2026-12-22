@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 var errPathBlocked = errors.New("access to this path is blocked by geminipc security policy")
@@ -253,6 +254,8 @@ func (m pathMatcher) isDenied(path string) bool {
 	return m.matches(target)
 }
 
+var lstat = os.Lstat
+
 // holdsDenied reports whether a folder has a blocked file or folder somewhere inside it.
 func (m pathMatcher) holdsDenied(folder string) bool {
 	target, err := canonicalPath(folder)
@@ -261,7 +264,8 @@ func (m pathMatcher) holdsDenied(folder string) bool {
 	}
 	for _, d := range slices.Concat(m.denied, m.sensitive) {
 		if within(d, []string{target}) && m.matches(d) {
-			if _, err := os.Lstat(d); err == nil {
+			// only a clear "not there" counts, not a file that cannot be checked
+			if _, err := lstat(d); !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 				return true
 			}
 		}
