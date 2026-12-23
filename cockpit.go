@@ -42,6 +42,9 @@ type cockpitState struct {
 	questions []*question // oldest first
 	shown     *question   // the one on the screen, which a and d answer
 	lastKey   time.Time
+	folders   []string // deletes inside these need no answer in this session
+
+	notify func() // tells the user that a question is waiting; nil in tests
 
 	term    rawTerminal
 	undo    *undoTape
@@ -241,6 +244,14 @@ func (c *cockpitState) handleKey(b byte, r *bufio.Reader) {
 			c.secrets.clear()
 		}
 		logf("Cleared active RAM secrets")
+	case 'f', 'F':
+		c.logMu.Lock()
+		had := len(c.folders) > 0
+		c.folders = nil
+		c.logMu.Unlock()
+		if had {
+			logf("Deletes in the allowed folders ask again")
+		}
 	case '?':
 		logf("%s", hotkeyLegend)
 	}

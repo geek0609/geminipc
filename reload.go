@@ -139,8 +139,9 @@ func (s *server) applyReloadedSettings(next settings) {
 	s.projects = maps.Clone(next.Projects)
 	s.policy = newPol
 	s.mcpMode = strings.TrimSpace(next.MCPMode)
-	askChanged := s.askInWindow != next.AskInWindow
-	s.askInWindow = next.AskInWindow
+	asks := onByDefault(next.AskInWindow)
+	askChanged := s.askInWindow != asks
+	s.askInWindow = asks
 	s.cfgMu.Unlock()
 
 	if len(compAdded) > 0 {
@@ -155,12 +156,20 @@ func (s *server) applyReloadedSettings(next settings) {
 	if len(projRemoved) > 0 {
 		logf("Reloaded projects removed: %s", strings.Join(projRemoved, ", "))
 	}
-	if askChanged && next.AskInWindow && s.skipAsk {
+	if askChanged && asks && s.skipAsk {
 		logf("askInWindow is on, but geminipc was started with --dangerously-skip-permissions, so no command waits for a key")
-	} else if askChanged && next.AskInWindow {
+	} else if askChanged && asks {
 		logf("askInWindow is on: commands that delete whole folders or change a disk wait for a key in this window")
 	} else if askChanged {
 		logf("askInWindow is OFF: no command waits for a key in this window anymore")
+	}
+	if l := activityFile.Load(); l != nil {
+		if on := onByDefault(next.ActivityLog); !on {
+			logf("The activity log is off")
+			l.set(false)
+		} else {
+			l.set(true)
+		}
 	}
 	if keyChanged {
 		logf("Client secret rotated (existing Gemini sessions disconnected)")

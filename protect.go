@@ -202,6 +202,10 @@ func (p *pathPolicy) matcher() pathMatcher {
 			m.denied = append(m.denied, cfg)
 			m.deniedPrefixes = append(m.deniedPrefixes, cfg+".")
 		}
+		// the record of what Gemini did is not for Gemini to change
+		if log, err := canonicalPath(filepath.Join(home, activityLogName)); err == nil {
+			m.denied = append(m.denied, log, log+".1")
+		}
 		if cf, err := canonicalPath(filepath.Join(home, ".cloudflared")); err == nil {
 			m.denied = append(m.denied, cf)
 		}
@@ -474,7 +478,7 @@ func (s *server) configureProtection(set settings) {
 	pol := newPathPolicy(set.DenyPaths, set.AllowPaths)
 	s.cfgMu.Lock()
 	s.policy = pol
-	s.askInWindow = set.AskInWindow
+	s.askInWindow = onByDefault(set.AskInWindow)
 	s.cfgMu.Unlock()
 	s.syncSecrets(set)
 }

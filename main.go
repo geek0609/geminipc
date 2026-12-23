@@ -185,6 +185,9 @@ func runWithTimers(maxIdle, maxFor time.Duration, skipAsk bool) error {
 			srv.cfgMu.Unlock()
 			srv.mcpMgr = mcpMgr
 			srv.configureProtection(set)
+			logScrubber.Store(srv.scrubber)
+			activityFile.Store(&fileLog{path: homeFile(activityLogName), max: maxActivityLog, on: onByDefault(set.ActivityLog)})
+			srv.cockpit.notify = func() { _ = notifyDesktop() }
 			addStopHook(srv.spillover.cleanup)
 			addStopHook(srv.undo.cleanup)
 			addStopHook(srv.secrets.clear)
@@ -449,10 +452,14 @@ func runCloudflared(token string, http2 bool, onConnected func()) (tunnelOutcome
 }
 
 // logf shows what Gemini does. Hidden characters are removed and extra lines are indented,
-// so a command cannot disguise itself as something else.
+// so a command cannot disguise itself as something else. Secrets are hidden here, so no caller can forget to.
 func logf(format string, a ...any) {
-	text := visible(fmt.Sprintf(format, a...))
-	line := accent(time.Now().Format("15:04:05")) + "  " + strings.ReplaceAll(text, "\n", "\n          ") + "\n"
+	now := time.Now()
+	text := visible(logScrubber.Load().redact(fmt.Sprintf(format, a...)))
+	if l := activityFile.Load(); l != nil {
+		l.write(now, text)
+	}
+	line := accent(now.Format("15:04:05")) + "  " + strings.ReplaceAll(text, "\n", "\n          ") + "\n"
 	if c := activeCockpit.Load(); c != nil {
 		c.logLine(line)
 		return

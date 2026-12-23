@@ -134,7 +134,7 @@ func (s *server) checkCommand(a arguments, meta *callMeta) (string, time.Duratio
 		if !s.asksInWindow() || !mustAsk(command) {
 			return command, maxWait, nil
 		}
-		wait, err := s.askUser(command, a.Cwd, meta)
+		wait, err := s.askUser(askCommand, command, a.Cwd, meta)
 		return command, wait, err
 	}
 	logf("HELD  %s\n%s", why, s.scrubber.redact(command))

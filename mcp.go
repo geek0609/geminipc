@@ -36,6 +36,7 @@ type mcpServer struct {
 	IncludeTools  []string          `json:"includeTools,omitempty"`
 	ExcludeTools  []string          `json:"excludeTools,omitempty"`
 	ReadOnlyTools []string          `json:"readOnlyTools,omitempty"` // explicit user opt-in for readOnlyHint: true
+	AskInWindow   bool              `json:"askInWindow,omitempty"`   // calls wait for a key, except to readOnlyTools
 }
 
 func (m mcpServer) isHTTP() bool {
@@ -58,6 +59,7 @@ type mcpTool struct {
 	serverName string
 	name       string // the server's own name for it
 	about      object // its entry in tools/list
+	asks       bool   // each call waits for the user
 }
 
 func (t mcpTool) displayServerName() string {
@@ -554,7 +556,7 @@ func handshakeMCP(name string, m mcpServer, tr mcpTransport) ([]mcpTool, error) 
 					about[key] = schema
 				}
 			}
-			tools = append(tools, mcpTool{serverName: name, name: tool, about: about})
+			tools = append(tools, mcpTool{serverName: name, name: tool, about: about, asks: m.AskInWindow && !ro})
 		}
 		if page.NextCursor == "" {
 			if len(tools) == 0 {
@@ -677,9 +679,9 @@ func (c *mcpClient) stopped() error {
 	return fmt.Errorf("%s stopped (%s)%.500s. It will restart automatically on the next call.", c.name, c.out.end, last)
 }
 
-// call runs the tool, at most maxWait, and returns its result as the server sent it.
+// call runs the tool, at most wait, and returns its result as the server sent it.
 // If the server crashes during this call, it returns the error WITHOUT retrying.
-func (t mcpTool) call(args json.RawMessage) any {
+func (t mcpTool) call(args json.RawMessage, wait time.Duration) any {
 	logf("TOOL  %s %.200s", t.about["name"], args)
 	if len(args) == 0 || string(args) == "null" {
 		args = json.RawMessage("{}")
@@ -695,7 +697,7 @@ func (t mcpTool) call(args json.RawMessage) any {
 	}
 	var raw json.RawMessage
 	if err == nil {
-		raw, err = tr.call("tools/call", object{"name": t.name, "arguments": args}, maxWait)
+		raw, err = tr.call("tools/call", object{"name": t.name, "arguments": args}, wait)
 	}
 	if err != nil && t.handle != nil && tr != nil && !tr.alive() {
 		t.handle.callMu.Lock()

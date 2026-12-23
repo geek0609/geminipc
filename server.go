@@ -308,10 +308,10 @@ func (s *server) answer(m request) any {
 			if !ok {
 				return object{"content": []object{{"type": "text", "text": "Error: unknown MCP tool " + wrap.Name}}, "isError": true}
 			}
-			return s.invokeMCPTool(t, wrap.Name, wrap.Arguments)
+			return s.invokeMCPTool(m, t, wrap.Name, wrap.Arguments)
 		}
 		if t, ok := s.lookupMCPTool(m.Params.Name); ok {
-			return s.invokeMCPTool(t, m.Params.Name, m.Params.Arguments)
+			return s.invokeMCPTool(m, t, m.Params.Name, m.Params.Arguments)
 		}
 		if s.cockpit != nil && s.cockpit.readOnly.Load() && !s.isToolReadOnly(m.Params.Name) {
 			return object{"content": []object{{"type": "text", "text": "Error: " + errReadOnlyMsg}}, "isError": true}
@@ -351,20 +351,34 @@ func (s *server) answer(m request) any {
 	return nil
 }
 
-func (s *server) invokeMCPTool(t mcpTool, toolName string, rawArgs json.RawMessage) any {
+func (s *server) invokeMCPTool(m request, t mcpTool, toolName string, rawArgs json.RawMessage) any {
 	if s.cockpit != nil && s.cockpit.readOnly.Load() && !mcpToolIsReadOnly(t.about) {
 		return object{"content": []object{{"type": "text", "text": "Error: " + errReadOnlyMsg}}, "isError": true}
 	}
-	res := s.finishMCPResult(t.call(rawArgs))
+	wait, status := maxWait, ""
+	var res any
+	if t.asks && !s.skipAsk {
+		meta := &callMeta{ctx: m.ctx, began: m.began}
+		var err error
+		if wait, err = s.askUser(askTool, toolName+" "+string(rawArgs), "", meta); err != nil {
+			status = meta.status
+			res = object{"content": []object{{"type": "text", "text": "Error: " + err.Error()}}, "isError": true}
+		}
+	}
+	if res == nil {
+		res = s.finishMCPResult(t.call(rawArgs, wait))
+	}
 	if s.cockpit != nil {
 		if note := s.cockpit.takeNote(); note != "" {
 			res = prependMCPNote(res, note)
 			logf("NOTE delivered to Gemini")
 		}
 	}
-	status := "ok"
-	if mcpResultIsError(res) {
-		status = "error"
+	if status == "" {
+		status = "ok"
+		if mcpResultIsError(res) {
+			status = "error"
+		}
 	}
 	if s.ledger != nil {
 		s.ledger.record(activityEntry{

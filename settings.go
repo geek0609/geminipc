@@ -27,8 +27,12 @@ type settings struct {
 	DenyPaths  []string                 `json:"denyPaths,omitempty"`  // extra paths Gemini cannot read, write, list, or link
 	AllowPaths []string                 `json:"allowPaths,omitempty"` // exceptions to the sensitive paths that are blocked by default
 
-	AskInWindow bool `json:"askInWindow,omitempty"` // the riskiest commands wait for a key in the window
+	// on unless they are false, so a missing setting is nil
+	AskInWindow *bool `json:"askInWindow,omitempty"` // the riskiest commands wait for a key in the window
+	ActivityLog *bool `json:"activityLog,omitempty"` // what the window shows is also kept in ~/.geminipc.log
 }
+
+func onByDefault(setting *bool) bool { return setting == nil || *setting }
 
 func homeFile(name ...string) string {
 	home, err := os.UserHomeDir()

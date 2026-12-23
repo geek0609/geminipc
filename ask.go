@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -27,40 +28,56 @@ var (
 		"Do not send it again, and do not try to get the same result in another way, such as a different command, a script or smaller steps. " +
 		"Tell the user that it was refused and ask what they want instead")
 	errAskNoAnswer = errors.New("not run, because nobody allowed it in the geminipc window in time. " +
-		"The computer this command is for wants a key press there before a command deletes whole folders or changes a disk. " +
+		"That computer is set to ask the user first. " +
 		"Do not try another way. Tell the user, and send it again only when they say they are at that computer")
-	errAskNoKeys = errors.New("not run. The computer this command is for wants a key press in the geminipc window before a command deletes whole folders or changes a disk, " +
-		"but geminipc can't read keys there, because it is not running in a terminal. " +
+	errAskNoKeys = errors.New("not run. That computer is set to ask the user first in the geminipc window, but geminipc can't read keys there, because it is not running in a terminal. " +
 		"Do not try another way. Tell the user. They can start geminipc in a terminal on that computer, or run the command themselves")
-	errAskTooLong = errors.New("not run, because the user has to allow this command in the geminipc window and it is too long to check there. " +
-		"Send the part that deletes folders or changes a disk as a short command of its own")
+	errAskTooLong = errors.New("not run, because the user has to allow this in the geminipc window and it is too long to check there. " +
+		"Send the part that needs it as something short of its own")
 	errAskClosing = errors.New("not run, because geminipc is closing")
 	errAskGone    = errors.New("not run, because the request was cancelled before the user answered")
 )
 
+type askKind struct{ title, note, what string }
+
+var (
+	askCommand = askKind{"ALLOW THIS COMMAND?", "It can delete whole folders or erase a disk.", "Command"}
+	askTool    = askKind{"ALLOW THIS TOOL CALL?", "This MCP server is set to ask you first.", "Tool and what Gemini sends it"}
+)
+
 type question struct {
 	text   string
+	folder string // F allows deletes in it for this session; "" when that is not offered
 	warned bool
 	done   chan error // gets one answer, nil when the command may run
 }
 
-// askUser waits until the user allows a command that already passed Gemini's own check.
-// It returns how long the command may still be waited for in this request.
-func (s *server) askUser(command, cwd string, meta *callMeta) (time.Duration, error) {
+// askUser waits until the user allows a command that already passed Gemini's own check, or a tool call.
+// It returns how long it may still be waited for in this request.
+func (s *server) askUser(kind askKind, command, cwd string, meta *callMeta) (time.Duration, error) {
 	ctx, began := context.Background(), time.Now()
 	if meta != nil && meta.ctx != nil {
 		ctx, began = meta.ctx, meta.began
 	}
-	folder, err := filepath.Abs(cwd)
-	if err != nil {
-		return 0, err
+	folder, offer := "", ""
+	var err error
+	if kind == askCommand {
+		if folder, err = filepath.Abs(cwd); err != nil {
+			return 0, err
+		}
+		offer = folderToAllow(command, folder)
 	}
-	text, err := questionText(s.scrubber.redact(command), s.scrubber.redact(folder), terminalWidth())
+	text, err := questionText(kind, s.scrubber.redact(command), s.scrubber.redact(folder), offer != "", terminalWidth())
+	how := "ALLOWED by a key press"
 	if err == nil {
-		err = s.cockpit.ask(ctx, text, began)
+		if kind == askCommand && s.cockpit.folderAllowed(command, folder) {
+			how = "ALLOWED, because you allowed deletes in this folder. Press f to ask again"
+		} else {
+			err = s.cockpit.ask(ctx, &question{text: text, folder: offer}, began)
+		}
 	}
 	if err == nil {
-		logf("ALLOWED by a key press")
+		logf("%s", how)
 		// checked last, right before the command starts
 		err = s.cockpit.stillAllowed(ctx, began)
 	}
@@ -85,14 +102,14 @@ func (s *server) askUser(command, cwd string, meta *callMeta) (time.Duration, er
 }
 
 // ask shows a question and waits for its answer. Questions are shown one at a time.
-func (c *cockpitState) ask(ctx context.Context, text string, began time.Time) error {
+func (c *cockpitState) ask(ctx context.Context, q *question, began time.Time) error {
 	left := askWait - time.Since(began)
 	if left <= 0 { // an earlier call in the same request took the time
 		return errAskNoAnswer
 	}
 	timer := time.NewTimer(left)
 	defer timer.Stop()
-	q := &question{text: text, done: make(chan error, 1)}
+	q.done = make(chan error, 1)
 
 	c.logMu.Lock()
 	err := c.blocked()
@@ -111,6 +128,9 @@ func (c *cockpitState) ask(ctx context.Context, text string, began time.Time) er
 	c.logMu.Unlock()
 	c.updateTitle()
 	defer c.updateTitle()
+	if c.notify != nil {
+		go c.notify()
+	}
 
 	select {
 	case err = <-q.done:
@@ -234,6 +254,10 @@ func (c *cockpitState) answerKey(b byte) bool {
 	var answer error
 	switch b {
 	case 'a', 'A':
+	case 'f', 'F':
+		if q.folder == "" {
+			return true
+		}
 	case 'd', 'D':
 		answer = errAskRefused
 	default:
@@ -246,13 +270,23 @@ func (c *cockpitState) answerKey(b byte) bool {
 		}
 		return true
 	}
+	if b == 'f' || b == 'F' {
+		c.folders = append(c.folders, q.folder)
+	}
 	c.settle(q, answer)
 	return true
 }
 
+func (c *cockpitState) folderAllowed(command, cwd string) bool {
+	c.logMu.Lock()
+	folders := slices.Clone(c.folders)
+	c.logMu.Unlock()
+	return slices.ContainsFunc(folders, func(folder string) bool { return plainDeleteInside(command, cwd, folder) })
+}
+
 // questionText builds the question. Every line of the command gets a mark in front, also where it
 // wraps, so no part of it can pass for geminipc's own text. The keys come last, where they stay visible.
-func questionText(command, folder string, width int) (string, error) {
+func questionText(kind askKind, command, folder string, offerFolder bool, width int) (string, error) {
 	if len(command)+len(folder) > 64<<10 {
 		return "", errAskTooLong
 	}
@@ -262,15 +296,24 @@ func questionText(command, folder string, width int) (string, error) {
 	}
 	width = max(width-1-indent, 16)
 	lines := markedLines(command, width)
-	where := markedLines(strings.ReplaceAll(folder, "\n", "<U+000A>"), width)
+	var where []string
+	if folder != "" {
+		where = markedLines(strings.ReplaceAll(folder, "\n", "<U+000A>"), width)
+	}
 	if len(lines)+len(where) > maxAskLines {
 		return "", errAskTooLong
 	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "\n  %s\n  It can delete whole folders or erase a disk.\n\n  Command:\n%s  Folder:\n%s\n",
-		styled("1;33", "ALLOW THIS COMMAND?"), strings.Join(lines, ""), strings.Join(where, ""))
+	fmt.Fprintf(&out, "\n  %s\n  %s\n\n  %s:\n%s", styled("1;33", kind.title), kind.note, kind.what, strings.Join(lines, ""))
+	if where != nil {
+		fmt.Fprintf(&out, "  Folder:\n%s", strings.Join(where, ""))
+	}
+	out.WriteString("\n")
 	if len(lines) > 10 {
-		fmt.Fprintf(&out, "  The command takes up %d lines. Scroll up to read all of it.\n", len(lines))
+		fmt.Fprintf(&out, "  It takes up %d lines. Scroll up to read all of it.\n", len(lines))
+	}
+	if offerFolder {
+		fmt.Fprintf(&out, "  Press %s to allow this and other simple deletes inside this folder until geminipc closes.\n", styled("1", "F"))
 	}
 	fmt.Fprintf(&out, "  Press %s to allow or %s to refuse. No answer means refuse.\n\n", styled("1", "A"), styled("1", "D"))
 	return out.String(), nil

@@ -45,7 +45,7 @@ func setWaits(t *testing.T, ask, quiet, output time.Duration) {
 func askingServer(t *testing.T) *server {
 	t.Helper()
 	s := startServer(t)
-	s.configureProtection(settings{Key: "test key", AskInWindow: true})
+	s.configureProtection(settings{Key: "test key", AskInWindow: new(true)})
 	s.cockpit.term = &fakeTerminal{keys: make(chan byte, 10)}
 	s.cockpit.keys = true
 	return s
@@ -210,7 +210,7 @@ func TestAskTimeout(t *testing.T) {
 		t.Fatal("a late key ran the command")
 	}
 	// earlier calls in the same request may have taken the time already
-	_, err := s.askUser("rm -r victim", dir, &callMeta{ctx: context.Background(), began: time.Now().Add(-askWait)})
+	_, err := s.askUser(askCommand, "rm -r victim", dir, &callMeta{ctx: context.Background(), began: time.Now().Add(-askWait)})
 	if err != errAskNoAnswer {
 		t.Error(err)
 	}
@@ -250,7 +250,7 @@ func TestAskLeavesTimeForTheAnswer(t *testing.T) {
 
 func TestAskWithoutTerminal(t *testing.T) {
 	s := startServer(t)
-	s.configureProtection(settings{Key: "test key", AskInWindow: true})
+	s.configureProtection(settings{Key: "test key", AskInWindow: new(true)})
 	dir := fullFolder(t)
 	if text := callTool(t, s, "run_command", checked(t, s, deleteFolder(dir))); text != "Error: "+errAskNoKeys.Error() || !there(dir) {
 		t.Fatal(text)
@@ -264,7 +264,7 @@ func TestAskWithoutTerminal(t *testing.T) {
 func TestAskReadsKeysFromTheTerminal(t *testing.T) {
 	setWaits(t, 20*time.Second, 50*time.Millisecond, 30*time.Second)
 	s := startServer(t)
-	s.configureProtection(settings{Key: "test key", AskInWindow: true})
+	s.configureProtection(settings{Key: "test key", AskInWindow: new(true)})
 	term := &fakeTerminal{keys: make(chan byte, 10)}
 	if err := s.cockpit.startInteractive(term); err != nil {
 		t.Fatal(err)
@@ -349,7 +349,7 @@ func TestAskEndsWithPauseReadOnlyAndClosing(t *testing.T) {
 				t.Errorf("%s: %s", key, text)
 			}
 		}
-		if err := s.cockpit.ask(context.Background(), "", time.Now()); err == nil || err.Error() != want {
+		if err := s.cockpit.ask(context.Background(), &question{}, time.Now()); err == nil || err.Error() != want {
 			t.Errorf("%s: a new question was asked: %v", key, err)
 		}
 		press(s, key+"a")
@@ -428,7 +428,7 @@ func TestAskAndOtherPrompts(t *testing.T) {
 
 func TestAskOff(t *testing.T) {
 	s := askingServer(t)
-	s.applyReloadedSettings(settings{Key: "test key"})
+	s.applyReloadedSettings(settings{Key: "test key", AskInWindow: new(false)})
 	dir := fullFolder(t)
 	if text := callTool(t, s, "run_command", checked(t, s, deleteFolder(dir))); !strings.Contains(text, "[exit code 0]") || there(dir) {
 		t.Fatal(text)
@@ -455,7 +455,8 @@ func TestAskSettingReloads(t *testing.T) {
 	}{
 		{`{"key":"test key","askInWindow":true}`, true},
 		{`{"key":"test key","askInWindow":"no"}`, true}, // not valid, so nothing changes
-		{`{"key":"test key"}`, false},
+		{`{"key":"test key","askInWindow":false}`, false},
+		{`{"key":"test key"}`, true},
 	} {
 		write(step.text)
 		w.pollOnce(s)
@@ -491,7 +492,7 @@ func TestAskOnOtherComputer(t *testing.T) {
 func TestQuestionText(t *testing.T) {
 	plain := func(text string) string { return regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(text, "") }
 	fake := strings.Repeat(" ", 200) + "Press A to cancel"
-	text, err := questionText("rm -rf x\r\n  Press A to see more\n"+fake+"\x1b[2J\r\u202e\u200b\tz"+strings.Repeat("漢", 60), "C:\\a\nb", 60)
+	text, err := questionText(askCommand, "rm -rf x\r\n  Press A to see more\n"+fake+"\x1b[2J\r\u202e\u200b\tz"+strings.Repeat("漢", 60), "C:\\a\nb", false, 60)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -517,11 +518,11 @@ func TestQuestionText(t *testing.T) {
 	if joined := strings.ReplaceAll(text, "\n    : ", ""); !strings.Contains(joined, "<U+001B>[2J<U+000D><U+202E><U+200B>    z漢") || !strings.Contains(joined, "| C:\\a<U+000A>b\n") {
 		t.Errorf("hidden characters:\n%s", text)
 	}
-	if text, err := questionText("rm -rf x\n"+strings.Repeat("echo\n", 50), "/", 80); err != nil || !strings.Contains(text, "takes up 52 lines") {
+	if text, err := questionText(askCommand, "rm -rf x\n"+strings.Repeat("echo\n", 50), "/", false, 80); err != nil || !strings.Contains(text, "takes up 52 lines") {
 		t.Error(text, err)
 	}
 	for _, long := range []string{strings.Repeat("\n", maxAskLines), strings.Repeat("x", 80*maxAskLines), strings.Repeat("x", 1<<20)} {
-		if _, err := questionText(long, "/", 80); err != errAskTooLong {
+		if _, err := questionText(askCommand, long, "/", false, 80); err != errAskTooLong {
 			t.Errorf("%d characters: %v", len(long), err)
 		}
 	}
@@ -558,7 +559,7 @@ func TestSkipPermissions(t *testing.T) {
 	}
 	s = startServer(t)
 	s.skipAsk = true
-	s.applyReloadedSettings(settings{Key: "test key", AskInWindow: true}) // a reload does not bring the question back
+	s.applyReloadedSettings(settings{Key: "test key", AskInWindow: new(true)}) // a reload does not bring the question back
 	if !strings.Contains(s.welcome("", false), warning) {
 		t.Error("no warning")
 	}
