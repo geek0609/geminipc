@@ -195,7 +195,7 @@ func (s *settings) signInAndSave(relay string) error {
 	}
 	current, err := readSettings()
 	if err != nil {
-		return err
+		return notSaved{err}
 	}
 	before, left := current.address(), ""
 	switched := current.connectionMode() != hosted || current.nothingChosen() // v1 has an address and a secret, but no sign-in
@@ -213,7 +213,7 @@ func (s *settings) signInAndSave(relay string) error {
 	}
 	*s = current
 	if err := s.save(); err != nil {
-		return err
+		return notSaved{err}
 	}
 	if moved {
 		fmt.Print(movedNote)
@@ -222,6 +222,15 @@ func (s *settings) signInAndSave(relay string) error {
 		fmt.Printf("\n  This replaces the sign-in at %s. To delete your account there, run geminipc login --relay %s, then geminipc delete-account.\n", left, left)
 	}
 	return nil
+}
+
+// notSaved is a problem after the relay approved the sign-in. The relay may then refuse the sign-in from before.
+type notSaved struct{ error }
+
+func (e notSaved) Unwrap() error { return e.error }
+
+func (e notSaved) Error() string {
+	return "you signed in, but it could not be saved: " + e.error.Error() + "\nTo connect, fix this problem and then run geminipc login again"
 }
 
 func newKey() string { return rand.Text() + rand.Text() }
@@ -250,7 +259,7 @@ func loginCmd(relay string) error {
 func login(s settings, relay string) error {
 	before := s
 	err := s.signInAndSave(relay)
-	if err != nil && before.address() != "" && !before.nothingChosen() {
+	if err != nil && !errors.As(err, new(notSaved)) && before.address() != "" && !before.nothingChosen() {
 		return fmt.Errorf("%w\nNothing was saved. This computer keeps its address %s", err, visible(before.address()))
 	}
 	return err

@@ -518,6 +518,19 @@ func TestTokenStaysWithItsRelay(t *testing.T) {
 }
 
 // What another window saves while the relay is answering must not be lost.
+// After the relay approved the new sign-in, it may refuse the old one, so the user must not be told that it still works.
+func TestSignInNotSaved(t *testing.T) {
+	relay := newRecordingRelay(t, "a")
+	useRelays(t, relay)
+	if err := loginCmd(""); err != nil {
+		t.Fatal(err)
+	}
+	launchBrowser = func(string) { writeSettings(t, "{") }
+	if err := loginCmd(""); err == nil || strings.Contains(err.Error(), "keeps its address") || !strings.Contains(err.Error(), "run geminipc login again") || settingsFile() != "{" {
+		t.Error(err)
+	}
+}
+
 func TestSignInKeepsNewerSettings(t *testing.T) {
 	var during func(path string)
 	var tokens []string

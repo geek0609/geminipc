@@ -250,8 +250,12 @@ func (s *settings) signIn(relay string) error {
 
 	fmt.Printf("\n  %s   Google sign-in\n\n", accent("geminipc"))
 	if !sameRelay(relay, relayURL) {
+		first := ""
+		if apiFromEnv() != "" {
+			first = "remove the variable GEMINIPC_API_URL, then "
+		}
 		fmt.Printf("  Sign-in server       %s\n"+
-			"  To use geminipc's own server instead, press Ctrl+C and run geminipc login --relay %s\n\n", relay, relayURL)
+			"  To use geminipc's own server instead, press Ctrl+C and %srun\n  geminipc login --relay %s\n\n", relay, first, relayURL)
 	}
 	fmt.Printf(
 		"  Verification code    %s\n"+
@@ -304,7 +308,7 @@ func (s *settings) signIn(relay string) error {
 		fmt.Printf("  %s as %s\n", styled("1;32", "Signed in"), visible(s.Email))
 		return nil
 	}
-	return errors.New("sign-in timed out. Run geminipc to try again")
+	return errors.New("the sign-in timed out. Run the same command to try again")
 }
 
 // fetchTunnel asks the relay for this machine's hostname and Cloudflare Tunnel token.
@@ -483,7 +487,7 @@ func logout() error {
 		fmt.Printf("geminipc no longer knows %s. If it is still open with that address, close it.\n"+
 			"The address stays in your Cloudflare account. To remove it, delete these there:\n\n"+
 			"  DNS record  %s\n  Tunnel      %s\n\n%s.\n\n"+
-			"To connect again, run geminipc and choose.\n", visible(forgotten.Address), visible(forgotten.Address), visible(forgotten.TunnelID), whereInCloudflare)
+			"To connect again, run geminipc setup.\n", visible(forgotten.Address), visible(forgotten.Address), visible(forgotten.TunnelID), whereInCloudflare)
 	} else if current.Own != nil {
 		fmt.Printf("%s was set up in another window and stays.\n", visible(current.Own.Address))
 	}
