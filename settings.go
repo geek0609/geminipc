@@ -198,7 +198,7 @@ func (s *settings) signInAndSave(relay string) error {
 		return err
 	}
 	before, left := current.address(), ""
-	switched := current.connectionMode() != hosted
+	switched := current.connectionMode() != hosted || current.nothingChosen() // v1 has an address and a secret, but no sign-in
 	if old := current.lastRelay(); !sameRelay(old, relay) {
 		switched = true
 		if current.RelayToken != "" {

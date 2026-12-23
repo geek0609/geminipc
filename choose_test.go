@@ -77,6 +77,17 @@ func TestFirstStart(t *testing.T) {
 		}
 	})
 
+	t.Run("Google after v1", func(t *testing.T) { // a new address, so the user needs the secret again
+		_, relay := useCloud(t)
+		inTerminal(t, true)
+		writeSettings(t, `{"address": "pc.example.com", "tunnel": "geminipc", "key": "old key"}`)
+		typed(t, "1\n")
+		set, out, err := firstStart(t)
+		if err != nil || set.Address != relay.host || set.Key != "old key" || !set.SecretPending || !strings.Contains(out, "remove the geminipc app") {
+			t.Errorf("%v %+v\n%s", err, set, out)
+		}
+	})
+
 	t.Run("own domain", func(t *testing.T) {
 		c, relay := useCloud(t)
 		inTerminal(t, true)

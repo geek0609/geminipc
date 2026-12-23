@@ -120,7 +120,7 @@ func TestEarlierSettingsStayHosted(t *testing.T) {
 			if err != nil || len(*opened) != 1 || set.Address != relay.host || set.Key == "" {
 				t.Fatalf("%v, opened %v, %+v", err, *opened, set)
 			}
-			if name != "new" && (set.Key != "old key" || set.SecretPending) || name == "after logout" && set.MachineID != "machine" {
+			if name != "new" && (set.Key != "old key" || set.SecretPending != (name == "v1")) || name == "after logout" && set.MachineID != "machine" {
 				t.Errorf("%+v", set)
 			}
 		})
