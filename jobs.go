@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -54,11 +55,17 @@ type job struct {
 	end  string // how it ended, set before done is closed
 	proc *procHandle
 
-	command string
-	began   time.Time
+	command, folder string
+	began           time.Time
+	ended           time.Time // set before done is closed
 
-	mu  sync.Mutex
-	out []byte
+	// guarded by jobsMu
+	lost time.Time // when a request ended without its result, or zero
+	told bool      // Gemini sent the command again and was told about this job
+
+	mu      sync.Mutex
+	out     []byte
+	missing int // bytes dropped before out
 }
 
 var (
@@ -124,7 +131,7 @@ func startJobWithEnv(command, folder string, extraEnv map[string]string) (*job, 
 
 	jobsMu.Lock()
 	lastJob++
-	j := &job{id: lastJob, command: command, began: time.Now(), done: make(chan struct{})}
+	j := &job{id: lastJob, command: command, folder: folder, began: time.Now(), done: make(chan struct{})}
 	jobs[j.id] = j
 	jobsMu.Unlock()
 
@@ -154,17 +161,17 @@ func startJobWithEnv(command, folder string, extraEnv map[string]string) (*job, 
 		// ExitCode says -1 where String says signal: killed
 		j.end = strings.Replace(cmd.ProcessState.String(), "exit status", "exit code", 1)
 		logf("#%d %s after %.1f s", j.id, j.end, time.Since(j.began).Seconds())
+		j.ended = time.Now()
 		close(j.done)
+		dropOldJobs()
 	}()
 	return j, nil
 }
 
 func jobFirstLine(command string, maxLen int) string {
-	first, _, _ := strings.Cut(command, "\n") // a heredoc would otherwise come back whole
-	if len(first) > maxLen {
-		return first[:maxLen]
-	}
-	return first
+	// secrets first, because half of one is not recognized later
+	first, _, _ := strings.Cut(logScrubber.Load().redact(command), "\n") // a heredoc would otherwise come back whole
+	return utf8Prefix(first, maxLen)
 }
 
 func jobStateSummary(j *job) (running bool, label string) {
@@ -188,12 +195,20 @@ func noJob() string {
 		if running, doneLabel := jobStateSummary(j); !running {
 			state = doneLabel
 		}
-		open = append(open, fmt.Sprintf("%d (%s, %s)", id, first, state))
+		open = append(open, fmt.Sprintf("%d (%s, %s%s)", id, first, state, j.lostNote()))
 	}
 	if open == nil {
 		return "no such job, and none are open"
 	}
 	return "no such job. Open jobs: " + strings.Join(open, ", ")
+}
+
+// lostNote needs jobsMu held.
+func (j *job) lostNote() string {
+	if j.lost.IsZero() {
+		return ""
+	}
+	return ", result not delivered: use check_command"
 }
 
 func listJobs() string {
@@ -206,7 +221,7 @@ func listJobs() string {
 	for _, id := range slices.Sorted(maps.Keys(jobs)) {
 		j := jobs[id]
 		_, state := jobStateSummary(j)
-		lines = append(lines, fmt.Sprintf("#%d  %s  %s", id, state, jobFirstLine(j.command, 80)))
+		lines = append(lines, fmt.Sprintf("#%d  %s%s  %s", id, state, j.lostNote(), jobFirstLine(j.command, 80)))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -236,15 +251,15 @@ func runningJobs() []*job {
 	return list
 }
 
-func stopJobParts(id int) (out, state string, err error) {
+func stopJobParts(id int) (*job, jobOutput, error) {
 	j := findJob(id)
 	if j == nil {
-		return "", "", errors.New(noJob())
+		return nil, jobOutput{}, errors.New(noJob())
 	}
 	select {
 	case <-j.done:
 		j.remove()
-		return j.drainOutput(), "already finished: " + j.end, nil
+		return j, j.drainOutput("already finished: " + j.end), nil
 	default:
 	}
 	logf("#%d STOP", j.id)
@@ -254,10 +269,12 @@ func stopJobParts(id int) (out, state string, err error) {
 	select {
 	case <-j.done:
 		j.remove()
-		return j.drainOutput(), "stopped", nil
+		return j, j.drainOutput("stopped"), nil
 	case <-time.After(stopWait):
 		// it stays listed, so nobody mistakes a job that would not die for a stopped one
-		return j.drainOutput() + "\nStop was requested, but the command has not exited yet.", fmt.Sprintf("still running as job %d", j.id), nil
+		out := j.drainOutput(fmt.Sprintf("still running as job %d", j.id))
+		out.text += "\nStop was requested, but the command has not exited yet."
+		return j, out, nil
 	}
 }
 
@@ -267,15 +284,30 @@ func (j *job) remove() {
 	jobsMu.Unlock()
 }
 
+const (
+	maxOutput  = 2_000_000 // then only the newest half is kept
+	keepOutput = maxOutput / 2
+)
+
 // Write keeps the newest output.
 func (j *job) Write(p []byte) (int, error) {
+	hidden := logScrubber.Load().snapshot()
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.out = append(j.out, p...)
-	if len(j.out) > 2_000_000 {
-		j.out = append([]byte(nil), j.out[len(j.out)-1_000_000:]...)
-	}
+	j.trim(hidden)
 	return len(p), nil
+}
+
+// trim hides secrets before it cuts, because half a secret is not recognized later. The caller holds j.mu.
+func (j *job) trim(hidden secretSet) {
+	if len(j.out) <= maxOutput {
+		return
+	}
+	safe := hidden.redact(string(j.out))
+	kept := utf8Suffix(safe, keepOutput)
+	j.missing += len(safe) - len(kept)
+	j.out = []byte(kept)
 }
 
 // lastRedraws keeps the last redraw of each line, so progress bars drawn with \r don't fill the output.
@@ -290,30 +322,148 @@ func lastRedraws(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-func (j *job) drainOutput() string {
+// jobOutput is what a job printed since the last report.
+type jobOutput struct {
+	text    string
+	missing int // bytes that were dropped before the text
+	state   string
+}
+
+// drainOutput takes the output. While the job runs, the start of a secret stays behind until the rest is there.
+func (j *job) drainOutput(state string) jobOutput {
+	hidden := logScrubber.Load().snapshot()
+	running, _ := jobStateSummary(j)
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	out := lastRedraws(string(j.out))
-	j.out = nil
+	raw, rest := j.out, []byte(nil)
+	if running {
+		n := len(raw) - hidden.unfinished(string(raw[max(0, len(raw)-hidden.longest()):]))
+		raw, rest = raw[:n], append(rest, raw[n:]...)
+	}
+	out := jobOutput{text: lastRedraws(string(raw)), missing: j.missing, state: state}
+	j.out, j.missing = rest, 0
 	return out
 }
 
-// reportParts waits for the command and returns its raw (unshortened) output and state tag.
-func (j *job) reportParts() (out, state string) { return j.reportWithin(maxWait) }
-
-func (j *job) reportWithin(wait time.Duration) (out, state string) {
-	select {
-	case <-j.done:
-		state = j.end
-		j.remove()
-	case <-time.After(wait):
-		state = fmt.Sprintf("still running as job %d", j.id)
-	}
-	return j.drainOutput(), state
-}
+var errRequestGone = errors.New("the request ended before the command did. Its output is kept for check_command")
 
 // report waits for the command and returns its output since the last report.
-func (j *job) report() string {
-	out, state := j.reportParts()
-	return shorten(out) + "\n[" + state + "]"
+// When the request ends first, the output stays with the job.
+func (j *job) report(ctx context.Context, wait time.Duration) (jobOutput, error) {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-j.done:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	if ctx.Err() != nil {
+		j.keep()
+		return jobOutput{}, errRequestGone
+	}
+	select {
+	case <-j.done:
+		j.remove()
+		return j.drainOutput(j.end), nil
+	default:
+		return j.drainOutput(fmt.Sprintf("still running as job %d", j.id)), nil
+	}
+}
+
+const (
+	maxFinished = 20               // finished jobs that wait for someone to get their output
+	lostFor     = 10 * time.Minute // how long a finished job with a lost result holds back the same command once
+)
+
+// keep lists a job whose result did not reach Gemini.
+func (j *job) keep() {
+	jobsMu.Lock()
+	jobs[j.id] = j
+	j.lost, j.told = time.Now(), false
+	jobsMu.Unlock()
+	dropOldJobs()
+}
+
+// delivered is for a job whose result is on its way to Gemini.
+func (j *job) delivered() {
+	jobsMu.Lock()
+	j.lost = time.Time{}
+	jobsMu.Unlock()
+}
+
+// putBack returns output that was taken for an answer that did not arrive.
+func (j *job) putBack(out jobOutput) {
+	hidden := logScrubber.Load().snapshot()
+	j.mu.Lock()
+	if j.missing > 0 { // what came after it is gone, so it would be in the wrong place
+		j.missing += out.missing + len(out.text)
+	} else {
+		j.out = append([]byte(out.text), j.out...)
+		j.missing = out.missing
+		j.trim(hidden)
+	}
+	j.mu.Unlock()
+	j.keep()
+}
+
+// dropOldJobs forgets the jobs that finished first when too many wait for someone to get their output.
+func dropOldJobs() {
+	jobsMu.Lock()
+	var finished []*job
+	for _, j := range jobs {
+		if running, _ := jobStateSummary(j); !running {
+			finished = append(finished, j)
+		}
+	}
+	slices.SortFunc(finished, func(a, b *job) int { return a.ended.Compare(b.ended) })
+	finished = finished[:max(len(finished)-maxFinished, 0)]
+	for _, j := range finished {
+		delete(jobs, j.id)
+	}
+	jobsMu.Unlock()
+	for _, j := range finished {
+		logf("#%d output dropped, because nobody asked for it", j.id)
+	}
+}
+
+// alreadyRan holds back a command once when its last result did not reach Gemini, so that it doesn't run twice by accident.
+// It only names the job. An old result in place of a new one could be mistaken for the state after a change.
+// If the answer gets lost as well, forget makes the next call hear it again.
+func alreadyRan(command, folder string) (id int, forget func(), err error) {
+	folder, err = filepath.Abs(folder)
+	if err != nil {
+		return 0, nil, err
+	}
+	jobsMu.Lock()
+	defer jobsMu.Unlock()
+	var found []*job
+	var newest *job
+	for _, j := range jobs {
+		running, _ := jobStateSummary(j)
+		if j.lost.IsZero() || j.told || !running && time.Since(j.lost) >= lostFor ||
+			j.folder != folder || strings.TrimSpace(j.command) != strings.TrimSpace(command) {
+			continue
+		}
+		found = append(found, j)
+		if newest == nil || j.id > newest.id {
+			newest = j
+		}
+	}
+	if newest == nil {
+		return 0, nil, nil
+	}
+	tell := func(told bool) {
+		for _, j := range found {
+			j.told = told
+		}
+	}
+	tell(true)
+	_, state := jobStateSummary(newest)
+	return newest.id, func() {
+			jobsMu.Lock()
+			defer jobsMu.Unlock()
+			tell(false)
+		}, fmt.Errorf("not run again. This command already started %s ago as job %d (%s), but the connection dropped before you got the result. "+
+			"To get that result, use check_command with job %d. To run the command again, for example because something changed since, send it once more",
+			time.Since(newest.began).Round(time.Second), newest.id, state, newest.id)
 }

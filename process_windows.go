@@ -9,13 +9,24 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const shellName = "PowerShell"
+const shellName = "Windows PowerShell 5.1"
+
+// shellNote follows the description of run_command, in which Gemini reads it before each command.
+const shellNote = " && and || don't work in it: use ; or if ($?) {}. Get-Content, Set-Content and Add-Content garble text that isn't plain English: " +
+	"use read_file, write_file and edit_file, or read with Get-Content -Encoding UTF8. If Python garbles such text, set $env:PYTHONUTF8=1 first."
+
+// powershellSetup runs before each command. It only changes defaults that can't damage what works without it.
+//   - > writes UTF-16 by default, which read_file calls binary, and the curl alias hides the curl.exe that upload_link needs.
+//   - Text for other programs goes out as ASCII by default, so everything else becomes ?.
+//
+// Get-Content and Python keep their old encodings. With UTF-8 as the default, a file in the old encoding of Windows
+// loses its text when it is read and written back, and a Python script misreads the Python programs that it starts.
+const powershellSetup = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference="SilentlyContinue"; ` +
+	`$PSDefaultParameterValues['Out-File:Encoding']='utf8'; Remove-Item alias:curl -ErrorAction SilentlyContinue; ` +
+	`$OutputEncoding=New-Object Text.UTF8Encoding $false`
 
 func shell(command string) *exec.Cmd {
-	return exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-		// > writes UTF-16 by default, which read_file calls binary, and the curl alias hides the curl.exe that upload_link needs
-		`[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference="SilentlyContinue"; `+
-			`$PSDefaultParameterValues['Out-File:Encoding']='utf8'; Remove-Item alias:curl -ErrorAction SilentlyContinue`+"\n"+command)
+	return exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", powershellSetup+"\n"+command)
 }
 
 // start runs a program that Windows stops, with everything it started, when geminipc closes for any reason.
@@ -86,6 +97,7 @@ func start(cmd *exec.Cmd) (*procHandle, error) {
 func stopAll() {
 	restoreTerminal()
 	runStopHooks()
+	flushWindow(exitFlush)
 }
 
 func terminalCapabilities() (interactive, ansi bool) {

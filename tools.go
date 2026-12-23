@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 var computer = map[string]string{"windows": "Windows PC", "darwin": "Mac", "linux": "Linux PC"}[runtime.GOOS]
@@ -46,6 +47,7 @@ type arguments struct {
 	EnvVar         string     `json:"env_var"`
 	Reason         string     `json:"reason"`
 	TTLMinutes     float64    `json:"ttl_minutes"`
+	WaitSeconds    *float64   `json:"wait_seconds"` // nil from clients with an old tool list
 
 	Computer string `json:"computer"` // main, or the name of another computer
 }
@@ -75,6 +77,14 @@ func (t tool) describe() object {
 	}
 }
 
+// wait is how long to wait for output: what Gemini asked for, but never longer than the limit.
+func (a arguments) wait(limit time.Duration) time.Duration {
+	if a.WaitSeconds == nil || *a.WaitSeconds >= limit.Seconds() {
+		return limit
+	}
+	return time.Duration(max(*a.WaitSeconds, 0) * float64(time.Second))
+}
+
 func text(about string) object    { return object{"type": "string", "description": about} }
 func number(about string) object  { return object{"type": "number", "description": about} }
 func boolean(about string) object { return object{"type": "boolean", "description": about} }
@@ -89,6 +99,45 @@ func (s *server) formatEphemeralMeta(out string) (res, spillPath string) {
 		out = s.scrubber.redact(out)
 	}
 	return shortenWithSpillover(out, s.spillover)
+}
+
+// reportJob waits for a job and returns its output.
+func (s *server) reportJob(ctx context.Context, j *job, wait time.Duration, meta *callMeta) (string, error) {
+	out, err := j.report(ctx, wait)
+	if err != nil {
+		if s.cockpit != nil {
+			s.cockpit.updateTitle()
+		}
+		logf("#%d The request ended first. The output is kept", j.id)
+		if meta != nil {
+			meta.status = fmt.Sprintf("result of job %d not delivered", j.id)
+		}
+		return "", err
+	}
+	return s.jobResult(j, out, meta), nil
+}
+
+func (s *server) jobResult(j *job, out jobOutput, meta *callMeta) string {
+	if s.cockpit != nil {
+		s.cockpit.updateTitle()
+	}
+	j.delivered() // putBack changes it again when that fails
+	text := out.text
+	if out.missing > 0 {
+		text = fmt.Sprintf("[%d bytes at the start are missing, because geminipc keeps only the newest output. To get all of it, send the output to a file.]\n%s", out.missing, text)
+	}
+	formatted, spill := s.formatEphemeralMeta(text)
+	if out.missing > 0 && spill != "" {
+		formatted = strings.Replace(formatted, spillHintSuffixStart+spill, "\n[output without the missing start saved to "+spill, 1)
+	}
+	if meta != nil {
+		meta.status = out.state
+		meta.spillPath = spill
+		if meta.lost != nil {
+			*meta.lost = append(*meta.lost, func() { j.putBack(out) })
+		}
+	}
+	return formatted + "\n[" + out.state + "]"
 }
 
 func (s *server) isToolReadOnly(name string) bool {
@@ -108,24 +157,37 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 	folder, _ := os.Getwd()
 	path := text("Full path on the selected computer, or relative to " + folder + " on main")
 	// with other computers each call picks one, so the descriptions name no system or shell
-	computer, shellName := computer, shellName
+	computer, shellName, shellNote := computer, shellName, shellNote
 	others := s.snapshotOthers()
 	if len(others) > 0 {
-		computer, shellName = "chosen computer", "shell"
+		computer, shellName, shellNote = "chosen computer", "shell", ""
 	}
 	pol := s.currentPolicy()
+	waitSeconds := number(fmt.Sprintf("Seconds to wait for the command to end (default and maximum %d). Use about 5 for servers and other programs that keep running", int(maxWait.Seconds())))
 	return []tool{
 		{
 			name: "list_computers", about: "List configured computer names and shells. Use before choosing a target if unsure.", readOnly: true,
 			properties: object{},
 			run:        func(arguments) (string, error) { return s.listComputers(), nil },
 		}, {
-			name: "run_command", about: "Run a " + shellName + " command on the " + computer + ".",
+			name: "run_command", about: "Run a " + shellName + " command on the " + computer + "." + shellNote + " If a call ends without a result, use list_jobs before you run the command again.",
 			required: []string{"command"}, expected: []string{"check"}, properties: object{
 				"check":   text("Write this first, in one or two sentences: what the user asked for, what this command changes, and what could go wrong. If the user did not ask for the change, ask them instead of calling. Risky commands are held back once so you can check them again."),
-				"command": text("Shell command for the selected computer"), "cwd": text("Working folder"),
+				"command": text("Shell command for the selected computer"), "cwd": text("Working folder"), "wait_seconds": waitSeconds,
 			},
 			run: func(a arguments) (string, error) {
+				if id, forget, err := alreadyRan(heldCode.ReplaceAllString(a.Command, ""), a.Cwd); err != nil {
+					if id > 0 {
+						logf("#%d SENT AGAIN, not run again", id)
+					}
+					if meta != nil {
+						meta.status = "not run"
+						if meta.lost != nil && forget != nil {
+							*meta.lost = append(*meta.lost, forget)
+						}
+					}
+					return "", err
+				}
 				command, wait, err := s.checkCommand(a, meta)
 				if err != nil {
 					return "", err
@@ -137,53 +199,27 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				if s.cockpit != nil {
 					s.cockpit.updateTitle()
 				}
-				out, state := j.reportWithin(wait)
-				if s.cockpit != nil {
-					s.cockpit.updateTitle()
-				}
-				formatted, spill := s.formatEphemeralMeta(out)
-				if meta != nil {
-					meta.status = state
-					meta.spillPath = spill
-				}
-				return formatted + "\n[" + state + "]", nil
+				return s.reportJob(meta.context(), j, a.wait(wait), meta)
 			},
 		}, {
-			name: "check_command", about: "Get more output from a command that was still running.", readOnly: true,
-			required: []string{"job"}, properties: object{"job": number("Job number")},
+			name: "check_command", about: "Get more output from a command that was still running, or the result of one whose call ended without it.", readOnly: true,
+			required: []string{"job"}, properties: object{"job": number("Job number"), "wait_seconds": waitSeconds},
 			run: func(a arguments) (string, error) {
 				j := findJob(int(a.Job))
 				if j == nil {
 					return "", errors.New(noJob())
 				}
-				out, state := j.reportParts()
-				if s.cockpit != nil {
-					s.cockpit.updateTitle()
-				}
-				formatted, spill := s.formatEphemeralMeta(out)
-				if meta != nil {
-					meta.status = state
-					meta.spillPath = spill
-				}
-				return formatted + "\n[" + state + "]", nil
+				return s.reportJob(meta.context(), j, a.wait(maxWait), meta)
 			},
 		}, {
 			name: "stop_command", about: "Stop a running command and its child processes.",
 			required: []string{"job"}, properties: object{"job": number("Job number")},
 			run: func(a arguments) (string, error) {
-				out, state, err := stopJobParts(int(a.Job))
+				j, out, err := stopJobParts(int(a.Job))
 				if err != nil {
 					return "", err
 				}
-				if s.cockpit != nil {
-					s.cockpit.updateTitle()
-				}
-				formatted, spill := s.formatEphemeralMeta(out)
-				if meta != nil {
-					meta.status = state
-					meta.spillPath = spill
-				}
-				return formatted + "\n[" + state + "]", nil
+				return s.jobResult(j, out, meta), nil
 			},
 		}, {
 			name: "list_jobs", about: "List open commands (running or finished with uncollected output).", readOnly: true,

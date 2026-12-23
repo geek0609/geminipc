@@ -44,7 +44,9 @@ go test ./...     # add -race on Linux or macOS; CI does
 - The tunnel only passes `/.well-known/`, `/oauth/`, `/mcp` and `/link/`. The relay sets that for its addresses, `tunnelRules` for own domains, and `publicPaths` in `server.go` checks it again, so a new route has to live under one of them. Change them together.
 - Do not repeat a tool call after a crash or timeout, because it may already have run.
 - Never hold the locks of two subsystems at once. Copy what you need and unlock. `logMu` is always taken last.
+- Selecting text in the classic Windows console blocks every write to it. After `startWindow`, write only with `writeStdout` or `logf`, which return at once, so that tools never wait for the window.
 - `os.Exit` skips `defer`, so the terminal is restored in `stopAll`.
+- Don't make `Get-Content` or Python use UTF-8 by default on Windows. Files in the old encoding would lose text without a warning when a command reads them and writes them back. `TestPowerShellEncodings` has the cases.
 - Commands have no terminal on purpose, so that ones that ask a question fail instead of hanging.
 
 ## Releasing
