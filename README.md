@@ -153,7 +153,7 @@ To be asked before each call to an MCP server's tools, add `"askInWindow": true`
 
 ### Activity log
 
-What the window shows is also saved in `~/.geminipc.log`, so you can see later what Gemini did. It stays on your computer. At 5 MB it becomes `~/.geminipc.log.1`, which replaces the one before. Secrets that geminipc knows are hidden, but other private text in commands and file names is not. Gemini's file tools can't open the log, though shell commands can. To turn it off, add `"activityLog": false` to `~/.geminipc.json`.
+What the window shows is also saved in `~/.geminipc.log`, so you can see later what Gemini did. Selecting text can pause the window, but not Gemini's work. If too many lines wait, the window skips the oldest and says so, and the file still has them. It stays on your computer. At 5 MB it becomes `~/.geminipc.log.1`, which replaces the one before. Secrets that geminipc knows are hidden, but other private text in commands and file names is not. Gemini's file tools can't open the log, though shell commands can. To turn it off, add `"activityLog": false` to `~/.geminipc.json`.
 
 ### Recovering files
 

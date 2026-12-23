@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -66,6 +67,12 @@ type question struct {
 	byPhone bool       // who answered, set before done
 	until   time.Time  // when the phone may no longer answer it
 	done    chan error // gets one answer, nil when the command may run
+}
+
+// showing is one time that a question is put on the screen.
+type showing struct {
+	over atomic.Bool               // it was answered or taken away, so it is not written anymore
+	at   atomic.Pointer[time.Time] // when it was on the screen; nil before
 }
 
 // questionKey is the same only for exactly the same thing in the same folder.
@@ -239,7 +246,7 @@ func (c *cockpitState) settle(q *question, answer error) bool {
 		c.questions = append(c.questions[:i:i], c.questions[i+1:]...)
 		q.done <- answer
 		if c.shown == q {
-			c.shown = nil
+			c.hideQuestion()
 			c.showQuestion()
 		}
 		return true
@@ -253,7 +260,7 @@ func (c *cockpitState) refuseQuestions(answer error) {
 	defer c.logMu.Unlock()
 	open := c.questions
 	c.questions = nil
-	c.shown = nil
+	c.hideQuestion()
 	c.late, c.grants = nil, nil
 	for _, q := range open {
 		q.done <- answer
@@ -273,17 +280,35 @@ func (c *cockpitState) showQuestion() {
 	}
 	c.shown = c.questions[0]
 	c.shown.warned = false
-	writeStdout("\a" + c.shown.text)
-	_ = c.term.flushKeys() // typed before the question was there
 	c.lastKey = time.Now()
+	show, term := &showing{}, c.term
+	c.showing = show
+	// the window can be behind, and a key must not answer a question that nobody has seen yet
+	queueWindow(windowItem{text: "\a" + c.shown.text, stale: &show.over, after: func() {
+		_ = term.flushKeys() // typed before the question was there
+		now := time.Now()
+		show.at.Store(&now)
+	}})
+}
+
+// hideQuestion is for a question that ended or is shown again later. The caller holds logMu.
+func (c *cockpitState) hideQuestion() {
+	if c.showing != nil {
+		c.showing.over.Store(true)
+	}
+	c.shown, c.showing = nil, nil
 }
 
 func (c *cockpitState) flushLogs() {
 	if c.inPrompt || c.shown != nil {
 		return
 	}
+	if c.bufLost > 0 {
+		writeStdout(droppedNote(c.bufLost))
+		c.bufLost = 0
+	}
 	for _, line := range c.bufLogs {
-		writeStdout(line)
+		writeLog(line)
 	}
 	c.bufLogs = nil
 }
@@ -293,7 +318,7 @@ func (c *cockpitState) refreshQuestion() {
 	c.logMu.Lock()
 	defer c.logMu.Unlock()
 	if c.shown != nil && len(c.bufLogs) > 0 {
-		c.shown = nil
+		c.hideQuestion()
 		c.showQuestion()
 	}
 }
@@ -305,6 +330,13 @@ func (c *cockpitState) answerKey(b byte) bool {
 	q := c.shown
 	if q == nil {
 		return false
+	}
+	at := c.showing.at.Load()
+	if at == nil { // not on the screen yet
+		return strings.ContainsRune("aAfFdD", rune(b))
+	}
+	if at.After(c.lastKey) {
+		c.lastKey = *at
 	}
 	now := time.Now()
 	soon := now.Sub(c.lastKey) < askQuiet

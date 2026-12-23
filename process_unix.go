@@ -57,6 +57,7 @@ func stopAll() {
 	for group := range groups {
 		syscall.Kill(-group, syscall.SIGKILL)
 	}
+	flushWindow(exitFlush)
 }
 
 func terminalCapabilities() (interactive, ansi bool) {

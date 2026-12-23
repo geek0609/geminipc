@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,12 +36,14 @@ type cockpitState struct {
 	promptMu sync.Mutex // held while reading a line for n/k/u
 	logMu    sync.Mutex // serializes stdout writes and prompt buffering
 	bufLogs  []string
+	bufLost  int // lines dropped from bufLogs
 	inPrompt bool
 
 	// also guarded by logMu
 	keys      bool        // someone can press keys
 	questions []*question // oldest first
 	shown     *question   // the one on the screen, which a and d answer
+	showing   *showing    // set with shown
 	lastKey   time.Time
 	folders   []string // deletes inside these need no answer in this session
 
@@ -88,16 +91,34 @@ func (c *cockpitState) logLine(formatted string) {
 	c.logMu.Lock()
 	defer c.logMu.Unlock()
 	if c.inPrompt || c.shown != nil {
-		c.bufLogs = append(c.bufLogs, formatted)
+		var lost int
+		c.bufLogs, lost = newestLogs(append(c.bufLogs, formatted))
+		c.bufLost += lost
 		return
 	}
-	writeStdout(formatted)
+	writeLog(formatted)
+}
+
+// newestLogs drops the oldest entries when there are too many, and says how many lines they had.
+func newestLogs(logs []string) (kept []string, lost int) {
+	lines, bytes := 0, 0
+	for i := len(logs) - 1; i >= 0; i-- {
+		lines += strings.Count(logs[i], "\n")
+		bytes += len(logs[i])
+		if i < len(logs)-1 && (lines > maxWindowLines || bytes > maxWindowBytes) {
+			for _, old := range logs[:i+1] {
+				lost += strings.Count(old, "\n")
+			}
+			return slices.Clone(logs[i+1:]), lost
+		}
+	}
+	return logs, 0
 }
 
 func (c *cockpitState) beginPrompt() {
 	c.logMu.Lock()
 	c.inPrompt = true
-	c.shown = nil // shown again after the prompt
+	c.hideQuestion() // shown again after the prompt
 	c.logMu.Unlock()
 	if c.term != nil {
 		_ = c.term.exitRaw()
@@ -196,6 +217,7 @@ func (c *cockpitState) startInteractive(term rawTerminal) error {
 
 func (c *cockpitState) readPromptLine(prompt string, r *bufio.Reader) string {
 	writeStdout(prompt)
+	flushWindow(0) // an answer counts only for something the user can see
 	line, _ := r.ReadString('\n')
 	return strings.TrimSpace(line)
 }

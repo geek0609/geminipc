@@ -86,6 +86,7 @@ func start(cmd *exec.Cmd) (*procHandle, error) {
 func stopAll() {
 	restoreTerminal()
 	runStopHooks()
+	flushWindow(exitFlush)
 }
 
 func terminalCapabilities() (interactive, ansi bool) {

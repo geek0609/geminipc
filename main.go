@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log"
 	"maps"
 	"net"
 	"net/http"
@@ -204,7 +205,8 @@ func runWithTimers(maxIdle, maxFor time.Duration, skipAsk bool) error {
 			addStopHook(srv.secrets.clear)
 			watcher.start(reloadCtx, srv)
 			// a header timeout only: longer ones would cut the 80-second waits for output and big downloads.
-			web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second}
+			web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(httpErrors{}, "", 0)}
+			startWindow()
 			go web.Serve(listener)
 			showSecret := false
 			if interactive {
@@ -221,7 +223,7 @@ func runWithTimers(maxIdle, maxFor time.Duration, skipAsk bool) error {
 				account = "" // a kept sign-in that is not in use
 				go checkReachable(base)
 			}
-			fmt.Print(srv.welcome(account, showSecret))
+			writeStdout(srv.welcome(account, showSecret))
 			if interactive {
 				if err := srv.cockpit.startInteractive(newRawTerminal()); err != nil {
 					logf("Hotkeys unavailable: %v", err)
@@ -517,6 +519,14 @@ func runCloudflared(plan tunnelPlan, http2 bool, onConnected func()) (tunnelOutc
 	}
 }
 
+// httpErrors logs problems of the web server, which would otherwise write to the window directly.
+type httpErrors struct{}
+
+func (httpErrors) Write(p []byte) (int, error) {
+	logf("%s", strings.TrimSpace(string(p)))
+	return len(p), nil
+}
+
 // logf shows what Gemini does. Hidden characters are removed and extra lines are indented,
 // so a command cannot disguise itself as something else. Secrets are hidden here, so no caller can forget to.
 func logf(format string, a ...any) {
@@ -532,7 +542,7 @@ func logf(format string, a ...any) {
 		c.logLine(line)
 		return
 	}
-	writeStdout(line)
+	writeLog(line)
 }
 
 // visible removes hidden characters, such as zero-width spaces, and keeps new lines and tabs.
