@@ -355,6 +355,39 @@ func (p *pathPolicy) checkPath(path string) error {
 	return nil
 }
 
+// checkOpened checks a file that was opened to be read. A link can change after checkPath and before
+// opening, so this checks where the path leads now, and that this is the file that was opened.
+func (m pathMatcher) checkOpened(path string, file *os.File) error {
+	real, err := realPath(path)
+	if err != nil {
+		return err
+	}
+	if target := normalizeCaseForFS(real); unusualPath(target) || m.matches(target) {
+		return errPathBlocked
+	}
+	opened, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if now, err := os.Lstat(real); err != nil || !os.SameFile(now, opened) {
+		return errors.New("this file was replaced while it was opened. Try again")
+	}
+	return nil
+}
+
+// openRegular opens a file to read it. Use checkPath first, so that errors say nothing about blocked files.
+func (m pathMatcher) openRegular(path string) (*os.File, os.FileInfo, error) {
+	file, info, err := openRegular(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := m.checkOpened(path, file); err != nil {
+		file.Close()
+		return nil, nil, err
+	}
+	return file, info, nil
+}
+
 // writeTarget checks path and returns the file to write: the real one when path is a symlink,
 // so that the link stays. Writing to path itself would replace the link, and following it only then
 // could lead somewhere that was not checked. The writer has to refuse links, in case the real file became one.

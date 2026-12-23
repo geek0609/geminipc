@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -69,20 +68,14 @@ func readZipXML(f *zip.File, xmlCount *int, total *int64) ([]byte, error) {
 	return data, nil
 }
 
-func extractOfficeText(filePath, ext string) (string, error) {
-	info, err := os.Stat(filePath)
-	if err != nil {
-		return "", err
-	}
-	if info.Size() > maxDocArchiveBytes {
+func extractOfficeText(file io.ReaderAt, size int64, ext string) (string, error) {
+	if size > maxDocArchiveBytes {
 		return "", fmt.Errorf("this %s file is over %d MB; use download_link instead", ext, maxDocArchiveBytes>>20)
 	}
-	zr, err := zip.OpenReader(filePath)
+	zr, err := zip.NewReader(file, size)
 	if err != nil {
 		return "", docCorruptErr(ext)
 	}
-	defer zr.Close()
-
 	entries := make(map[string]*zip.File, len(zr.File))
 	for _, f := range zr.File {
 		entries[path.Clean(strings.TrimPrefix(strings.ReplaceAll(f.Name, `\`, "/"), "/"))] = f

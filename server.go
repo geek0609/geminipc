@@ -101,6 +101,7 @@ func newServer(base, key string) *server {
 		secrets:    sec,
 	}
 	c.setupPhone = s.setupPhone
+	u.policy = s.currentPolicy
 	s.lastActivity.Store(time.Now().UnixNano())
 	s.syncSecrets(settings{Key: key})
 	return s
@@ -690,6 +691,10 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
+	if err := s.currentPolicy().matcher().checkOpened(l.Path, file); err != nil {
+		http.Error(w, err.Error(), 403)
+		return
+	}
 	info, err := file.Stat()
 	if err != nil {
 		http.Error(w, err.Error(), 500)
@@ -789,8 +794,11 @@ func (s *server) serveZip(w http.ResponseWriter, root string) {
 		if oerr != nil {
 			return nil
 		}
+		defer src.Close()
+		if m.checkOpened(p, src) != nil {
+			return nil
+		}
 		_, cerr := io.Copy(dst, src)
-		src.Close()
 		return cerr
 	})
 }

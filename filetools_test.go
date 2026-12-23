@@ -357,3 +357,47 @@ func TestLinkSwappedBeforeWrite(t *testing.T) {
 		t.Errorf("the settings were changed to %q", data)
 	}
 }
+
+// A link that is switched between the check and opening must not show a blocked file.
+func TestLinkSwappedBeforeRead(t *testing.T) {
+	home := tempHome(t)
+	dir := t.TempDir()
+	fine, blocked, path := filepath.Join(dir, "fine.txt"), filepath.Join(home, ".geminipc.json"), filepath.Join(dir, "link")
+	put(t, fine, "fine")
+	put(t, blocked, "hidden")
+	linkFile(t, blocked, path)
+	m := newPathPolicy(nil, nil).matcher()
+	if _, _, err := m.openRegular(path); err != errPathBlocked {
+		t.Errorf("still leads to the blocked file: %v", err)
+	}
+	opened, err := os.Open(path) // the blocked file
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	os.Remove(path)
+	linkFile(t, fine, path)
+	if err := m.checkOpened(path, opened); err == nil {
+		t.Error("the blocked file counts as the one that the link leads to now")
+	}
+	file, _, err := m.openRegular(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+
+	// the same for a folder on the way to a file that is written
+	linkFolder(t, home, filepath.Join(dir, "folder"))
+	s := startServer(t)
+	for _, name := range []string{".geminipc.json", filepath.Join(".ssh", "authorized_keys")} {
+		if _, err := s.undo.write("upload", filepath.Join(dir, "folder", name), strings.NewReader("x"), true, nil); err != errPathBlocked {
+			t.Errorf("%s: %v", name, err)
+		}
+		if left, _ := filepath.Glob(filepath.Join(home, name+"*.part")); len(left) != 0 {
+			t.Errorf("left over: %v", left)
+		}
+	}
+	if data, _ := os.ReadFile(blocked); string(data) != "hidden" || there(filepath.Join(home, ".ssh", "authorized_keys")) {
+		t.Error("a blocked file was written")
+	}
+}

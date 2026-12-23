@@ -28,7 +28,14 @@ func openRegular(path string) (*os.File, os.FileInfo, error) {
 		return nil, nil, errNotRegular
 	}
 	file, err := os.Open(path)
-	return file, info, err
+	if err != nil {
+		return nil, nil, err
+	}
+	if info, err = file.Stat(); err != nil {
+		file.Close()
+		return nil, nil, err
+	}
+	return file, info, nil
 }
 
 // textReader gives the text of a file as UTF-8. UTF-16 counts as text only with a byte order mark.

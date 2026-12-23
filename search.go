@@ -326,9 +326,6 @@ func grepFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 
 	named := !info.IsDir() // a file that is asked for by name is searched whatever its size
 	scanFile := func(path, rel string) error {
-		if m.isDenied(path) {
-			return nil
-		}
 		if globPat != "" {
 			ok, _ := filepath.Match(globPat, strings.ToLower(filepath.Base(path)))
 			if !ok {
@@ -344,8 +341,10 @@ func grepFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 			reason = fmt.Sprintf("reached %d files scanned limit", maxGrepScanned)
 			return filepath.SkipAll
 		}
-		f, info, err := openRegular(path)
-		if errors.Is(err, errNotRegular) {
+		f, info, err := m.openRegular(path)
+		if errors.Is(err, errPathBlocked) {
+			return nil
+		} else if errors.Is(err, errNotRegular) {
 			skipped.notRegular++
 			return nil
 		} else if err != nil {

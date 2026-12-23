@@ -42,6 +42,7 @@ type undoTape struct {
 	total     int64
 	maxSingle int64
 	maxTotal  int64
+	policy    func() *pathPolicy
 }
 
 func newUndoTape() *undoTape {
@@ -49,6 +50,13 @@ func newUndoTape() *undoTape {
 		maxSingle: maxUndoSingleBytes,
 		maxTotal:  maxUndoTotalBytes,
 	}
+}
+
+func (u *undoTape) currentPolicy() *pathPolicy {
+	if u == nil || u.policy == nil {
+		return nil // which still blocks what is always blocked
+	}
+	return u.policy()
 }
 
 // Stage bytes outside the tape lock. A stalled upload cannot block undo.
@@ -60,6 +68,11 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 		return 0, err
 	}
 	defer os.Remove(temp)
+	// again, because a folder in the path may have become a link. The new file is in the folder that
+	// path led to then, so renaming it fails if that changes once more.
+	if err := u.currentPolicy().checkPath(path); err != nil {
+		return 0, err
+	}
 	if u == nil {
 		return 0, os.Rename(temp, path)
 	}

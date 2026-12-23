@@ -60,8 +60,10 @@ func rules(folder string, policy *pathPolicy) (file, text string, err error) {
 		if err := policy.checkPath(path); err != nil {
 			return "", "", err
 		}
-		f, err := os.Open(path)
-		if err != nil {
+		f, _, err := policy.matcher().openRegular(path)
+		if errors.Is(err, errPathBlocked) {
+			return "", "", err
+		} else if err != nil {
 			continue
 		}
 		data, err := io.ReadAll(io.LimitReader(f, maxRules+1))

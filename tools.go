@@ -255,7 +255,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				if err := pol.checkPath(a.Path); err != nil {
 					return "", err
 				}
-				return readFile(a.Path, int(a.Offset), int(a.Limit))
+				return readFile(a.Path, int(a.Offset), int(a.Limit), pol)
 			},
 		}, {
 			name: "download_link", about: "Get a link, valid for 15 minutes, to download any file (or folder as ZIP) from the " + computer + ", such as a PDF. Anyone with the link can open it.", readOnly: true, asks: true,
@@ -415,7 +415,7 @@ func editFileWithUndo(a arguments, undo *undoTape, meta *callMeta) (string, erro
 			return "", fmt.Errorf("edit #%d: old_text must not be empty", i+1)
 		}
 	}
-	file, _, err := openRegular(a.Path)
+	file, _, err := undo.currentPolicy().matcher().openRegular(a.Path)
 	if err != nil {
 		return "", err
 	}
@@ -594,21 +594,20 @@ func listFiles(path string, policy ...*pathPolicy) (string, error) {
 // shortcut: bigger files are refused, not paged; read lines as a stream if Gemini needs to page through them
 const maxRead = 20 << 20
 
-func readFile(path string, offset, limit int) (string, error) {
+func readFile(path string, offset, limit int, pol *pathPolicy) (string, error) {
 	logf("READ  %s", path)
+	file, info, err := pol.matcher().openRegular(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
 	var text string
 	if ext, ok := isOfficeDoc(path); ok {
-		var err error
-		text, err = extractOfficeText(path, ext)
+		text, err = extractOfficeText(file, info.Size(), ext)
 		if err != nil {
 			return "", err
 		}
 	} else {
-		file, _, err := openRegular(path)
-		if err != nil {
-			return "", err
-		}
-		defer file.Close()
 		// one byte past the limit shows a file is too big; the size from Stat is 0 for /proc files
 		data, err := io.ReadAll(io.LimitReader(file, maxRead+1))
 		if err != nil {
