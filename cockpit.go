@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	hotkeyLegend = "Keys: [p]ause  [r]ead-only  [k]ill job  [n]ote  [u]ndo  [x]wipe secrets  [?]help  [Ctrl+C] quit"
+	hotkeyLegend = "Keys: [p]ause  [r]ead-only  [k]ill job  [n]ote  [u]ndo  [x]wipe secrets  [m]obile approvals  [?]help  [Ctrl+C] quit"
 	maxNoteRunes = 1000
 )
 
@@ -44,7 +44,11 @@ type cockpitState struct {
 	lastKey   time.Time
 	folders   []string // deletes inside these need no answer in this session
 
-	notify func() // tells the user that a question is waiting; nil in tests
+	late   map[string]*question // by ID: nobody answered in time, but the phone still may
+	grants map[string]time.Time // by question.key: the phone allowed it late, once, until then
+
+	setupPhone func(r *bufio.Reader)
+	notify     func() // tells the user that a question is waiting; nil in tests
 
 	term    rawTerminal
 	undo    *undoTape
@@ -244,6 +248,10 @@ func (c *cockpitState) handleKey(b byte, r *bufio.Reader) {
 			c.secrets.clear()
 		}
 		logf("Cleared active RAM secrets")
+	case 'm', 'M':
+		if c.setupPhone != nil {
+			c.setupPhone(r)
+		}
 	case 'f', 'F':
 		c.logMu.Lock()
 		had := len(c.folders) > 0

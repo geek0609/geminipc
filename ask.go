@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -21,6 +22,12 @@ var (
 	askQuiet = time.Second
 )
 
+const (
+	lateFor  = 10 * time.Minute // how long the phone may still answer after the request ended
+	grantFor = 5 * time.Minute  // and how long Gemini then has to send it again
+	maxLate  = 20
+)
+
 const maxAskLines = 200 // more than anyone can check in the time there is
 
 var (
@@ -30,6 +37,8 @@ var (
 	errAskNoAnswer = errors.New("not run, because nobody allowed it in the geminipc window in time. " +
 		"That computer is set to ask the user first. " +
 		"Do not try another way. Tell the user, and send it again only when they say they are at that computer")
+	errAskLate = errors.New("not run yet, because nobody answered in time. The user can still answer on their phone for 10 minutes. " +
+		"Do not try another way. Tell the user. When they say they allowed it, send exactly the same thing again, once")
 	errAskNoKeys = errors.New("not run. That computer is set to ask the user first in the geminipc window, but geminipc can't read keys there, because it is not running in a terminal. " +
 		"Do not try another way. Tell the user. They can start geminipc in a terminal on that computer, or run the command themselves")
 	errAskTooLong = errors.New("not run, because the user has to allow this in the geminipc window and it is too long to check there. " +
@@ -46,10 +55,26 @@ var (
 )
 
 type question struct {
+	id, key      string
+	kind         askKind
+	command, cwd string          // redacted, for the page on the phone
+	phone        func(id string) // tells the phone; nil without one
+
 	text   string
 	folder string // F allows deletes in it for this session; "" when that is not offered
 	warned bool
+	until  time.Time  // when the phone may no longer answer it
 	done   chan error // gets one answer, nil when the command may run
+}
+
+// questionKey is the same only for exactly the same thing in the same folder.
+func questionKey(kind askKind, command, cwd string) string {
+	if kind == askCommand {
+		if folder, err := filepath.Abs(cwd); err == nil {
+			cwd = folder
+		}
+	}
+	return kind.what + "\x00" + strings.TrimSpace(command) + "\x00" + cwd
 }
 
 // askUser waits until the user allows a command that already passed Gemini's own check, or a tool call.
@@ -68,12 +93,19 @@ func (s *server) askUser(kind askKind, command, cwd string, meta *callMeta) (tim
 		offer = folderToAllow(command, folder)
 	}
 	text, err := questionText(kind, s.scrubber.redact(command), s.scrubber.redact(folder), offer != "", terminalWidth())
-	how := "ALLOWED by a key press"
+	how := "ALLOWED by you"
+	key := questionKey(kind, command, cwd)
 	if err == nil {
-		if kind == askCommand && s.cockpit.folderAllowed(command, folder) {
+		if s.cockpit.takeGrant(key) {
+			how = "ALLOWED on your phone earlier"
+		} else if kind == askCommand && s.cockpit.folderAllowed(command, folder) {
 			how = "ALLOWED, because you allowed deletes in this folder. Press f to ask again"
 		} else {
-			err = s.cockpit.ask(ctx, &question{text: text, folder: offer}, began)
+			q := &question{id: rand.Text(), key: key, kind: kind, command: s.scrubber.redact(command), cwd: s.scrubber.redact(folder), text: text, folder: offer}
+			if s.currentPhone() != nil {
+				q.phone = s.tellPhone
+			}
+			err = s.cockpit.ask(ctx, q, began)
 		}
 	}
 	if err == nil {
@@ -86,12 +118,12 @@ func (s *server) askUser(kind askKind, command, cwd string, meta *callMeta) (tim
 		switch {
 		case errors.Is(err, errAskRefused):
 			status = "refused by the user"
-			logf("REFUSED by a key press")
-		case errors.Is(err, errAskNoAnswer):
+			logf("REFUSED by you")
+		case errors.Is(err, errAskNoAnswer), errors.Is(err, errAskLate):
 			status = "no answer"
-			logf("REFUSED, because nobody answered in time")
+			logf("NOT RUN, because nobody answered in time")
 		default:
-			logf("REFUSED  %v", err)
+			logf("NOT RUN  %v", err)
 		}
 		if meta != nil {
 			meta.status = status
@@ -113,13 +145,14 @@ func (c *cockpitState) ask(ctx context.Context, q *question, began time.Time) er
 
 	c.logMu.Lock()
 	err := c.blocked()
-	if err == nil && !c.keys {
+	if err == nil && !c.keys && q.phone == nil {
 		err = errAskNoKeys
 	}
 	if err != nil {
 		c.logMu.Unlock()
 		return err
 	}
+	c.dropLateKey(q.key) // the new question replaces it
 	c.questions = append(c.questions, q)
 	if c.inPrompt {
 		writeStdout("\a\n  A command is waiting for your answer. Finish or cancel this first.\n")
@@ -131,6 +164,9 @@ func (c *cockpitState) ask(ctx context.Context, q *question, began time.Time) er
 	if c.notify != nil {
 		go c.notify()
 	}
+	if q.phone != nil {
+		go q.phone(q.id)
+	}
 
 	select {
 	case err = <-q.done:
@@ -139,9 +175,14 @@ func (c *cockpitState) ask(ctx context.Context, q *question, began time.Time) er
 		err = errAskGone
 	case <-timer.C:
 		err = errAskNoAnswer
+		if q.phone != nil {
+			err = errAskLate
+		}
 	}
 	c.logMu.Lock()
-	c.settle(q, err)
+	if c.settle(q, err) && err == errAskLate {
+		c.keepLate(q)
+	}
 	c.logMu.Unlock()
 	return <-q.done // a key pressed at the same moment may have been first
 }
@@ -174,8 +215,8 @@ func (c *cockpitState) stillAllowed(ctx context.Context, began time.Time) error 
 	return nil
 }
 
-// settle answers a question once and shows the next one. The caller holds logMu.
-func (c *cockpitState) settle(q *question, answer error) {
+// settle answers a question once and shows the next one. It reports false when it had an answer. The caller holds logMu.
+func (c *cockpitState) settle(q *question, answer error) bool {
 	for i, open := range c.questions {
 		if open != q {
 			continue
@@ -186,8 +227,9 @@ func (c *cockpitState) settle(q *question, answer error) {
 			c.shown = nil
 			c.showQuestion()
 		}
-		return
+		return true
 	}
+	return false
 }
 
 // refuseQuestions ends every open question with the same answer.
@@ -197,6 +239,7 @@ func (c *cockpitState) refuseQuestions(answer error) {
 	open := c.questions
 	c.questions = nil
 	c.shown = nil
+	c.late, c.grants = nil, nil
 	for _, q := range open {
 		q.done <- answer
 	}
@@ -210,7 +253,7 @@ func (c *cockpitState) showQuestion() {
 		return
 	}
 	c.flushLogs()
-	if len(c.questions) == 0 {
+	if len(c.questions) == 0 || !c.keys { // without keys only the phone answers
 		return
 	}
 	c.shown = c.questions[0]
@@ -282,6 +325,94 @@ func (c *cockpitState) folderAllowed(command, cwd string) bool {
 	folders := slices.Clone(c.folders)
 	c.logMu.Unlock()
 	return slices.ContainsFunc(folders, func(folder string) bool { return plainDeleteInside(command, cwd, folder) })
+}
+
+// The functions below are for answers from the phone.
+
+func (c *cockpitState) keepLate(q *question) {
+	now := time.Now()
+	for id, old := range c.late {
+		if now.After(old.until) {
+			delete(c.late, id)
+		}
+	}
+	if c.late == nil || len(c.late) >= maxLate {
+		c.late = map[string]*question{}
+	}
+	q.until = now.Add(lateFor)
+	c.late[q.id] = q
+}
+
+func (c *cockpitState) dropLateKey(key string) {
+	for id, q := range c.late {
+		if q.key == key {
+			delete(c.late, id)
+		}
+	}
+}
+
+func (c *cockpitState) dropLate() {
+	c.logMu.Lock()
+	c.late, c.grants = nil, nil
+	c.logMu.Unlock()
+}
+
+// find returns a question the phone may answer. The caller holds logMu.
+func (c *cockpitState) find(id string) (q *question, late bool) {
+	for _, q := range c.questions {
+		if q.phone != nil && q.id == id {
+			return q, false
+		}
+	}
+	if q := c.late[id]; q != nil && time.Now().Before(q.until) {
+		return q, true
+	}
+	return nil, false
+}
+
+func (c *cockpitState) questionFor(id string) *question {
+	c.logMu.Lock()
+	defer c.logMu.Unlock()
+	q, _ := c.find(id)
+	return q
+}
+
+func (c *cockpitState) answerFromPhone(id string, allow bool) (found, late bool) {
+	c.logMu.Lock()
+	defer c.logMu.Unlock()
+	q, late := c.find(id)
+	if q == nil || c.blocked() != nil {
+		return false, false
+	}
+	if !late {
+		var answer error
+		if !allow {
+			answer = errAskRefused
+		}
+		return c.settle(q, answer), false
+	}
+	delete(c.late, id)
+	if allow {
+		if c.grants == nil || len(c.grants) >= maxLate {
+			c.grants = map[string]time.Time{}
+		}
+		c.grants[q.key] = time.Now().Add(grantFor)
+	}
+	return true, true
+}
+
+func (c *cockpitState) hasGrant(key string) bool {
+	c.logMu.Lock()
+	defer c.logMu.Unlock()
+	return time.Now().Before(c.grants[key])
+}
+
+func (c *cockpitState) takeGrant(key string) bool {
+	c.logMu.Lock()
+	defer c.logMu.Unlock()
+	until, ok := c.grants[key]
+	delete(c.grants, key)
+	return ok && time.Now().Before(until)
 }
 
 // questionText builds the question. Every line of the command gets a mark in front, also where it

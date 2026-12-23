@@ -129,6 +129,11 @@ func (s *server) checkCommand(a arguments, meta *callMeta) (string, time.Duratio
 	if check := strings.Join(strings.Fields(a.Check), " "); check != "" {
 		logf("CHECK  %s", truncateRunes(s.scrubber.redact(check), maxCheck))
 	}
+	// allowed on the phone after the request had ended, so it passed Gemini's own check already
+	if plain := heldCode.ReplaceAllString(a.Command, ""); s.asksInWindow() && s.cockpit.hasGrant(questionKey(askCommand, plain, a.Cwd)) {
+		wait, err := s.askUser(askCommand, plain, a.Cwd, meta)
+		return plain, wait, err
+	}
 	command, why, code := s.holds.review(a.Command, a.Cwd)
 	if why == "" {
 		if !s.asksInWindow() || !mustAsk(command) {

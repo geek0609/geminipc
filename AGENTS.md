@@ -27,6 +27,8 @@ go test ./...     # add -race on Linux or macOS; CI does
 - Every built-in tool that takes a path checks `pathPolicy`, and links check it again when they are used. Moving a folder counts as access to everything in it.
 - `readOnly: true` means Gemini may run the tool without asking the user, and read-only mode allows it. Use it only for tools that change nothing and run nothing. Add `asks: true` when Gemini should ask anyway, as for `download_link`, which makes a file public.
 - Never put a token on a command line, in the log or in an error. Never follow redirects with a token.
+- Questions exist because Gemini can be tricked, so nothing that Gemini can see or send may answer one. Never put an approval link in a tool result.
+- `logf` hides secrets and writes to the window and `~/.geminipc.log`. Don't write to either in another way.
 - Do not claim that path rules or redaction contain shell commands. They don't.
 
 ## Easy to break
@@ -51,4 +53,4 @@ Only when the user asks. CI has to pass on Windows, macOS and Linux first.
 
 ## Not planned
 
-Serving local web apps through the tunnel (they would share an origin with sign-in and links), typing into running commands, and a remote control page. Ask before starting any of these.
+Serving local web apps through the tunnel (they would share an origin with sign-in and links), typing into running commands, and a remote control page. The paired phone only answers questions: it can't start anything, and the link in its notification must never be enough to answer. Ask before starting any of these.

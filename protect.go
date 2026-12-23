@@ -451,6 +451,9 @@ func collectSettingsSecrets(set settings, clientSecret, refreshToken string) []s
 			}
 		}
 	}
+	if set.Phone != nil && len(set.Phone.Push) >= 8 {
+		secrets = append(secrets, set.Phone.Push)
+	}
 	for _, srv := range set.MCPServers {
 		for k, v := range srv.Env {
 			addAuthValue(k, v)
@@ -479,6 +482,7 @@ func (s *server) configureProtection(set settings) {
 	s.cfgMu.Lock()
 	s.policy = pol
 	s.askInWindow = onByDefault(set.AskInWindow)
+	s.phone = set.Phone
 	s.cfgMu.Unlock()
 	s.syncSecrets(set)
 }

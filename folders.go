@@ -39,7 +39,7 @@ func plainDeleteInside(command, cwd, folder string) bool {
 		windows := runtime.GOOS == "windows"
 		switch {
 		case slices.Contains(strings.FieldsFunc(word, func(r rune) bool { return r == '/' || r == '\\' }), ".."),
-			!windows && strings.Contains(word, `\`), // an escape in bash
+			!windows && strings.ContainsAny(word, `\:`), // an escape in bash, and a drive elsewhere
 			windows && !drivePath.MatchString(word) && (strings.Contains(word, ":") || strings.ContainsAny(word[:1], `\/`)):
 			return false
 		}

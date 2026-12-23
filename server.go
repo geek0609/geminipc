@@ -53,6 +53,7 @@ type server struct {
 	mcpMode  string // "" / "direct" or "search"
 
 	askInWindow bool
+	phone       *phoneSettings
 	skipAsk     bool // started with --dangerously-skip-permissions; only set before serving
 
 	mcpMgr   *mcpManager
@@ -65,6 +66,8 @@ type server struct {
 	cockpit      *cockpitState
 	secrets      *secretStore
 	holds        commandHolds
+	phoneMu      sync.Mutex
+	pairing      *pairing // guarded by phoneMu
 	lastActivity atomic.Int64
 
 	mu    sync.Mutex
@@ -89,6 +92,7 @@ func newServer(base, key string) *server {
 		cockpit:   c,
 		secrets:   sec,
 	}
+	c.setupPhone = s.setupPhone
 	s.lastActivity.Store(time.Now().UnixNano())
 	s.syncSecrets(settings{Key: key})
 	return s
@@ -158,6 +162,10 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("/mcp", s.mcp)
 	mux.HandleFunc("GET /link/secret/{token}", s.secretForm)
 	mux.HandleFunc("POST /link/secret/{token}", s.secretSubmit)
+	mux.HandleFunc("GET /link/phone/{id}", s.pairPhone)
+	mux.HandleFunc("POST /link/phone/{id}", s.pairPhone)
+	mux.HandleFunc("GET /link/approve/{id}", s.approvePage)
+	mux.HandleFunc("POST /link/approve/{id}", s.approvePage)
 	mux.HandleFunc("GET /link/{data}/{name}", s.download)
 	mux.HandleFunc("PUT /link/{data}/{name}", s.upload)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -142,6 +142,8 @@ func (s *server) applyReloadedSettings(next settings) {
 	asks := onByDefault(next.AskInWindow)
 	askChanged := s.askInWindow != asks
 	s.askInWindow = asks
+	phoneChanged := (s.phone == nil) != (next.Phone == nil) || s.phone != nil && *s.phone != *next.Phone
+	s.phone = next.Phone
 	s.cfgMu.Unlock()
 
 	if len(compAdded) > 0 {
@@ -162,6 +164,14 @@ func (s *server) applyReloadedSettings(next settings) {
 		logf("askInWindow is on: commands that delete whole folders or change a disk wait for a key in this window")
 	} else if askChanged {
 		logf("askInWindow is OFF: no command waits for a key in this window anymore")
+	}
+	if phoneChanged {
+		s.cockpit.dropLate()
+		if next.Phone != nil {
+			logf("The settings now name another phone that can answer questions. If you did not do that, press m and turn it off")
+		} else {
+			logf("No phone can answer questions anymore")
+		}
 	}
 	if l := activityFile.Load(); l != nil {
 		if on := onByDefault(next.ActivityLog); !on {
