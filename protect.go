@@ -67,10 +67,32 @@ func unusualWindowsPath(clean string) bool {
 }
 
 func normalizeCaseForFS(p string) string {
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "windows":
 		return strings.ToLower(p)
+	case "darwin":
+		return plainMacPath(strings.ToLower(p))
 	}
 	return p
+}
+
+// plainMacPath turns /system/volumes/data/users into /users. Both are the same folder on every
+// recent Mac, but not through a symlink.
+func plainMacPath(lower string) string {
+	if rest, ok := strings.CutPrefix(lower, "/system/volumes/data"); ok && (rest == "" || rest[0] == '/') {
+		return "/" + strings.TrimPrefix(rest, "/")
+	}
+	return lower
+}
+
+// unusualMacPath finds paths such as /.vol/16777232/2/Users, which open any file by number.
+func unusualMacPath(clean string) bool {
+	return within(strings.ToLower(clean), []string{"/.vol", "/.nofollow", "/.resolve"})
+}
+
+// unusualPath reports whether a path has a form that cannot be compared with the deny list.
+func unusualPath(clean string) bool {
+	return unusualWindowsPath(clean) || runtime.GOOS == "darwin" && unusualMacPath(clean)
 }
 
 // resolveSymlinks resolves symlinks even when the target path (or trailing directories)
@@ -80,7 +102,7 @@ func resolveSymlinks(clean string) string {
 	var tail []string
 	hops := 0
 	for {
-		resolved, err := filepath.EvalSymlinks(cur)
+		resolved, err := evalLinks(cur)
 		if err == nil {
 			out := filepath.Clean(stripWindowsLongPrefix(resolved))
 			for i := len(tail) - 1; i >= 0; i-- {
@@ -102,7 +124,15 @@ func resolveSymlinks(clean string) string {
 				if target, rerr := os.Readlink(cur); rerr == nil {
 					hops++
 					if !filepath.IsAbs(target) {
-						target = filepath.Join(filepath.Dir(cur), target)
+						// .. in the target starts from the real folder, but Windows does not count junctions as links here
+						dir, err := filepath.EvalSymlinks(filepath.Dir(cur))
+						if err != nil {
+							dir = filepath.Dir(cur)
+						}
+						if target != "" && os.IsPathSeparator(target[0]) { // Windows: from the root of the same drive
+							dir = filepath.VolumeName(dir) + `\`
+						}
+						target = filepath.Join(dir, target)
 					}
 					cur = filepath.Clean(stripWindowsLongPrefix(target))
 					continue
@@ -160,7 +190,7 @@ func canonicalPath(p string) (string, error) {
 		return "", err
 	}
 	clean := filepath.Clean(stripWindowsLongPrefix(abs))
-	if unusualWindowsPath(clean) {
+	if unusualPath(clean) {
 		return "", errPathBlocked
 	}
 	resolved := resolveSymlinks(clean)
@@ -283,7 +313,7 @@ func (m pathMatcher) matches(target string) bool {
 
 func (m pathMatcher) isDenied(path string) bool {
 	target, err := canonicalPath(path)
-	if err != nil {
+	if err != nil || unusualPath(target) { // a link can lead to an unusual path
 		return true // fail closed
 	}
 	return m.matches(target)
