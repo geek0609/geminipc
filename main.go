@@ -238,6 +238,11 @@ func runWith(flags runFlags) error {
 		served.Do(func() {
 			srv := newServer(base, set.Key)
 			srv.skipAsk = flags.skipAsk
+			select {
+			case <-awakeEnded: // connecting can take long, so it may have stopped meanwhile
+				awakeText, awakeEnded = awakeLines(awake{}, errors.New("it stopped while geminipc was connecting")), nil
+			default:
+			}
 			srv.awakeText = awakeText
 			srv.mode = set.connectionMode()
 			srv.cfgMu.Lock()
