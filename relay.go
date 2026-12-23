@@ -146,6 +146,7 @@ func notInURL(r rune) bool { return r <= ' ' || r > '~' || strings.ContainsRune(
 type relayError struct {
 	Status     int
 	Message    string
+	Denied     bool // the sign-in was ended in the browser
 	RetryAfter time.Duration
 }
 
@@ -192,12 +193,14 @@ func relayPost(relay, path, bearer string, payload, out any) (int, time.Duration
 	// a refusal counts even when its body was cut off
 	if resp.StatusCode >= 400 {
 		var errBody struct {
-			Error string `json:"error"`
+			Error  string `json:"error"`
+			Status string `json:"status"`
 		}
 		_ = json.Unmarshal(raw, &errBody)
 		return resp.StatusCode, retryAfter, relayError{
 			Status:     resp.StatusCode,
 			Message:    visible(errBody.Error),
+			Denied:     errBody.Status == "denied",
 			RetryAfter: retryAfter,
 		}
 	}
@@ -288,6 +291,9 @@ func (s *settings) signIn(relay string) error {
 						sleepPoll(retryAfter)
 					}
 					continue
+				}
+				if re.Denied { // the relay doesn't say which of the two it was
+					return errors.New("you were not signed in. The sign-in was cancelled, or this sign-in server doesn't accept that Google account. Your browser says which. To try again or use another account, run the same command")
 				}
 				return re
 			}

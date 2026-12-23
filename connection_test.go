@@ -712,3 +712,57 @@ func TestPhoneBelongsToAnAddress(t *testing.T) {
 		t.Error("a removed phone came back with its address")
 	}
 }
+
+// A relay says "denied" after Cancel in the browser and, since it stopped keeping people waiting, also when it refuses the account.
+func TestDeniedSignInStops(t *testing.T) {
+	polls := 0
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/auth/start" {
+			polls = 0
+			reply(w, 200, object{"login_id": "id", "user_code": "CODE", "auth_url": "http://" + r.Host + "/auth"})
+			return
+		}
+		if polls++; polls < 3 {
+			reply(w, 202, object{"status": "pending"})
+			return
+		}
+		reply(w, 403, object{"status": "denied", "error": "sign-in was denied in the browser"})
+	}))
+	defer relay.Close()
+	const keeps = "\nNothing was saved. This computer keeps its address "
+	hosted := settings{Key: "old key", RelayToken: "old", Address: "pc-old.example.org"}
+	own := settings{Key: "old key", Connection: own, Own: &ownDomain{Address: "pc.example.com", TunnelID: "id", TunnelToken: "token"}}
+	for name, tc := range map[string]struct {
+		before settings
+		run    func() error
+		end    string
+	}{
+		"login":             {hosted, func() error { return loginCmd("") }, keeps + "pc-old.example.org"},
+		"login --relay":     {hosted, func() error { return loginCmd(relay.URL) }, keeps + "pc-old.example.org"},
+		"setup hosted":      {own, func() error { return setupCmd([]string{"hosted"}) }, keeps + "pc.example.com"},
+		"the first start":   {settings{}, func() error { _, err := loadSettings(); return err }, ""},
+		"the first --relay": {settings{}, func() error { return loginCmd(relay.URL) }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			normal := relay.URL
+			if strings.Contains(name, "--relay") {
+				normal = "http://127.0.0.1:1"
+			}
+			useRelays(t, &recordingRelay{url: normal})
+			if tc.before.Key != "" {
+				if err := tc.before.save(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, _ := os.ReadFile(homeFile(".geminipc.json"))
+			err := tc.run()
+			// "geminipc login" alone would go to another relay after --relay, and skip the choices at the first start
+			if err == nil || polls != 3 || !strings.Contains(err.Error(), "cancelled") || !strings.Contains(err.Error(), "doesn't accept") || !strings.HasSuffix(err.Error(), "run the same command"+tc.end) {
+				t.Errorf("%d polls: %v", polls, err)
+			}
+			if after, _ := os.ReadFile(homeFile(".geminipc.json")); string(after) != string(before) {
+				t.Errorf("the settings changed: %s", after)
+			}
+		})
+	}
+}
