@@ -58,7 +58,10 @@ type job struct {
 	command, folder string
 	began           time.Time
 	ended           time.Time // set before done is closed
-	lost            time.Time // when a request ended without its result, or zero. Guarded by jobsMu
+
+	// guarded by jobsMu
+	lost time.Time // when a request ended without its result, or zero
+	told bool      // Gemini sent the command again and was told about this job
 
 	mu      sync.Mutex
 	out     []byte
@@ -371,14 +374,14 @@ func (j *job) report(ctx context.Context, wait time.Duration) (jobOutput, error)
 
 const (
 	maxFinished = 20               // finished jobs that wait for someone to get their output
-	lostFor     = 10 * time.Minute // how long the same command returns the lost result instead of running again
+	lostFor     = 10 * time.Minute // how long a finished job with a lost result holds back the same command once
 )
 
 // keep lists a job whose result did not reach Gemini.
 func (j *job) keep() {
 	jobsMu.Lock()
 	jobs[j.id] = j
-	j.lost = time.Now()
+	j.lost, j.told = time.Now(), false
 	jobsMu.Unlock()
 	dropOldJobs()
 }
@@ -425,23 +428,44 @@ func dropOldJobs() {
 	}
 }
 
-// takeLost finds the job of a command that Gemini sends again because the result did not arrive.
-func takeLost(command, folder string) *job {
-	folder, err := filepath.Abs(folder)
+// alreadyRan holds back a command once when its last result did not reach Gemini, so that it doesn't run twice by accident.
+// It only names the job. An old result in place of a new one could be mistaken for the state after a change.
+// If the answer gets lost as well, forget makes the next call hear it again.
+func alreadyRan(command, folder string) (id int, forget func(), err error) {
+	folder, err = filepath.Abs(folder)
 	if err != nil {
-		return nil
+		return 0, nil, err
 	}
 	jobsMu.Lock()
 	defer jobsMu.Unlock()
-	var found *job
+	var found []*job
+	var newest *job
 	for _, j := range jobs {
-		if !j.lost.IsZero() && time.Since(j.lost) < lostFor && j.folder == folder &&
-			strings.TrimSpace(j.command) == strings.TrimSpace(command) && (found == nil || j.id > found.id) {
-			found = j
+		running, _ := jobStateSummary(j)
+		if j.lost.IsZero() || j.told || !running && time.Since(j.lost) >= lostFor ||
+			j.folder != folder || strings.TrimSpace(j.command) != strings.TrimSpace(command) {
+			continue
+		}
+		found = append(found, j)
+		if newest == nil || j.id > newest.id {
+			newest = j
 		}
 	}
-	if found != nil {
-		found.lost = time.Time{}
+	if newest == nil {
+		return 0, nil, nil
 	}
-	return found
+	tell := func(told bool) {
+		for _, j := range found {
+			j.told = told
+		}
+	}
+	tell(true)
+	_, state := jobStateSummary(newest)
+	return newest.id, func() {
+			jobsMu.Lock()
+			defer jobsMu.Unlock()
+			tell(false)
+		}, fmt.Errorf("not run again. This command already started %s ago as job %d (%s), but the connection dropped before you got the result. "+
+			"To get that result, use check_command with job %d. To run the command again, for example because something changed since, send it once more",
+			time.Since(newest.began).Round(time.Second), newest.id, state, newest.id)
 }

@@ -176,16 +176,17 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				"command": text("Shell command for the selected computer"), "cwd": text("Working folder"), "wait_seconds": waitSeconds,
 			},
 			run: func(a arguments) (string, error) {
-				ctx := meta.context()
-				command := heldCode.ReplaceAllString(a.Command, "")
-				if j := takeLost(command, a.Cwd); j != nil {
-					logf("#%d ASKED FOR AGAIN, not run again", j.id)
-					out, err := s.reportJob(ctx, j, a.wait(maxWait), meta)
-					if err != nil {
-						return "", err
+				if id, forget, err := alreadyRan(heldCode.ReplaceAllString(a.Command, ""), a.Cwd); err != nil {
+					if id > 0 {
+						logf("#%d SENT AGAIN, not run again", id)
 					}
-					return fmt.Sprintf("[The connection dropped before you got the result of this command, so it was not run again. "+
-						"This is job %d, which started %s ago. To run it once more, send it again.]\n%s", j.id, time.Since(j.began).Round(time.Second), out), nil
+					if meta != nil {
+						meta.status = "not run"
+						if meta.lost != nil && forget != nil {
+							*meta.lost = append(*meta.lost, forget)
+						}
+					}
+					return "", err
 				}
 				command, wait, err := s.checkCommand(a, meta)
 				if err != nil {
@@ -198,7 +199,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				if s.cockpit != nil {
 					s.cockpit.updateTitle()
 				}
-				return s.reportJob(ctx, j, a.wait(wait), meta)
+				return s.reportJob(meta.context(), j, a.wait(wait), meta)
 			},
 		}, {
 			name: "check_command", about: "Get more output from a command that was still running, or the result of one whose call ended without it.", readOnly: true,

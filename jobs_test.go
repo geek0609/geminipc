@@ -76,7 +76,7 @@ func TestDroppedRequestKeepsResult(t *testing.T) {
 	forgetJobs(t)
 	s := startServer(t)
 	hideInOutput(t, s, "SUPER_SECRET_VALUE")
-	for _, how := range []string{"check_command", "run_command"} {
+	for _, again := range []bool{false, true} {
 		file := filepath.Join(t.TempDir(), "runs")
 		ready := file + ".go"
 		command := shellFor(
@@ -95,16 +95,14 @@ func TestDroppedRequestKeepsResult(t *testing.T) {
 		if list := callTool(t, s, "list_jobs", object{}); !strings.Contains(list, fmt.Sprintf("#%d  exit code 0, result not delivered", j.id)) {
 			t.Errorf("list_jobs = %q", list)
 		}
-		args := object{"job": j.id}
-		if how == "run_command" { // Gemini sends the same command again
-			args = object{"command": command}
+		if again { // it must not take the old result for a new one
+			got := callTool(t, s, "run_command", object{"command": command})
+			if !strings.HasPrefix(got, "Error: not run again.") || !strings.Contains(got, fmt.Sprintf("job %d (exit code 0)", j.id)) || strings.Contains(got, redactPlaceholder) {
+				t.Errorf("sent again: %q", got)
+			}
 		}
-		got := callTool(t, s, how, args)
-		if !strings.Contains(got, "result "+redactPlaceholder) || strings.Contains(got, "SUPER") || !strings.HasSuffix(got, "[exit code 0]") {
-			t.Errorf("%s = %q", how, got)
-		}
-		if how == "run_command" && !strings.Contains(got, fmt.Sprintf("job %d", j.id)) {
-			t.Errorf("does not name the job: %q", got)
+		if got := callTool(t, s, "check_command", object{"job": j.id}); !strings.Contains(got, "result "+redactPlaceholder) || strings.Contains(got, "SUPER") || !strings.HasSuffix(got, "[exit code 0]") {
+			t.Errorf("check_command = %q", got)
 		}
 		if runs, _ := os.ReadFile(file); strings.Count(string(runs), "x") != 1 {
 			t.Errorf("ran more than once: %q", runs)
@@ -117,7 +115,7 @@ func TestDroppedRequestKeepsResult(t *testing.T) {
 	}
 }
 
-// The code of a held command is used up, but its lost result can still be fetched without running it again.
+// A held command that already ran is not run again, and its used code does not work for the next run.
 func TestDroppedRequestOfRiskyCommand(t *testing.T) {
 	forgetJobs(t)
 	s := startServer(t)
@@ -129,11 +127,60 @@ func TestDroppedRequestOfRiskyCommand(t *testing.T) {
 	args := checked(t, s, object{"command": command, "cwd": dir})
 	dropCall(t, s, "run_command", args, func() bool { return !there(file) })
 	eventually(t, "the end of the request", func() bool { j := openJob(command); return j != nil && isLost(j) })
-	if got := callTool(t, s, "run_command", args); !strings.Contains(got, "deleted") {
+	if got := callTool(t, s, "run_command", args); !strings.HasPrefix(got, "Error: not run again.") {
 		t.Errorf("got %q", got)
 	}
 	if got := callTool(t, s, "run_command", args); !strings.HasPrefix(got, "Error: not run yet") {
 		t.Errorf("a used code worked again: %q", got)
+	}
+}
+
+func TestAlreadyRan(t *testing.T) {
+	forgetJobs(t)
+	dir := t.TempDir()
+	add := func(id int, running bool, lost time.Duration) *job {
+		j := &job{id: id, command: "build", folder: dir, began: time.Now(), done: make(chan struct{}), end: "exit code 0"}
+		if !running {
+			close(j.done)
+		}
+		j.keep()
+		jobsMu.Lock()
+		j.lost = time.Now().Add(-lost)
+		jobsMu.Unlock()
+		return j
+	}
+	ask := func(command, folder string) int {
+		id, _, _ := alreadyRan(command, folder)
+		return id
+	}
+	old := add(1, false, lostFor)
+	if id := ask("build", dir); id != 0 {
+		t.Errorf("held back for job %d, which is too old", id)
+	}
+	add(2, false, 0)
+	add(3, false, 0)
+	if ask("build x", dir) != 0 || ask("build", t.TempDir()) != 0 {
+		t.Error("held back another command")
+	}
+	id, forget, err := alreadyRan(" build\n", dir)
+	if id != 3 || err == nil {
+		t.Errorf("job %d, %v", id, err)
+	}
+	forget() // that answer was lost too
+	if id := ask("build", dir); id != 3 {
+		t.Errorf("job %d after a lost answer", id)
+	}
+	if id := ask("build", dir); id != 0 {
+		t.Errorf("held back twice, for job %d", id)
+	}
+	old.remove()
+	add(4, true, time.Hour) // still running
+	id = ask("build", dir)
+	jobsMu.Lock()
+	delete(jobs, 4) // it has no process to stop
+	jobsMu.Unlock()
+	if id != 4 {
+		t.Errorf("job %d while one is running", id)
 	}
 }
 
