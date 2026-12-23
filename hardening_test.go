@@ -387,6 +387,16 @@ func TestRunCloudflared(t *testing.T) {
 	if outcome, connected, _ := run("connects", 20*time.Second); outcome != outcomeStopped || connected != 1 {
 		t.Errorf("connecting: outcome %d, connected %d times", outcome, connected)
 	}
+	t.Setenv("TUNNEL_POST_QUANTUM", "")
+	for http2, args := range map[bool]string{
+		false: `["tunnel" "--no-autoupdate" "--loglevel" "info" "--output" "default" "run"]`,
+		true:  `["tunnel" "--no-autoupdate" "--loglevel" "info" "--output" "default" "--protocol" "http2" "run"]`,
+	} {
+		_, output, err := runCloudflared("token", http2, func() {})
+		if want := "started with " + args + ", has <redacted> true, post-quantum true\n"; err != nil || !strings.HasPrefix(output, want) {
+			t.Errorf("http2 %v: got %s %v, want %s", http2, output, err, want)
+		}
+	}
 }
 
 func TestDownloadRelease(t *testing.T) {

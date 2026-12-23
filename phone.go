@@ -34,8 +34,9 @@ const (
 )
 
 type phoneSettings struct {
-	Push string `json:"push"` // ntfy topic that the phone listens to, such as https://ntfy.sh/geminipc-abc
-	Key  string `json:"key"`  // SHA-256 of the phone's cookie, so reading the settings is not enough to answer
+	Push string `json:"push"`           // ntfy topic that the phone listens to, such as https://ntfy.sh/geminipc-abc
+	Key  string `json:"key"`            // SHA-256 of the phone's cookie, so reading the settings is not enough to answer
+	Host string `json:"host,omitempty"` // where it was paired. Browsers send the cookie only there. Missing if it was paired before this was saved
 }
 
 type pairing struct {
@@ -44,10 +45,29 @@ type pairing struct {
 	tries          int
 }
 
+// currentPhone returns the phone that can answer, or nil. One that was paired at another address can't.
 func (s *server) currentPhone() *phoneSettings {
+	phone := s.pairedAnywhere()
+	if phone == nil || phone.Host != "" && !strings.EqualFold(phone.Host, s.host()) {
+		return nil
+	}
+	return phone
+}
+
+// pairedAnywhere also returns a phone that was paired at another address. It stays in the settings,
+// because it can answer again when the computer gets that address back.
+func (s *server) pairedAnywhere() *phoneSettings {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
 	return s.phone
+}
+
+func (s *server) host() string {
+	u, err := url.Parse(s.base)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname() // without the port, like cookies
 }
 
 func hashOf(text string) string {
@@ -127,7 +147,7 @@ func (s *server) setPhone(phone *phoneSettings) {
 // the file, so while geminipc runs only the m key adds a phone. Removing one is always safe.
 // The caller holds phoneFileMu.
 func (s *server) reloadPhone(next *phoneSettings) (removed, ignored bool) {
-	now := s.currentPhone()
+	now := s.pairedAnywhere()
 	switch {
 	case next == nil:
 		s.ignoredPhone = nil
@@ -250,7 +270,7 @@ func (s *server) pairPhone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := rand.Text() + rand.Text()
-	if err := s.savePhone(&phoneSettings{Push: push, Key: hashOf(token)}); err != nil {
+	if err := s.savePhone(&phoneSettings{Push: push, Key: hashOf(token), Host: s.host()}); err != nil {
 		logf("Could not save the phone: %v", err)
 		showPhonePage(w, 500, phoneView{Title: "Could not save", Message: "See the geminipc window on your computer."})
 		return

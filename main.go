@@ -312,12 +312,28 @@ var (
 	connectWait = 2 * time.Minute
 )
 
-// tunnel fetches this machine's remotely-managed tunnel token and runs cloudflared.
+// connection is a way to give this computer an address. tunnel runs cloudflared the same way for each.
+type connection struct {
+	// prepare runs before each start of cloudflared. recover is set after Cloudflare refused the token.
+	prepare func(recover bool) (hostname, token string, err error)
+	// refresh runs before connecting again, to pick up what changed in another window.
+	refresh func() error
+}
+
+func hostedConnection(set *settings) connection {
+	return connection{
+		prepare: func(recover bool) (string, string, error) { return fetchTunnel(set, recover) },
+		refresh: set.refreshSignIn,
+	}
+}
+
+// tunnel gets this computer's address and tunnel token and runs cloudflared.
 // Problems before the first connection are returned. After it, the tunnel is started again
 // whenever it stops, so a network problem does not end the commands Gemini is running.
 func tunnel(set *settings, connected func(base string)) error {
 	fmt.Println("  Connecting to Cloudflare...")
-	hostname, token, err := fetchTunnel(set, false)
+	conn := hostedConnection(set)
+	hostname, token, err := conn.prepare(false)
 	if err != nil {
 		return err
 	}
@@ -365,12 +381,12 @@ func tunnel(set *settings, connected func(base string)) error {
 				logf("The tunnel is down. Commands keep running. Trying again in %s", delay)
 				reconnectSleep(delay)
 				delay = min(delay*2, reconnectMax)
-				if err := set.refreshSignIn(); err != nil {
+				if err := conn.refresh(); err != nil {
 					return err
 				}
 			}
 			var next string
-			next, token, err = fetchTunnel(set, recover)
+			next, token, err = conn.prepare(recover)
 			if err == nil {
 				if online && next != hostname {
 					return errors.New("this computer's address changed. To connect with the new one, run: geminipc")
@@ -380,7 +396,7 @@ func tunnel(set *settings, connected func(base string)) error {
 			}
 			var refused relayError
 			// after errSignInChanged the next try uses the new sign-in
-			if !online || errors.Is(err, errSignedOut) || errors.As(err, &refused) && (refused.Status == 401 || refused.Status == 403) {
+			if !online || errors.Is(err, errSignedOut) || errors.Is(err, errOtherRelay) || errors.As(err, &refused) && (refused.Status == 401 || refused.Status == 403) {
 				return err
 			}
 			logf("%v", err)

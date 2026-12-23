@@ -123,7 +123,7 @@ func (w *configWatcher) readFile(s *server) ([]byte, error) {
 		logf("The phone was removed from the settings. It can no longer answer questions")
 	}
 	if ignored {
-		if phone := s.currentPhone(); phone != nil {
+		if phone := s.pairedAnywhere(); phone != nil {
 			s.scrubber.addDynamic(phone.Push) // still in use, but no longer in the settings
 		}
 		logf("The phone in %s was changed outside this window. The change is ignored until geminipc starts again. If you did not do that, delete \"phone\" from that file now", w.path)
@@ -165,6 +165,8 @@ func (s *server) applyReloadedSettings(next settings) {
 	asks := onByDefault(next.AskInWindow)
 	askChanged := s.askInWindow != asks
 	s.askInWindow = asks
+	connectionChanged := s.connection != next.connectionMode()
+	s.connection = next.connectionMode()
 	s.cfgMu.Unlock()
 
 	if len(compAdded) > 0 {
@@ -192,6 +194,9 @@ func (s *server) applyReloadedSettings(next settings) {
 			logf("The activity log is off")
 		}
 		l.set(on)
+	}
+	if connectionChanged {
+		logf("The connection setting changed. Restart geminipc to use it")
 	}
 	if keyChanged {
 		logf("Client secret rotated (existing Gemini sessions disconnected)")

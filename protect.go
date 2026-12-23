@@ -544,6 +544,7 @@ func (s *server) configureProtection(set settings) {
 	s.policy = pol
 	s.askInWindow = onByDefault(set.AskInWindow)
 	s.phone = set.Phone
+	s.connection = set.connectionMode()
 	s.cfgMu.Unlock()
 	s.syncSecrets(set)
 }

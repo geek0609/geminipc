@@ -26,6 +26,7 @@ go test ./...     # add -race on Linux or macOS; CI does
 - Output goes: tool, redact, spill to a file, shorten, add the user's note. Never write unredacted output to a file, the log or the ledger.
 - Every built-in tool that takes a path checks `pathPolicy`, and links check it again when they are used. Moving a folder counts as access to everything in it.
 - `readOnly: true` means Gemini may run the tool without asking the user, and read-only mode allows it. Use it only for tools that change nothing and run nothing. Add `asks: true` when Gemini should ask anyway, as for `download_link`, which makes a file public.
+- A relay token goes only to the relay that gave it out. Get that address from `tokenRelay`, not `apiBase`.
 - Never put a token on a command line, in the log or in an error. Never follow redirects with a token.
 - Questions exist because Gemini can be tricked, so nothing that Gemini can see or send may answer one. Never put an approval link in a tool result.
 - `logf` hides secrets and writes to the window and `~/.geminipc.log`. Don't write to either in another way.
@@ -37,7 +38,7 @@ go test ./...     # add -race on Linux or macOS; CI does
 
 - Gemini caches tool definitions. Every built-in tool except `list_computers` keeps a required `computer` string with no `enum`. Never send `null` where a schema needs a list.
 - Cloudflare ends requests after about 100 seconds, so nothing may wait longer than `maxWait`. Pausing answers with an error at once.
-- The tunnel only passes `/.well-known/`, `/oauth/`, `/mcp` and `/link/`. The relay sets that, so a new route has to live under one of them.
+- The tunnel only passes `/.well-known/`, `/oauth/`, `/mcp` and `/link/`. The relay sets that, and `publicPaths` in `server.go` checks it again, so a new route has to live under one of them. Change both together.
 - Do not repeat a tool call after a crash or timeout, because it may already have run.
 - Never hold the locks of two subsystems at once. Copy what you need and unlock. `logMu` is always taken last.
 - `os.Exit` skips `defer`, so the terminal is restored in `stopAll`.

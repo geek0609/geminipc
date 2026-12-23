@@ -33,11 +33,31 @@ var (
 	sleepPoll     = time.Sleep
 )
 
+// apiBase is the relay for a new sign-in. Requests with a relay token go to tokenRelay instead.
 func apiBase() string {
-	if v := strings.TrimSpace(os.Getenv("GEMINIPC_API_URL")); v != "" {
-		return strings.TrimRight(v, "/")
+	if v := apiFromEnv(); v != "" {
+		return v
 	}
 	return strings.TrimRight(relayURL, "/")
+}
+
+func apiFromEnv() string {
+	return strings.TrimRight(strings.TrimSpace(os.Getenv("GEMINIPC_API_URL")), "/")
+}
+
+var errOtherRelay = errors.New("GEMINIPC_API_URL names another sign-in server than the one this computer is signed in to. " +
+	"Remove the variable to keep this sign-in, or run geminipc login to sign in to the other server")
+
+// tokenRelay returns the relay that gave out this sign-in's token. No other relay may get the token.
+func (s *settings) tokenRelay() (string, error) {
+	saved := strings.TrimRight(strings.TrimSpace(s.RelayURL), "/")
+	if saved == "" {
+		return apiBase(), nil // signed in before it was saved
+	}
+	if env := apiFromEnv(); env != "" && !strings.EqualFold(env, saved) {
+		return "", errOtherRelay
+	}
+	return saved, nil
 }
 
 type relayError struct {
@@ -53,7 +73,7 @@ func (e relayError) Error() string {
 	return fmt.Sprintf("sign-in server returned HTTP %d", e.Status)
 }
 
-func relayPost(path, bearer string, payload, out any) (int, time.Duration, error) {
+func relayPost(relay, path, bearer string, payload, out any) (int, time.Duration, error) {
 	var body io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
@@ -62,7 +82,7 @@ func relayPost(path, bearer string, payload, out any) (int, time.Duration, error
 		}
 		body = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequest("POST", apiBase()+path, body)
+	req, err := http.NewRequest("POST", relay+path, body)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -74,7 +94,7 @@ func relayPost(path, bearer string, payload, out any) (int, time.Duration, error
 	}
 	resp, err := relayClient.Do(req)
 	if err != nil {
-		return 0, 0, fmt.Errorf("could not reach %s (%w)", apiBase(), err)
+		return 0, 0, fmt.Errorf("could not reach %s (%w)", relay, err)
 	}
 	defer resp.Body.Close()
 
@@ -115,6 +135,7 @@ func (s *settings) signIn() error {
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 	label, _ := os.Hostname()
+	relay := apiBase()
 
 	var started struct {
 		LoginID      string `json:"login_id"`
@@ -123,7 +144,7 @@ func (s *settings) signIn() error {
 		ExpiresIn    int    `json:"expires_in"`
 		PollInterval int    `json:"poll_interval"`
 	}
-	_, _, err := relayPost("/v1/auth/start", "", object{
+	_, _, err := relayPost(relay, "/v1/auth/start", "", object{
 		"machine_id":     s.MachineID,
 		"machine_label":  label,
 		"code_challenge": challenge,
@@ -159,7 +180,7 @@ func (s *settings) signIn() error {
 			RelayToken  string `json:"relay_token"`
 			TunnelToken string `json:"tunnel_token"`
 		}
-		status, retryAfter, err := relayPost("/v1/auth/poll", "", object{
+		status, retryAfter, err := relayPost(relay, "/v1/auth/poll", "", object{
 			"login_id":      started.LoginID,
 			"code_verifier": verifier,
 			"origin_port":   3006,
@@ -186,7 +207,9 @@ func (s *settings) signIn() error {
 		s.Address = polled.Hostname
 		s.Email = polled.Email
 		s.RelayToken = polled.RelayToken
+		s.RelayURL = relay
 		s.TunnelToken = polled.TunnelToken
+		s.Connection = hosted
 		fmt.Printf("  %s as %s\n", styled("1;32", "Signed in"), visible(s.Email))
 		return nil
 	}
@@ -201,7 +224,11 @@ func fetchTunnel(s *settings, recover bool) (hostname, token string, err error) 
 		Hostname    string `json:"hostname"`
 		TunnelToken string `json:"tunnel_token"`
 	}
-	_, _, err = relayPost("/v1/tunnels/connect", s.RelayToken, object{
+	relay, err := s.tokenRelay()
+	if err != nil {
+		return "", "", err
+	}
+	_, _, err = relayPost(relay, "/v1/tunnels/connect", s.RelayToken, object{
 		"origin_port": 3006,
 		"recover":     recover,
 	}, &resp)
@@ -289,7 +316,7 @@ func (s *settings) refreshSignIn() error {
 	if current.RelayToken == "" {
 		return errSignedOut
 	}
-	s.Address, s.Email, s.RelayToken, s.TunnelToken = current.Address, current.Email, current.RelayToken, current.TunnelToken
+	s.Address, s.Email, s.RelayToken, s.TunnelToken, s.RelayURL = current.Address, current.Email, current.RelayToken, current.TunnelToken, current.RelayURL
 	return nil
 }
 
@@ -304,7 +331,11 @@ func logout() error {
 		return nil
 	}
 	if s.RelayToken != "" {
-		if _, _, err := relayPost("/v1/tunnels/unlink", s.RelayToken, nil, nil); err != nil {
+		relay, err := s.tokenRelay()
+		if err != nil {
+			return err
+		}
+		if _, _, err := relayPost(relay, "/v1/tunnels/unlink", s.RelayToken, nil, nil); err != nil {
 			var re relayError
 			if !errors.As(err, &re) || re.Status != 401 {
 				fmt.Fprintf(os.Stderr, "Warning: could not remove tunnel from server (%v). Signing out locally.\n", err)
@@ -315,6 +346,7 @@ func logout() error {
 	s.Email = ""
 	s.RelayToken = ""
 	s.TunnelToken = ""
+	s.RelayURL = ""
 	if err := s.save(); err != nil {
 		return err
 	}
@@ -332,6 +364,10 @@ func deleteAccount(input io.Reader) error {
 	if s.RelayToken == "" {
 		return errors.New("you are not signed in. Run geminipc login with the account you want to delete, then try again")
 	}
+	relay, err := s.tokenRelay()
+	if err != nil {
+		return err
+	}
 	account := visible(s.Email)
 	if account == "" {
 		account = "your account"
@@ -344,7 +380,7 @@ func deleteAccount(input io.Reader) error {
 		fmt.Println("Nothing was deleted.")
 		return nil
 	}
-	status, _, err := relayPost("/v1/account/delete", s.RelayToken, nil, nil)
+	status, _, err := relayPost(relay, "/v1/account/delete", s.RelayToken, nil, nil)
 	if err != nil {
 		var re relayError
 		switch {
@@ -366,7 +402,7 @@ func deleteAccount(input io.Reader) error {
 		return err
 	}
 	if current.RelayToken == s.RelayToken {
-		current.Address, current.Email, current.RelayToken, current.TunnelToken = "", "", "", ""
+		current.Address, current.Email, current.RelayToken, current.TunnelToken, current.RelayURL = "", "", "", "", ""
 		if err := current.save(); err != nil {
 			return fmt.Errorf("the account was deleted, but the sign-in could not be removed from this computer: %w", err)
 		}

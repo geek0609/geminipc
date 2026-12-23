@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -46,12 +47,13 @@ type callMeta struct {
 type server struct {
 	base string // such as https://pc-a3f8c219d04b.dsashwin.dpdns.org
 
-	cfgMu    sync.RWMutex
-	key      string
-	others   map[string]otherComputer // other computers that Gemini can use through this one
-	projects map[string]string        // saved project folders by name
-	policy   *pathPolicy
-	mcpMode  string // "" / "direct" or "search"
+	cfgMu      sync.RWMutex
+	key        string
+	others     map[string]otherComputer // other computers that Gemini can use through this one
+	projects   map[string]string        // saved project folders by name
+	policy     *pathPolicy
+	mcpMode    string // "" / "direct" or "search"
+	connection string // the setting, not always the one in use: that needs a restart
 
 	askInWindow bool
 	phone       *phoneSettings
@@ -83,17 +85,18 @@ func newServer(base, key string) *server {
 	c := newCockpitState(u)
 	c.secrets = sec
 	s := &server{
-		base:      base,
-		key:       key,
-		codes:     map[string]code{},
-		policy:    newPathPolicy(nil, nil),
-		mcpMgr:    newMCPManager(),
-		scrubber:  newSecretScrubber(),
-		spillover: newSpilloverStore(),
-		undo:      u,
-		ledger:    newActivityLedger(),
-		cockpit:   c,
-		secrets:   sec,
+		base:       base,
+		key:        key,
+		codes:      map[string]code{},
+		policy:     newPathPolicy(nil, nil),
+		mcpMgr:     newMCPManager(),
+		scrubber:   newSecretScrubber(),
+		spillover:  newSpilloverStore(),
+		undo:       u,
+		ledger:     newActivityLedger(),
+		cockpit:    c,
+		connection: hosted,
+		secrets:    sec,
 	}
 	c.setupPhone = s.setupPhone
 	s.lastActivity.Store(time.Now().UnixNano())
@@ -153,26 +156,57 @@ func (s *server) sign(text string) string {
 
 func same(a, b string) bool { return hmac.Equal([]byte(a), []byte(b)) }
 
-func (s *server) handler() http.Handler {
-	mux := http.NewServeMux()
+// publicPaths is what the internet may reach. The relay gives cloudflared the same rule
+// (allowedIngressPathRegex in its provision.go), so change both together.
+var publicPaths = regexp.MustCompile(`^/(\.well-known/|oauth/|mcp/?$|link/)`)
+
+// isPublicPath gets the decoded path, like the rule in cloudflared. cloudflared lets /link/../x through.
+func isPublicPath(path string) bool {
+	for part := range strings.SplitSeq(path, "/") {
+		if part == "." || part == ".." {
+			return false
+		}
+	}
+	return publicPaths.MatchString(path)
+}
+
+type route struct {
+	pattern string
+	handle  http.HandlerFunc
+}
+
+func (s *server) routes() []route {
+	var all []route
 	for path, data := range s.metadata() {
 		show := func(w http.ResponseWriter, r *http.Request) { reply(w, 200, data) }
-		mux.HandleFunc("GET /.well-known/"+path, show)
-		mux.HandleFunc("GET /.well-known/"+path+"/", show)
+		all = append(all, route{"GET /.well-known/" + path, show}, route{"GET /.well-known/" + path + "/", show})
 	}
-	mux.HandleFunc("GET /oauth/authorize", s.authorize)
-	mux.HandleFunc("POST /oauth/token", s.token)
-	mux.HandleFunc("/mcp", s.mcp)
-	mux.HandleFunc("GET /link/secret/{token}", s.secretForm)
-	mux.HandleFunc("POST /link/secret/{token}", s.secretSubmit)
-	mux.HandleFunc("GET /link/phone/{id}", s.pairPhone)
-	mux.HandleFunc("POST /link/phone/{id}", s.pairPhone)
-	mux.HandleFunc("GET /link/approve/{id}", s.approvePage)
-	mux.HandleFunc("POST /link/approve/{id}", s.approvePage)
-	mux.HandleFunc("GET /link/{data}/{name}", s.download)
-	mux.HandleFunc("PUT /link/{data}/{name}", s.upload)
+	return append(all,
+		route{"GET /oauth/authorize", s.authorize},
+		route{"POST /oauth/token", s.token},
+		route{"/mcp", s.mcp},
+		route{"GET /link/secret/{token}", s.secretForm},
+		route{"POST /link/secret/{token}", s.secretSubmit},
+		route{"GET /link/phone/{id}", s.pairPhone},
+		route{"POST /link/phone/{id}", s.pairPhone},
+		route{"GET /link/approve/{id}", s.approvePage},
+		route{"POST /link/approve/{id}", s.approvePage},
+		route{"GET /link/{data}/{name}", s.download},
+		route{"PUT /link/{data}/{name}", s.upload},
+	)
+}
+
+func (s *server) handler() http.Handler {
+	mux := http.NewServeMux()
+	for _, r := range s.routes() {
+		mux.HandleFunc(r.pattern, r.handle)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if !isPublicPath(r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
 		mux.ServeHTTP(w, r)
 	})
 }

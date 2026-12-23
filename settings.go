@@ -11,12 +11,17 @@ import (
 )
 
 type settings struct {
+	Connection string `json:"connection,omitempty"` // how Gemini reaches this computer, see checkConnection
+
+	// the sign-in at the relay
 	Address     string `json:"address"`               // such as pc-a3f8c219d04b.dsashwin.dpdns.org
 	Email       string `json:"email,omitempty"`       // Google account email (display only)
 	MachineID   string `json:"machineId,omitempty"`   // stable per-machine ID for deterministic subdomain
 	RelayToken  string `json:"relayToken,omitempty"`  // bearer token for the provisioning relay
 	TunnelToken string `json:"tunnelToken,omitempty"` // cached cloudflared token for transient relay outages
-	Key         string `json:"key"`                   // the client secret, tokens and links are made from this
+	RelayURL    string `json:"relayUrl,omitempty"`    // the relay that gave out RelayToken. Sign-ins up to v2.2.1 don't have it
+
+	Key string `json:"key"` // the client secret, tokens and links are made from this
 
 	SecretPending bool `json:"secretPending,omitempty"`
 
@@ -32,6 +37,24 @@ type settings struct {
 	// on unless they are false, so a missing setting is nil
 	AskInWindow *bool `json:"askInWindow,omitempty"` // the riskiest commands wait for a key in the window
 	ActivityLog *bool `json:"activityLog,omitempty"` // what the window shows is also kept in ~/.geminipc.log
+}
+
+const hosted = "hosted" // an address and tunnel from the relay, after signing in with Google
+
+func (s settings) connectionMode() string {
+	if s.Connection == "" {
+		return hosted // the only way there was from v2.0.0 to v2.2.1
+	}
+	return s.Connection
+}
+
+// checkConnection refuses what this version can't do. Using the hosted way instead
+// would give the computer an address that the user did not choose.
+func (s settings) checkConnection() error {
+	if mode := s.connectionMode(); mode != hosted {
+		return fmt.Errorf("this version of geminipc doesn't know the connection %q in %s. Run geminipc update to get the newest version, or geminipc login to sign in with Google", visible(mode), homeFile(".geminipc.json"))
+	}
+	return nil
 }
 
 func onByDefault(setting *bool) bool { return setting == nil || *setting }
@@ -94,6 +117,9 @@ func readSettings() (s settings, err error) {
 func loadSettings() (settings, error) {
 	s, err := readSettings()
 	if err != nil {
+		return s, err
+	}
+	if err := s.checkConnection(); err != nil {
 		return s, err
 	}
 	changed := false

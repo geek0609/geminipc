@@ -1,0 +1,386 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// recordingRelay signs everyone in with its own token and records the token of each request.
+type recordingRelay struct {
+	url   string
+	token string
+	host  string
+	got   []string
+}
+
+func newRecordingRelay(t *testing.T, name string) *recordingRelay {
+	t.Helper()
+	r := &recordingRelay{token: name + "-token", host: "pc-" + name + ".example.org"}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.got = append(r.got, strings.TrimSpace(req.URL.Path+" "+req.Header.Get("Authorization")))
+		switch req.URL.Path {
+		case "/v1/auth/start":
+			reply(w, 200, object{"login_id": "id", "user_code": "CODE", "auth_url": "https://" + name + ".example.org/auth"})
+		case "/v1/auth/poll":
+			reply(w, 200, object{"email": "a@example.com", "hostname": r.host, "relay_token": r.token, "tunnel_token": name + "-tunnel"})
+		default:
+			reply(w, 200, object{"hostname": r.host, "tunnel_token": name + "-tunnel"})
+		}
+	}))
+	t.Cleanup(ts.Close)
+	r.url = ts.URL
+	return r
+}
+
+func (r *recordingRelay) take() string {
+	got := strings.Join(r.got, ", ")
+	r.got = nil
+	return got
+}
+
+// useRelays makes normal the built-in relay and returns the sign-in pages that were opened.
+func useRelays(t *testing.T, normal *recordingRelay) *[]string {
+	t.Helper()
+	tempHome(t)
+	t.Setenv("GEMINIPC_API_URL", "")
+	oldURL, oldBrowser, oldSleep := relayURL, launchBrowser, sleepPoll
+	t.Cleanup(func() { relayURL, launchBrowser, sleepPoll = oldURL, oldBrowser, oldSleep })
+	opened := &[]string{}
+	relayURL, sleepPoll = normal.url, func(time.Duration) {}
+	launchBrowser = func(address string) { *opened = append(*opened, address) }
+	return opened
+}
+
+func writeSettings(t *testing.T, text string) {
+	t.Helper()
+	if err := os.WriteFile(homeFile(".geminipc.json"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Settings as the earlier versions wrote them.
+func TestEarlierSettingsStayHosted(t *testing.T) {
+	const (
+		signIn = `"address": "pc-a.example.org", "email": "a@example.com", "machineId": "machine", "relayToken": "a-token", "tunnelToken": "a-tunnel", "key": "old key"`
+		v210   = `, "mcpServers": {"x": {"command": "x"}}, "mcpMode": "search", "denyPaths": ["/x"]`
+	)
+	for name, text := range map[string]string{
+		"v2.0.0": signIn + `, "computers": {"pc": {"url": "https://x.example.org/mcp", "token": "t"}}, "projects": {"x": "/x"}`,
+		"v2.1.0": signIn + v210,
+		"v2.2.0": signIn + v210 + `, "allowPaths": ["/y"]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			relay := newRecordingRelay(t, "a")
+			opened := useRelays(t, relay)
+			writeSettings(t, "{"+text+"}")
+			set, err := loadSettings()
+			if err != nil || len(*opened) != 0 || relay.take() != "" || set.connectionMode() != hosted {
+				t.Fatalf("%v, opened %v, %+v", err, *opened, set)
+			}
+			if data, _ := os.ReadFile(homeFile(".geminipc.json")); string(data) != "{"+text+"}" {
+				t.Errorf("the settings were changed: %s", data)
+			}
+			if host, token, err := hostedConnection(&set).prepare(false); err != nil || host != "pc-a.example.org" || token != "a-tunnel" {
+				t.Errorf("%q %q %v", host, token, err)
+			}
+			if got := relay.take(); got != "/v1/tunnels/connect Bearer a-token" {
+				t.Errorf("the relay got %s", got)
+			}
+		})
+	}
+	for name, text := range map[string]string{
+		"after logout": `{"address": "", "machineId": "machine", "key": "old key"}`,
+		"v1":           `{"address": "pc.example.com", "tunnel": "geminipc", "key": "old key"}`,
+		"new":          `{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			relay := newRecordingRelay(t, "a")
+			opened := useRelays(t, relay)
+			writeSettings(t, text)
+			set, err := loadSettings()
+			if err != nil || len(*opened) != 1 || set.Address != relay.host || set.Key == "" {
+				t.Fatalf("%v, opened %v, %+v", err, *opened, set)
+			}
+			if name != "new" && (set.Key != "old key" || set.SecretPending) || name == "after logout" && set.MachineID != "machine" {
+				t.Errorf("%+v", set)
+			}
+		})
+	}
+}
+
+func TestUnknownConnection(t *testing.T) {
+	relay := newRecordingRelay(t, "a")
+	opened := useRelays(t, relay)
+	for _, mode := range []string{"own", "temporary", "ask", "Hosted", "x"} {
+		text := `{"connection": "` + mode + `", "address": "", "key": "key"}`
+		writeSettings(t, text)
+		if _, err := loadSettings(); err == nil || !strings.Contains(err.Error(), `"`+mode+`"`) || !strings.Contains(err.Error(), "geminipc login") {
+			t.Errorf("%s: %v", mode, err)
+		}
+		if data, _ := os.ReadFile(homeFile(".geminipc.json")); string(data) != text || len(*opened) != 0 || relay.take() != "" {
+			t.Errorf("%s: signed in anyway: %s", mode, data)
+		}
+	}
+	if err := loginCmd(); err != nil {
+		t.Fatal(err)
+	}
+	if set, err := loadSettings(); err != nil || set.Address != relay.host || len(*opened) != 1 {
+		t.Errorf("login does not help: %v %+v", err, set)
+	}
+}
+
+func TestConnectionChangeNeedsRestart(t *testing.T) {
+	tempHome(t)
+	s := newServer("https://pc.example.org", "test key")
+	log := logged(t)
+	for _, c := range []struct {
+		mode string
+		want int
+	}{{"", 0}, {hosted, 0}, {"own", 1}, {"own", 1}} {
+		s.applyReloadedSettings(settings{Key: "test key", Connection: c.mode})
+		if got := strings.Count(log(), "Restart geminipc to use it"); got != c.want {
+			t.Errorf("%q: said %d times, want %d", c.mode, got, c.want)
+		}
+	}
+}
+
+func TestTokenStaysWithItsRelay(t *testing.T) {
+	const connect = "/v1/tunnels/connect Bearer "
+	a, b := newRecordingRelay(t, "a"), newRecordingRelay(t, "b")
+
+	t.Run("without the variable", func(t *testing.T) {
+		useRelays(t, a)
+		t.Setenv("GEMINIPC_API_URL", b.url+"/")
+		set, err := loadSettings()
+		if err != nil || set.RelayURL != b.url {
+			t.Fatalf("%v %+v", err, set)
+		}
+		b.take()
+		t.Setenv("GEMINIPC_API_URL", "")
+		if set, err = loadSettings(); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := fetchTunnel(&set, false); err != nil || a.take() != "" || b.take() != connect+"b-token" {
+			t.Errorf("%v", err)
+		}
+		if err := logout(); err != nil || a.take() != "" || b.take() != "/v1/tunnels/unlink Bearer b-token" {
+			t.Errorf("logout: %v", err)
+		}
+		if saved, _ := readSettings(); saved.RelayURL != "" || saved.RelayToken != "" {
+			t.Errorf("after logout: %+v", saved)
+		}
+	})
+
+	t.Run("the variable names another one", func(t *testing.T) {
+		useRelays(t, a)
+		if err := loginCmd(); err != nil {
+			t.Fatal(err)
+		}
+		a.take()
+		before, _ := os.ReadFile(homeFile(".geminipc.json"))
+		t.Setenv("GEMINIPC_API_URL", b.url)
+		set, err := loadSettings()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, token, connectErr := fetchTunnel(&set, false)
+		for what, err := range map[string]error{"connect": connectErr, "logout": logout(), "delete-account": deleteAccount(strings.NewReader("delete\n"))} {
+			if !errors.Is(err, errOtherRelay) {
+				t.Errorf("%s: %v", what, err)
+			}
+		}
+		if got := a.take() + b.take(); got != "" || token != "" {
+			t.Errorf("sent %s, tunnel token %q", got, token)
+		}
+		if after, _ := os.ReadFile(homeFile(".geminipc.json")); string(after) != string(before) {
+			t.Errorf("the settings were changed: %s", after)
+		}
+		// geminipc login is the way out, and must not send the old token either
+		if err := loginCmd(); err != nil {
+			t.Fatal(err)
+		}
+		if got := b.take(); got != "/v1/auth/start, /v1/auth/poll" || a.take() != "" {
+			t.Errorf("login sent %s", got)
+		}
+		if set, _ = loadSettings(); set.RelayToken != b.token || set.RelayURL != b.url {
+			t.Errorf("%+v", set)
+		}
+	})
+
+	t.Run("signed in before relays were saved", func(t *testing.T) {
+		useRelays(t, a)
+		for env, relay := range map[string]*recordingRelay{"": a, b.url: b} {
+			t.Setenv("GEMINIPC_API_URL", env)
+			set := settings{Address: relay.host, RelayToken: relay.token, TunnelToken: "x", Key: "key"}
+			if err := set.save(); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := fetchTunnel(&set, false); err != nil || a.take()+b.take() != connect+relay.token {
+				t.Errorf("%q: %v", env, err)
+			}
+		}
+	})
+
+	// geminipc runs, and another window signs in to another relay
+	for _, env := range []string{"", a.url} {
+		t.Run("new sign-in while running, variable "+strings.TrimPrefix(env, "http://"), func(t *testing.T) {
+			useRelays(t, a)
+			t.Setenv("GEMINIPC_API_URL", env)
+			set := settings{Address: a.host, RelayToken: a.token, TunnelToken: "x", RelayURL: a.url, Key: "key"}
+			if err := set.save(); err != nil {
+				t.Fatal(err)
+			}
+			defer func(start func(string, bool, func()) (tunnelOutcome, string, error), sleep func(time.Duration)) {
+				startTunnel, reconnectSleep = start, sleep
+			}(startTunnel, reconnectSleep)
+			tries := 0
+			reconnectSleep = func(time.Duration) {
+				if tries++; tries > 3 {
+					panic("keeps trying")
+				}
+			}
+			startTunnel = func(_ string, _ bool, up func()) (tunnelOutcome, string, error) {
+				up()
+				next, _ := readSettings()
+				next.Address, next.RelayToken, next.RelayURL = b.host, b.token, b.url
+				if err := next.save(); err != nil {
+					t.Error(err)
+				}
+				return outcomeStopped, "", nil
+			}
+			err := tunnel(&set, func(string) {})
+			if got := a.take(); got != connect+"a-token" {
+				t.Errorf("the old relay got %s", got)
+			}
+			got := b.take()
+			if env == "" && (got != connect+"b-token" || err == nil || !strings.Contains(err.Error(), "address changed")) ||
+				env != "" && (got != "" || !errors.Is(err, errOtherRelay)) {
+				t.Errorf("the new relay got %q, err %v", got, err)
+			}
+		})
+	}
+}
+
+func TestOnlyPublicPaths(t *testing.T) {
+	s := newServer("https://pc.example.org", "test key")
+	all := s.routes()
+	if len(all) < 17 {
+		t.Fatalf("only %d routes", len(all))
+	}
+	h := s.handler()
+	for _, r := range all {
+		method, path, ok := strings.Cut(r.pattern, " ")
+		if !ok {
+			method, path = "POST", r.pattern
+		}
+		for _, name := range []string{"x", "a..b.txt", "...", "%2e%2e", "50%25.txt", "%E6%97%A5%20%0A"} {
+			address := strings.NewReplacer("{token}", "x", "{id}", "x", "{data}", "x", "{name}", name).Replace(path)
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(method, address, nil)
+			blocked := name == "%2e%2e" && strings.Contains(path, "{name}")
+			if isPublicPath(req.URL.Path) == blocked {
+				t.Errorf("%s %s: public = %v", method, address, !blocked)
+			}
+			if h.ServeHTTP(w, req); (w.Code == 404) != blocked {
+				t.Errorf("%s %s: %d", method, address, w.Code)
+			}
+		}
+	}
+
+	for _, path := range []string{
+		"/", "/admin", "/mcpx", "/mcp/x", "/MCP", "/link", "/oauth", "/.well-known", "//mcp", "//link/x/y", "/x/mcp", "/linkx/y",
+		"/link/../x", "/link/../mcp", "/link/x/..", "/link/./x", "/link/%2e%2e/mcp", "/link/%2E./mcp", "/link/x%2f..%2f..%2fmcp", "/link%2f..%2fmcp",
+		"/%2e%2e/mcp", "/.well-known/../mcp", "/oauth/../mcp", "/mcp/..", "/mcp%0a", "/mcp%2fx", "/admin%2f..%2fmcp",
+	} {
+		for _, method := range []string{"GET", "POST", "PUT", "OPTIONS"} {
+			before := s.lastActivity.Load()
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+			if w.Code != 404 || w.Header().Get("Location") != "" || w.Header().Get("Cache-Control") != "no-store" || s.lastActivity.Load() != before {
+				t.Errorf("%s %s: %d %v", method, path, w.Code, w.Header())
+			}
+		}
+	}
+	for _, r := range []*http.Request{{Method: "OPTIONS", URL: &url.URL{Path: "*"}}, {Method: "CONNECT", URL: &url.URL{Host: "x"}}} {
+		w := httptest.NewRecorder()
+		if h.ServeHTTP(w, r); w.Code != 404 {
+			t.Errorf("%s: %d", r.Method, w.Code)
+		}
+	}
+}
+
+func TestPhoneBelongsToAnAddress(t *testing.T) {
+	tempHome(t)
+	s, cookie, _ := withPhone(t)
+	can := func() bool {
+		status, _, _ := browse(t, s.base+"/link/approve/x", cookie, nil)
+		return status != 403
+	}
+	// saved before phones had a host
+	var old phoneSettings
+	if err := json.Unmarshal([]byte(`{"push": "https://ntfy.example.com/topic", "key": "`+hashOf(cookie)+`"}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	set := settings{Key: "test key", Phone: &old}
+	s.configureProtection(set)
+	if !can() || !strings.Contains(s.welcome("", false), "Can answer questions") {
+		t.Error("a phone paired earlier can't answer")
+	}
+
+	// a new pairing saves the address
+	s.pairing = &pairing{id: "id", code: "AAAAAAAA", push: "https://ntfy.example.com/new", until: time.Now().Add(time.Minute)}
+	_, _, cookie = browse(t, s.base+"/link/phone/id", "", url.Values{"code": {"AAAAAAAA"}})
+	set, err := readSettings()
+	if err != nil || set.Phone == nil || set.Phone.Host != "127.0.0.1" || !can() {
+		t.Fatalf("%v %+v", err, set.Phone)
+	}
+
+	// the computer gets another address
+	set.Phone.Host = "pc-other.example.org"
+	if err := set.save(); err != nil {
+		t.Fatal(err)
+	}
+	s.configureProtection(set)
+	if can() || s.currentPhone() != nil || strings.Contains(s.welcome("", false), "Can answer questions") {
+		t.Error("the phone still counts at another address")
+	}
+
+	// it stays saved, and other changes to the file are not taken for a new phone
+	log := logged(t)
+	w := newConfigWatcher(homeFile(".geminipc.json"), time.Hour)
+	set.Projects = map[string]string{"x": "/x"}
+	if err := set.save(); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := w.pollOnce(s); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if text := log(); strings.Contains(text, "phone") || strings.Contains(s.scrubber.redact(set.Phone.Push), "new") {
+		t.Errorf("%s", text)
+	}
+
+	// and it works again at its own address
+	s.base = strings.Replace(s.base, "127.0.0.1", "pc-other.example.org", 1)
+	if phone := s.currentPhone(); phone == nil || s.host() != "pc-other.example.org" {
+		t.Error("the phone does not work again at its own address")
+	}
+
+	// removing it always counts
+	s.base = "https://pc-third.example.org"
+	set.Phone, set.Projects = nil, nil
+	if err := set.save(); err != nil {
+		t.Fatal(err)
+	}
+	w.pollOnce(s)
+	s.base = "https://pc-other.example.org"
+	if s.currentPhone() != nil {
+		t.Error("a removed phone came back with its address")
+	}
+}
