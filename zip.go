@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -57,15 +58,35 @@ func (z *folderZip) allows(path, name string) bool {
 	return true
 }
 
+// allowsOpened checks the file that was really opened, because the path may have led elsewhere for just that moment.
+func (z *folderZip) allowsOpened(src *os.File, info os.FileInfo, f zipFile) bool {
+	path, err := openedPath(src)
+	if err != nil { // not every drive can tell. Then only the path that was opened can be checked again
+		path = f.path
+	}
+	if !z.allows(path, f.name) {
+		return false
+	}
+	if now, err := os.Stat(path); err != nil || !os.SameFile(now, info) {
+		z.skip(f.name, "it was moved or replaced during the download")
+		return false
+	}
+	return true
+}
+
 // add finds the files of a folder. prefix is the folder's name in the ZIP, with a / at the end.
 func (z *folderZip) add(folder, prefix string) error {
 	entries, err := os.ReadDir(folder)
 	if err != nil {
-		z.skip(prefix, "this folder could not be read")
+		z.skip(cmp.Or(prefix, "everything"), "this folder could not be read")
 	}
 	for _, e := range entries {
 		path, name := filepath.Join(folder, e.Name()), prefix+e.Name()
 		if !z.allows(path, name) {
+			continue
+		}
+		if escapesOnWindows(name) {
+			z.skip(name, "a name that Windows could take for a path to another folder")
 			continue
 		}
 		info, err := os.Stat(path)
@@ -93,6 +114,12 @@ func (z *folderZip) add(folder, prefix string) error {
 // ordinaryFile refuses pipes and devices, which may never end. Windows has irregular files that are fine, such as OneDrive's.
 func ordinaryFile(info os.FileInfo) bool { return info.Mode()&os.ModeType&^os.ModeIrregular == 0 }
 
+// escapesOnWindows finds names such as ..\..\x and C:x. Elsewhere they are plain file names, but
+// some programs would unzip them outside the chosen folder on Windows.
+func escapesOnWindows(name string) bool {
+	return strings.Contains(name, `\`) || len(name) > 1 && name[1] == ':'
+}
+
 func (z *folderZip) write(w io.Writer, scrubber *secretScrubber) error {
 	zw := zip.NewWriter(w)
 	for _, f := range z.files {
@@ -117,7 +144,7 @@ func (z *folderZip) copy(zw *zip.Writer, f zipFile) error {
 	if !z.allows(f.path, f.name) { // again, because a link may have changed since
 		return nil
 	}
-	src, err := os.Open(f.path)
+	src, err := os.OpenFile(f.path, os.O_RDONLY|openNoWait, 0)
 	if err != nil {
 		z.skip(f.name, "it could not be read")
 		return nil
@@ -126,6 +153,9 @@ func (z *folderZip) copy(zw *zip.Writer, f zipFile) error {
 	info, err := src.Stat()
 	if err != nil || !ordinaryFile(info) {
 		z.skip(f.name, "it could not be read")
+		return nil
+	}
+	if !z.allowsOpened(src, info, f) {
 		return nil
 	}
 	header, err := zip.FileInfoHeader(info)

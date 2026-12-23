@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func unzip(t *testing.T, data []byte) map[string]string {
@@ -225,5 +226,82 @@ func TestZipNote(t *testing.T) {
 	}
 	if note := z.note(); !strings.HasPrefix(note, "Left out of this ZIP:\n\na b: x\nc: x\n") || !strings.HasSuffix(note, "\nand 1 more\n2 files or folders that geminipc blocks\n") {
 		t.Error(note)
+	}
+}
+
+// A path can lead to a blocked file for just the moment it is opened, and look fine before and after.
+func TestZipChecksTheOpenedFile(t *testing.T) {
+	home, dir, outside := tempHome(t), t.TempDir(), t.TempDir()
+	put(t, filepath.Join(home, ".ssh", "x.txt"), "hidden")
+	put(t, filepath.Join(outside, "x.txt"), "elsewhere")
+	put(t, filepath.Join(dir, "x.txt"), "fine")
+	root, err := canonicalPath(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for opened, want := range map[string]string{
+		filepath.Join(dir, "x.txt"):          "",
+		filepath.Join(home, ".ssh", "x.txt"): "1 file or folder that geminipc blocks",
+		filepath.Join(outside, "x.txt"):      "x.txt: a link that leads out",
+	} {
+		z := &folderZip{root: root, policy: newPathPolicy(nil, nil).matcher()}
+		src, err := os.Open(opened)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := src.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ok := z.allowsOpened(src, info, zipFile{filepath.Join(dir, "x.txt"), "x.txt"})
+		src.Close()
+		if note := z.note(); ok != (want == "") || !strings.Contains(note, want) || want == "" && note != "" {
+			t.Errorf("%s: %v %s", opened, ok, note)
+		}
+	}
+}
+
+// On Linux and macOS these are ordinary names, but the ZIP may be opened on Windows. And a pipe that
+// takes the place of a file must not keep the download waiting.
+func TestZipOddFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has neither")
+	}
+	tempHome(t)
+	dir := t.TempDir()
+	for _, name := range []string{"a.txt", "12:30.txt", `..\..\evil.txt`, `C:evil.txt`, `D:/x.txt`, `sub/a\b/x.txt`, "swapped.txt"} {
+		put(t, filepath.Join(dir, name), "fine")
+	}
+	root, err := canonicalPath(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := &folderZip{root: root, policy: newPathPolicy(nil, nil).matcher()}
+	if err := z.add(dir, ""); err != nil {
+		t.Fatal(err)
+	}
+	pipe := filepath.Join(dir, "swapped.txt")
+	if err := os.Remove(pipe); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("mkfifo", pipe).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- z.write(&out, nil) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("waits for the pipe")
+	}
+	note := checkZip(t, unzip(t, out.Bytes()), "LEFT OUT.txt", "a.txt", "12:30.txt")
+	for _, name := range []string{`..\..\evil.txt: `, "C:evil.txt: ", "D:: ", `sub/a\b: `, "swapped.txt: "} {
+		if !strings.Contains(note, name) {
+			t.Errorf("no %q in %s", name, note)
+		}
 	}
 }
