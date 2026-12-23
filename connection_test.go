@@ -194,9 +194,29 @@ func TestSignInPage(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"", "/auth", "//api.example.com/auth", "http://api.example.com/auth", "https://api.example.com:8443/auth", "https://api.example.com.evil.example/", "https://evil.example/", "https://api.example.com@evil.example/",
-		"https://x@api.example.com/", "file:///C:/Windows/System32/calc.exe", "file://api.example.com/x", "ms-settings:", `C:\Windows\System32\calc.exe`, "-a", "https://api.example.com/\x1b[2J"} {
+		"https://x@api.example.com/", "https://api.example.com./", "https://api.example.com:/", `https://api.example.com/?a=" -x "`, "https://api.example.com/?a b", "https://api.example.com/?a=\u202e", `https://api.example.com/\x`, "file:///C:/Windows/System32/calc.exe", "file://api.example.com/x", "ms-settings:", `C:\Windows\System32\calc.exe`, "-a", "https://api.example.com/\x1b[2J"} {
 		if page, err := signInPage(relay, bad); err == nil {
 			t.Errorf("%q was accepted as %q", bad, page)
+		}
+	}
+
+	// the sign-in page of geminipc's own server may be on another domain, but it is always a web page
+	for _, own := range []string{relayURL, strings.ToUpper(relayURL) + ":443"} {
+		for _, good := range []string{relayURL + "/auth/start?id=x", "https://login.example.org/auth/start?id=x", "https://login.example.org:8443/"} {
+			if page, err := signInPage(own, good); err != nil || page != good {
+				t.Errorf("%s, %q: %q %v", own, good, page, err)
+			}
+		}
+		for _, bad := range []string{"", "/auth", "//login.example.org/auth", "http://login.example.org/", strings.Replace(relayURL, "https", "http", 1), "https://", "https://:443/", "https://x@login.example.org/", "https://a:b@login.example.org/",
+			"https:login.example.org", "file://login.example.org/x", "file:///C:/Windows/System32/calc.exe", "ms-settings:", `https://login.example.org/" -x`, "https://login.example.org/\n"} {
+			if page, err := signInPage(own, bad); err == nil {
+				t.Errorf("%s, %q was accepted as %q", own, bad, page)
+			}
+		}
+	}
+	for _, other := range []string{"https://login.example.org", relayURL + ".example.org", relayURL + ":8443", "http" + strings.TrimPrefix(relayURL, "https")} {
+		if page, err := signInPage(other, relayURL+"/auth"); err == nil {
+			t.Errorf("%s: accepted %q", other, page)
 		}
 	}
 }

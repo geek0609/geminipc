@@ -123,17 +123,25 @@ func checkRelay(text string) (string, error) {
 }
 
 // signInPage returns a relay's sign-in page as the system may open it. Any other address could start another program.
+// The sign-in page of geminipc's own server may be on another domain. Any other relay's has to be on the relay itself.
 func signInPage(relay, page string) (string, error) {
 	r, err := url.Parse(relay)
 	if err != nil {
 		return "", err
 	}
 	u, err := url.Parse(page)
-	if err != nil || u.User != nil || u.Host == "" || u.Scheme != r.Scheme || plainHost(u) != plainHost(r) {
-		return "", fmt.Errorf("the sign-in server %s gave a sign-in page with another address, so it was not opened. If you run this server, check its API_BASE_URL", relay)
+	if err != nil || u.User != nil || u.Hostname() == "" || strings.ContainsFunc(page, notInURL) {
+		return "", fmt.Errorf("the sign-in server %s gave a sign-in page that is not a normal web address, so it was not opened", relay)
 	}
-	return u.String(), nil
+	if u.Scheme == r.Scheme && plainHost(u) == plainHost(r) || u.Scheme == "https" && sameRelay(relay, relayURL) {
+		return u.String(), nil
+	}
+	return "", fmt.Errorf("the sign-in server %s gave a sign-in page with another address, so it was not opened. If you run this server, check its API_BASE_URL", relay)
 }
+
+// notInURL finds what a URL can't contain. url.Parse lets some of it through, such as a quote,
+// which could end the address on the command line of a browser and add options to it.
+func notInURL(r rune) bool { return r <= ' ' || r > '~' || strings.ContainsRune("\"<>\\^`{|}", r) }
 
 type relayError struct {
 	Status     int
