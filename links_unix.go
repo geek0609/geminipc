@@ -12,4 +12,7 @@ const errOtherDrive = syscall.EXDEV // a move between two drives, which only a c
 
 func copySymlink(target, dst string, _ os.FileInfo) error { return os.Symlink(target, dst) }
 
+// openNoWait keeps opening a named pipe from waiting for a program at its other end.
+const openNoWait = syscall.O_NONBLOCK
+
 func evalLinks(path string) (string, error) { return filepath.EvalSymlinks(path) }

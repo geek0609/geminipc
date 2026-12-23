@@ -7,36 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"unicode/utf16"
 	"unicode/utf8"
 )
-
-var errNotRegular = errors.New("this is not a regular file, but a pipe or a device")
-
-// openRegular opens only ordinary files. Opening a pipe can wait forever, and reading a device has no end.
-func openRegular(path string) (*os.File, os.FileInfo, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	if info.IsDir() {
-		return nil, nil, errors.New("this is a folder, not a file")
-	}
-	// some files in cloud folders on Windows are irregular
-	if info.Mode()&os.ModeType&^os.ModeIrregular != 0 {
-		return nil, nil, errNotRegular
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	if info, err = file.Stat(); err != nil {
-		file.Close()
-		return nil, nil, err
-	}
-	return file, info, nil
-}
 
 // textReader gives the text of a file as UTF-8. UTF-16 counts as text only with a byte order mark.
 func textReader(from io.Reader) (r *bufio.Reader, binaryFile bool, err error) {

@@ -352,10 +352,10 @@ func grepFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 			reason = fmt.Sprintf("reached %d files scanned limit", maxGrepScanned)
 			return filepath.SkipAll
 		}
-		f, info, err := m.openRegular(path)
+		f, info, err := openChecked(path, m.check)
 		if errors.Is(err, errPathBlocked) {
 			return nil
-		} else if errors.Is(err, errNotRegular) {
+		} else if errors.Is(err, errNotOrdinary) {
 			skipped.notRegular++
 			return nil
 		} else if err != nil {

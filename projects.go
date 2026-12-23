@@ -60,7 +60,7 @@ func rules(folder string, policy *pathPolicy) (file, text string, err error) {
 		if err := policy.checkPath(path); err != nil {
 			return "", "", err
 		}
-		f, _, err := policy.matcher().openRegular(path)
+		f, _, err := openChecked(path, policy.matcher().check)
 		if errors.Is(err, errPathBlocked) {
 			return "", "", err
 		} else if err != nil {
@@ -92,9 +92,8 @@ func addProject(input *bufio.Scanner) error {
 	if err != nil {
 		return err
 	}
-	s, err := readSettings()
-	if err != nil {
-		return err
+	if _, err := readSettings(); err != nil {
+		return err // before asking anything
 	}
 	// a suggestion that goodName accepts, such as my-app for My_App
 	words := strings.FieldsFunc(strings.ToLower(filepath.Base(folder)), func(r rune) bool { return r == '-' || !goodName(string(r)) })
@@ -108,6 +107,11 @@ func addProject(input *bufio.Scanner) error {
 		if !goodName(name) {
 			fmt.Println("Use only lowercase letters, digits and -.")
 			continue
+		}
+		// Read again, because the settings may have changed while this waited for an answer.
+		s, err := readSettings()
+		if err != nil {
+			return err
 		}
 		if s.Projects == nil {
 			s.Projects = map[string]string{}

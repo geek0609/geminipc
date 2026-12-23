@@ -272,6 +272,9 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 					logf("LINK to download (zip)  %s", a.Path)
 					return s.newLinkWithKind(a.Path, "GET", "zip"), nil
 				}
+				if !ordinaryFile(info) {
+					return "", errNotOrdinary
+				}
 				logf("LINK to download  %s", a.Path)
 				return s.newLink(a.Path, "GET"), nil
 			},
@@ -415,7 +418,7 @@ func editFileWithUndo(a arguments, undo *undoTape, meta *callMeta) (string, erro
 			return "", fmt.Errorf("edit #%d: old_text must not be empty", i+1)
 		}
 	}
-	file, _, err := undo.currentPolicy().matcher().openRegular(a.Path)
+	file, _, err := openChecked(a.Path, undo.currentPolicy().matcher().check)
 	if err != nil {
 		return "", err
 	}
@@ -596,7 +599,7 @@ const maxRead = 20 << 20
 
 func readFile(path string, offset, limit int, pol *pathPolicy) (string, error) {
 	logf("READ  %s", path)
-	file, info, err := pol.matcher().openRegular(path)
+	file, info, err := openChecked(path, pol.matcher().check)
 	if err != nil {
 		return "", err
 	}

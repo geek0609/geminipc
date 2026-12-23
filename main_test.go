@@ -740,6 +740,7 @@ func TestMain(m *testing.M) {
 		time.Sleep(time.Minute)
 		os.Exit(0)
 	}
+	interactive = false // also when the tests run in a terminal
 	m.Run()
 }
 

@@ -26,7 +26,7 @@ func TestPipesAreNotOpened(t *testing.T) {
 		"read_file":  {"path": pipe},
 		"edit_file":  {"path": pipe, "old_text": "a", "new_text": "b"},
 	}
-	want := map[string]string{"grep_files": "z.txt:1: needle\n[not searched: 1 pipe or device]", "read_file": "not a regular file", "edit_file": "not a regular file"}
+	want := map[string]string{"grep_files": "z.txt:1: needle\n[not searched: 1 pipe or device]", "read_file": "not an ordinary file", "edit_file": "not an ordinary file"}
 	for tool, args := range calls {
 		done := make(chan string, 1)
 		go func() { done <- callTool(t, s, tool, args) }()

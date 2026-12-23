@@ -368,7 +368,7 @@ func TestLinkSwappedBeforeRead(t *testing.T) {
 	put(t, blocked, "hidden")
 	linkFile(t, blocked, path)
 	m := newPathPolicy(nil, nil).matcher()
-	if _, _, err := m.openRegular(path); err != errPathBlocked {
+	if _, _, err := openChecked(path, m.check); err != errPathBlocked {
 		t.Errorf("still leads to the blocked file: %v", err)
 	}
 	opened, err := os.Open(path) // the blocked file
@@ -378,10 +378,10 @@ func TestLinkSwappedBeforeRead(t *testing.T) {
 	defer opened.Close()
 	os.Remove(path)
 	linkFile(t, fine, path)
-	if err := m.checkOpened(path, opened); err == nil {
+	if _, err := checkOpened(opened, path, m.check); err == nil {
 		t.Error("the blocked file counts as the one that the link leads to now")
 	}
-	file, _, err := m.openRegular(path)
+	file, _, err := openChecked(path, m.check)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -163,9 +163,8 @@ func share() error {
 
 // add asks for the line from "geminipc share" and a name, checks them, and saves the computer.
 func add() error {
-	s, err := readSettings()
-	if err != nil {
-		return err
+	if _, err := readSettings(); err != nil {
+		return err // before asking anything
 	}
 	input := bufio.NewScanner(os.Stdin)
 	fmt.Print("Paste the line that geminipc share showed on the other computer: ")
@@ -190,10 +189,16 @@ func add() error {
 		fmt.Println("Use only lowercase letters, digits and -. main is this computer.")
 	}
 	fmt.Print("Checking... ")
+	var err error
 	if c.About, err = checkComputer(name, c); err != nil {
 		return err
 	}
 	fmt.Printf("%s answered: %s\n", name, c.About)
+	// Read again, because the settings may have changed while this waited for answers.
+	s, err := readSettings()
+	if err != nil {
+		return err
+	}
 	if s.Computers == nil {
 		s.Computers = map[string]otherComputer{}
 	}
@@ -240,6 +245,10 @@ func remove() error {
 	name := strings.TrimSpace(input.Text())
 	if name == "" {
 		return errors.New("no name was given")
+	}
+	// Read again, because the settings may have changed while this waited for an answer.
+	if s, err = readSettings(); err != nil {
+		return err
 	}
 	if _, ok := s.Computers[name]; !ok {
 		return fmt.Errorf("there is no computer named %s", name)

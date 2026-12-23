@@ -68,6 +68,15 @@ func finalPath(path string) (string, error) {
 		return "", err
 	}
 	defer windows.CloseHandle(h)
+	return handlePath(h)
+}
+
+const openNoWait = 0 // opening never waits here
+
+// openedPath tells where an open file really is.
+func openedPath(f *os.File) (string, error) { return handlePath(windows.Handle(f.Fd())) }
+
+func handlePath(h windows.Handle) (string, error) {
 	buf := make([]uint16, windows.MAX_PATH)
 	for {
 		n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)

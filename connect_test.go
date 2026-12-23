@@ -698,7 +698,7 @@ func TestSwitchConnection(t *testing.T) {
 	opened := useRelays(t, relay)
 	c.home, _ = os.UserHomeDir()
 	launchBrowser = func(string) {}
-	if err := loginCmd(); err != nil {
+	if err := loginCmd(""); err != nil {
 		t.Fatal(err)
 	}
 	s := savedSettings(t)
@@ -729,14 +729,14 @@ func TestSwitchConnection(t *testing.T) {
 	}
 
 	// back to hosted, keeping the own domain
-	out := shown(t, func() { err = loginCmd() })
+	out := shown(t, func() { err = loginCmd("") })
 	if s := savedSettings(t); err != nil || s.address() != relay.host || s.Own == nil || !s.SecretPending || s.Key != key || !strings.Contains(out, "remove the geminipc app") {
 		t.Errorf("%v %+v\n%s", err, s, out)
 	}
 	shares(relay.host)
 	s = savedSettings(t)
 	s.takeSecret()
-	out = shown(t, func() { err = loginCmd() }) // hosted stays hosted, as before
+	out = shown(t, func() { err = loginCmd("") }) // hosted stays hosted, as before
 	if s := savedSettings(t); err != nil || s.SecretPending || strings.Contains(out, "remove the geminipc app") {
 		t.Errorf("%v %+v\n%s", err, s, out)
 	}
@@ -798,7 +798,7 @@ func TestLogoutFromOwnDomain(t *testing.T) {
 			}
 			// the next start asks, and does not go to Google by itself
 			_, err = loadSettings()
-			if err == nil || !strings.Contains(err.Error(), "geminipc login") || !strings.Contains(err.Error(), "geminipc setup pc.example.com") || len(*opened) != 0 || relay.take() != "" {
+			if err == nil || !strings.Contains(err.Error(), "geminipc setup hosted") || !strings.Contains(err.Error(), "geminipc setup pc.example.com") || len(*opened) != 0 || relay.take() != "" {
 				t.Errorf("%v, opened %v", err, *opened)
 			}
 			if out := shown(t, func() { err = logout() }); err != nil || !strings.Contains(out, "not signed in") {

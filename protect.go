@@ -317,6 +317,13 @@ func (m pathMatcher) matches(target string) bool {
 	return false
 }
 
+func (m pathMatcher) check(path string) error {
+	if m.isDenied(path) {
+		return errPathBlocked
+	}
+	return nil
+}
+
 func (m pathMatcher) isDenied(path string) bool {
 	target, err := canonicalPath(path)
 	if err != nil || unusualPath(target) { // a link can lead to an unusual path
@@ -349,43 +356,61 @@ func (p *pathPolicy) isDenied(path string) bool {
 }
 
 func (p *pathPolicy) checkPath(path string) error {
-	if p.isDenied(path) {
-		return errPathBlocked
-	}
-	return nil
+	return p.matcher().check(path)
 }
 
-// checkOpened checks a file that was opened to be read. A link can change after checkPath and before
-// opening, so this checks where the path leads now, and that this is the file that was opened.
-func (m pathMatcher) checkOpened(path string, file *os.File) error {
-	real, err := realPath(path)
-	if err != nil {
-		return err
-	}
-	if target := normalizeCaseForFS(real); unusualPath(target) || m.matches(target) {
-		return errPathBlocked
-	}
-	opened, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	if now, err := os.Lstat(real); err != nil || !os.SameFile(now, opened) {
-		return errors.New("this file was replaced while it was opened. Try again")
-	}
-	return nil
-}
+var (
+	errNotOrdinary = errors.New("this is not an ordinary file, but something like a pipe or a device")
+	errMoved       = errors.New("it was moved or replaced while it was opened")
+)
 
-// openRegular opens a file to read it. Use checkPath first, so that errors say nothing about blocked files.
-func (m pathMatcher) openRegular(path string) (*os.File, os.FileInfo, error) {
-	file, info, err := openRegular(path)
+// ordinaryFile refuses pipes and devices, which may never end. Windows has irregular files that are fine, such as OneDrive's.
+func ordinaryFile(info os.FileInfo) bool { return info.Mode()&os.ModeType&^os.ModeIrregular == 0 }
+
+// openChecked opens a file for reading if check allows the path, and also where the opened file really is.
+func openChecked(path string, check func(path string) error) (*os.File, os.FileInfo, error) {
+	if err := check(path); err != nil {
+		return nil, nil, err
+	}
+	// opening a device can already do something
+	if info, err := os.Stat(path); err != nil {
+		return nil, nil, err
+	} else if info.IsDir() {
+		return nil, nil, errors.New("this is a folder, not a file")
+	} else if !ordinaryFile(info) {
+		return nil, nil, errNotOrdinary
+	}
+	file, err := os.OpenFile(path, os.O_RDONLY|openNoWait, 0)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := m.checkOpened(path, file); err != nil {
+	info, err := checkOpened(file, path, check)
+	if err != nil {
 		file.Close()
 		return nil, nil, err
 	}
 	return file, info, nil
+}
+
+// checkOpened checks the file that was really opened, because the path may have led elsewhere for just that moment.
+func checkOpened(file *os.File, path string, check func(path string) error) (os.FileInfo, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !ordinaryFile(info) {
+		return nil, errNotOrdinary
+	}
+	if real, err := openedPath(file); err == nil { // not every drive can tell. Then only the path that was opened can be checked again
+		path = real
+	}
+	if err := check(path); err != nil {
+		return nil, err
+	}
+	if now, err := os.Stat(path); err != nil || !os.SameFile(now, info) {
+		return nil, errMoved
+	}
+	return info, nil
 }
 
 // writeTarget checks path and returns the file to write: the real one when path is a symlink,
