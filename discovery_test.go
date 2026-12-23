@@ -127,7 +127,7 @@ func TestGrepFiles(t *testing.T) {
 	}
 
 	// Long-line truncation.
-	got = callTool(t, s, "grep_files", object{"path": root, "query": "needle"})
+	got = callTool(t, s, "grep_files", object{"path": filepath.Join(root, "long.txt"), "query": "needle"})
 	if !strings.HasSuffix(got, "...") || len(got) > 550 {
 		t.Errorf("grep long line not truncated (len=%d): %.100q", len(got), got)
 	}

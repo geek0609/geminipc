@@ -225,7 +225,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				return formatted, nil
 			},
 		}, {
-			name: "grep_files", about: "Search text inside a file or folder.", readOnly: true,
+			name: "grep_files", about: "Search text inside a file or folder. A file over 5 MB is only searched when path is that file.", readOnly: true,
 			required: []string{"query"},
 			properties: object{
 				"query":           text("Literal text or regex to search for"),
@@ -402,11 +402,16 @@ func editFileWithUndo(a arguments, undo *undoTape, meta *callMeta) (string, erro
 			return "", fmt.Errorf("edit #%d: old_text must not be empty", i+1)
 		}
 	}
-	data, err := os.ReadFile(a.Path)
+	file, _, err := openRegular(a.Path)
 	if err != nil {
 		return "", err
 	}
-	updated, err := applyEdits(string(data), edits, multi)
+	data, err := io.ReadAll(file)
+	file.Close()
+	if err != nil {
+		return "", err
+	}
+	updated, err := changeText(data, func(text string) (string, error) { return applyEdits(text, edits, multi) })
 	if err != nil {
 		return "", err
 	}
@@ -586,21 +591,28 @@ func readFile(path string, offset, limit int) (string, error) {
 			return "", err
 		}
 	} else {
-		file, err := os.Open(path)
+		file, _, err := openRegular(path)
 		if err != nil {
 			return "", err
 		}
 		defer file.Close()
-		// one byte past the limit shows a file is too big; the size from Stat is 0 for devices and /proc files
+		// one byte past the limit shows a file is too big; the size from Stat is 0 for /proc files
 		data, err := io.ReadAll(io.LimitReader(file, maxRead+1))
 		if err != nil {
 			return "", err
 		}
-		if bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
+		r, binaryFile, err := textReader(bytes.NewReader(data))
+		if err != nil {
+			return "", err
+		}
+		if binaryFile {
 			return "This is a binary file. Use download_link to get it.", nil
 		}
 		if len(data) > maxRead {
 			return "", fmt.Errorf("this file is over %d MB, so use run_command to search it or read part of it", maxRead>>20)
+		}
+		if data, err = io.ReadAll(r); err != nil {
+			return "", err
 		}
 		text = string(data)
 	}

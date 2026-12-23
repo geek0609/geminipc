@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +20,7 @@ const (
 	maxSearchVisited  = 100_000
 	maxGrepScanned    = 50_000
 	maxGrepFileBytes  = 5 << 20
+	maxGrepLineBytes  = 5 << 20 // only the start of a longer line is searched
 	maxGrepLineRunes  = 500
 	defaultMaxResults = 100
 	hardMaxResults    = 500
@@ -227,6 +227,49 @@ func searchFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 	return strings.TrimRight(out.String(), "\n"), nil
 }
 
+var errGrepTime = errors.New("reached 20-second grep limit")
+
+// timedReader stops a search in a big file or on a slow drive.
+type timedReader struct {
+	io.Reader
+	deadline time.Time
+}
+
+func (r timedReader) Read(p []byte) (int, error) {
+	if time.Now().After(r.deadline) {
+		return 0, errGrepTime
+	}
+	return r.Reader.Read(p)
+}
+
+// grepSkips counts what a search left out, so that "no matches" isn't taken for more than it is.
+type grepSkips struct {
+	big                                             []string
+	binary, unreadable, notRegular, links, cutLines int
+}
+
+func (k grepSkips) String() string {
+	var parts []string
+	add := func(n int, one, many string) {
+		if n > 0 {
+			parts = append(parts, count(n, one, many))
+		}
+	}
+	if n := len(k.big); n > 0 {
+		names := strings.Join(k.big[:min(n, 3)], ", ")
+		if n > 3 {
+			names += ", ..."
+		}
+		parts = append(parts, fmt.Sprintf("%d over %d MB (%s; give the full path of one to search it)", n, maxGrepFileBytes>>20, names))
+	}
+	add(k.binary, "binary", "binary")
+	add(k.unreadable, "that could not be read", "that could not be read")
+	add(k.notRegular, "pipe or device", "pipes or devices")
+	add(k.links, "link to a folder", "links to folders")
+	add(k.cutLines, "line after its first 5 MB", "lines after their first 5 MB")
+	return strings.Join(parts, ", ")
+}
+
 func grepFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 	if a.Query == "" {
 		return "", errors.New("query is missing")
@@ -278,8 +321,10 @@ func grepFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 	scanned := 0
 	matchCount := 0
 	var reason string
+	var skipped grepSkips
 	var out strings.Builder
 
+	named := !info.IsDir() // a file that is asked for by name is searched whatever its size
 	scanFile := func(path, rel string) error {
 		if m.isDenied(path) {
 			return nil
@@ -299,78 +344,102 @@ func grepFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 			reason = fmt.Sprintf("reached %d files scanned limit", maxGrepScanned)
 			return filepath.SkipAll
 		}
-		f, err := os.Open(path)
-		if err != nil {
+		f, info, err := openRegular(path)
+		if errors.Is(err, errNotRegular) {
+			skipped.notRegular++
+			return nil
+		} else if err != nil {
+			skipped.unreadable++
 			return nil
 		}
 		defer f.Close()
-		fi, err := f.Stat()
-		if err != nil || fi.Size() > maxGrepFileBytes {
+		if !named && info.Size() > maxGrepFileBytes {
+			skipped.big = append(skipped.big, rel)
 			return nil
 		}
-		data, err := io.ReadAll(io.LimitReader(f, maxGrepFileBytes+1))
-		if err != nil || len(data) > maxGrepFileBytes {
+		// line by line, so a file of any size fits in memory
+		text, binaryFile, err := textReader(timedReader{f, deadline})
+		if binaryFile {
+			skipped.binary++
 			return nil
 		}
-		if bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
-			return nil
+		type numbered struct {
+			n    int
+			line string
 		}
-		lines := strings.Split(string(data), "\n")
-		if len(lines) > 0 && lines[len(lines)-1] == "" {
-			lines = lines[:len(lines)-1]
-		}
-		var hitIdx []int
-		hitSet := map[int]bool{}
-		for i, line := range lines {
-			if matchLine(strings.TrimSuffix(line, "\r")) {
-				hitIdx = append(hitIdx, i)
-				hitSet[i] = true
-				matchCount++
-				if matchCount >= maxResults {
-					reason = fmt.Sprintf("reached max_results limit of %d", maxResults)
-					break
-				}
-			}
-		}
-		if len(hitIdx) == 0 {
-			return nil
-		}
-		lastPrinted := -2
-		for _, idx := range hitIdx {
-			start := max(idx-ctxLines, 0)
-			end := min(idx+ctxLines, len(lines)-1)
-			if lastPrinted >= 0 && start > lastPrinted+1 && ctxLines > 0 {
+		var before []numbered // the last lines that were not printed, for context
+		lastPrinted, after := 0, 0
+		show := func(sep byte, l numbered) {
+			if lastPrinted > 0 && l.n > lastPrinted+1 && ctxLines > 0 {
 				out.WriteString("--\n")
 			}
-			for j := max(start, lastPrinted+1); j <= end; j++ {
-				sep := '-'
-				if hitSet[j] {
-					sep = ':'
+			fmt.Fprintf(&out, "%s%c%d%c %s\n", rel, sep, l.n, sep, truncateRunes(l.line, maxGrepLineRunes))
+			lastPrinted = l.n
+		}
+		full := false
+		for n := 1; err == nil && (!full || after > 0); n++ {
+			var line string
+			var cut bool
+			if line, cut, err = readLine(text, maxGrepLineBytes); err != nil {
+				break
+			}
+			if cut {
+				skipped.cutLines++
+			}
+			l := numbered{n, line}
+			switch {
+			case !full && matchLine(line):
+				for _, b := range before {
+					show('-', b)
 				}
-				line := truncateRunes(strings.TrimSuffix(lines[j], "\r"), maxGrepLineRunes)
-				fmt.Fprintf(&out, "%s%c%d%c %s\n", rel, sep, j+1, sep, line)
-				lastPrinted = j
+				before = before[:0]
+				show(':', l)
+				after = ctxLines
+				matchCount++
+				full = matchCount >= maxResults
+			case after > 0:
+				show('-', l)
+				after--
+			case ctxLines > 0:
+				if len(before) == ctxLines {
+					before = before[1:]
+				}
+				before = append(before, l)
 			}
 		}
-		if matchCount >= maxResults {
+		switch {
+		case full:
+			reason = fmt.Sprintf("reached max_results limit of %d", maxResults)
 			return filepath.SkipAll
+		case errors.Is(err, errGrepTime):
+			reason = err.Error()
+			return filepath.SkipAll
+		case err != nil && err != io.EOF:
+			skipped.unreadable++
 		}
 		return nil
 	}
 
 	logf("GREP   %s %q", root, a.Query)
-	if !info.IsDir() {
+	if named {
 		err = scanFile(root, filepath.Base(root))
 	} else {
 		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
-			if werr != nil {
-				return nil
-			}
 			if m.isDenied(path) {
-				if d.IsDir() {
+				if d != nil && d.IsDir() {
 					return filepath.SkipDir
 				}
 				return nil
+			}
+			if werr != nil {
+				skipped.unreadable++
+				return nil
+			}
+			if d.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+				if to, err := os.Stat(path); err == nil && to.IsDir() {
+					skipped.links++
+					return nil
+				}
 			}
 			if d.IsDir() {
 				if path != root && !a.IncludeIgnored && defaultIgnoredDirs[d.Name()] {
@@ -388,14 +457,20 @@ func grepFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 	if err != nil && !errors.Is(err, filepath.SkipAll) {
 		return "", err
 	}
+	notSearched := ""
+	if list := skipped.String(); list != "" {
+		notSearched = "[not searched: " + list + "]"
+	}
 	if matchCount == 0 {
+		result := "No matches found."
 		if reason != "" {
-			return "No matches found (" + reason + "; narrow path or glob).", nil
+			result = "No matches found (" + reason + "; narrow path or glob)."
 		}
-		return "No matches found.", nil
+		return strings.TrimSpace(result + "\n" + notSearched), nil
 	}
 	if reason != "" {
-		fmt.Fprintf(&out, "[stopped: %s — narrow path, query, or glob]", reason)
+		fmt.Fprintf(&out, "[stopped: %s — narrow path, query, or glob]\n", reason)
 	}
+	out.WriteString(notSearched)
 	return strings.TrimRight(out.String(), "\n"), nil
 }
