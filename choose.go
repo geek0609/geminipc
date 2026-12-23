@@ -24,23 +24,25 @@ var errBack = errors.New("back to the choices")
 const setupCommands = "To sign in with Google, run geminipc setup hosted. To use your own domain, run geminipc setup with an address on it, such as geminipc setup pc.example.com"
 
 func choices(s settings) []choice {
-	where := "on geminipc's domain."
+	where := "on geminipc's domain"
 	if relay := s.nextRelay(); !sameRelay(relay, relayURL) {
-		where = "from " + visible(relay) + ".\n    "
+		where = "from " + visible(relay)
 	}
 	return []choice{
 		{
 			name: "Sign in with Google (easiest)",
-			about: "     A permanent address " + where + " You don't need a Cloudflare account.\n" +
-				"     The sign-in server stores your email address, Google account ID and computer\n" +
-				"     name. It doesn't receive your commands or files.\n",
+			about: "     A permanent address " + where + ".\n" +
+				"     You don't need a Cloudflare account.\n" +
+				"     The sign-in server stores your email address, Google account ID and\n" +
+				"     computer name. It doesn't receive your commands or files.\n",
 			mode: hosted,
 			run:  func(s settings, _ *bufio.Scanner) error { return login(s, s.nextRelay()) },
 		},
 		{
 			name: "Your own domain",
-			about: "     A permanent address such as pc.example.com. You need a domain on Cloudflare.\n" +
-				"     The free plan is enough. No geminipc server is involved.\n",
+			about: "     A permanent address such as pc.example.com.\n" +
+				"     You need a domain on Cloudflare. The free plan is enough.\n" +
+				"     No geminipc server is involved.\n",
 			mode: own,
 			run:  chooseOwnDomain,
 		},
@@ -96,13 +98,18 @@ func noAnswer() error {
 }
 
 func chooseOwnDomain(s settings, input *bufio.Scanner) error {
-	if hasCertificate() {
-		fmt.Print("\n  cloudflared is already signed in on this computer. Use an address on the domain you picked then.\n")
-	} else {
-		fmt.Print("\n  After you enter the address, your browser opens Cloudflare. Sign in and pick the domain of the address.\n")
-	}
+	fmt.Println()
 	if s.Own.complete() {
-		fmt.Printf("  The address you set up before is %s.\n", s.Own.Address)
+		fmt.Printf("  You set up %s before.", s.Own.Address)
+		if s.connectionMode() != own {
+			fmt.Print(" To use it again, enter it.\n  For another address:") // the saved tunnel needs no sign-in
+		}
+		fmt.Println()
+	}
+	if hasCertificate() {
+		fmt.Print("  cloudflared is already signed in on this computer.\n  Use an address on the domain you picked then.\n")
+	} else {
+		fmt.Print("  After you enter the address, your browser opens Cloudflare.\n  Sign in and pick the domain of the address.\n")
 	}
 	fmt.Println("  To go back, press Enter without an address.")
 	for {

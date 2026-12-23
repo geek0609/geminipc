@@ -46,7 +46,7 @@ Both addresses are permanent. To change your choice later, run `geminipc setup`.
 - Each computer keeps the same permanent address across restarts.
 - Works on headless/SSH servers too: open the printed sign-in link on your phone or laptop.
 
-To skip the question, run `geminipc setup hosted` for Google or `geminipc setup pc.example.com` for your own domain, then `geminipc`. If its output doesn't go to a terminal, geminipc doesn't ask and prints the Google sign-in link.
+To skip the question, run `geminipc setup hosted` for Google or `geminipc setup pc.example.com` for your own domain, then `geminipc`. If its output doesn't go to a terminal, geminipc doesn't ask and prints the Google sign-in link. After `geminipc logout` from your own domain or [your own relay](#use-your-own-relay), it stops instead and names these commands.
 
 ### 2. Connect Gemini
 
@@ -90,7 +90,7 @@ geminipc login --relay https://api.example.com
 
 geminipc remembers the relay, and `geminipc login` signs in there again. Your sign-in is only ever sent to the relay that gave it out. To go back to geminipc's own server, run `geminipc login --relay https://api.dsashwin.dpdns.org`. A different relay means a different address, so add the app in Gemini again.
 
-If you set `GEMINIPC_API_URL` before, remove it. While it names another server than your sign-in, geminipc stops instead of connecting.
+If you set `GEMINIPC_API_URL` before, remove it after this sign-in, not before. While it names another server than your sign-in, geminipc stops instead of connecting.
 
 ## Use
 

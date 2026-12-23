@@ -248,6 +248,11 @@ func TestSetupCommand(t *testing.T) {
 	if s, out := run("1\n"); s.address() != relay.host || s.Own == nil || relay.take() != signInSteps || marked(out) != "2  Your own domain=pc.example.com" {
 		t.Errorf("%+v\n%s", s, out)
 	}
+	if _, out := run("2\npc.example.com\n"); !strings.Contains(out, "You set up pc.example.com before. To use it again, enter it.") || c.steps() != "" {
+		t.Errorf("%s", out)
+	}
+	run("", "hosted")
+	relay.take()
 	if s, _ := run("", "pc.example.com"); s.address() != "pc.example.com" || relay.take() != "" || c.steps() != "" {
 		t.Errorf("%+v", s)
 	}
@@ -289,6 +294,25 @@ func TestSetupCommand(t *testing.T) {
 	typed(t, "1\n")
 	if s, _, err := firstStart(t); err != nil || s.address() != relay.host || s.connectionMode() != hosted {
 		t.Errorf("%v %+v", err, s)
+	}
+}
+
+// Lines that a window of 80 columns breaks are hard to read.
+func TestScreenWidth(t *testing.T) {
+	useCloud(t)
+	oldURL := relayURL
+	relayURL = "https://api.dsashwin.dpdns.org"
+	t.Cleanup(func() { relayURL = oldURL })
+	for _, text := range []string{"", `{"connection": "own", "own": {"address": "pc.example.com", "tunnelId": "x", "tunnelToken": "x"}}`, `{"connection": "ask", "own": {"address": "pc.example.com", "tunnelId": "x", "tunnelToken": "x"}}`} {
+		if text != "" {
+			writeSettings(t, text)
+		}
+		typed(t, "2\n")
+		for line := range strings.Lines(shown(t, func() { _ = setupCmd(nil) })) {
+			if len(strings.TrimRight(line, "\n")) >= 80 {
+				t.Errorf("%d: %q", len(line), line)
+			}
+		}
 	}
 }
 
