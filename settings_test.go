@@ -1,0 +1,124 @@
+package main
+
+import (
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// shownFor gives what fn shows in the window.
+func shownFor(t *testing.T, fn func()) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "log")
+	old := activityFile.Swap(&fileLog{path: path, max: 1 << 20, on: true})
+	defer activityFile.Store(old)
+	fn()
+	activityFile.Load().close()
+	data, _ := os.ReadFile(path)
+	return string(data)
+}
+
+func TestSettingsWithMarks(t *testing.T) {
+	file := filepath.Join(tempHome(t), ".geminipc.json")
+	text := `{"key": "k", "denyPaths": ["C:\\é"]}`
+	for name, data := range map[string]string{"UTF-8": "\ufeff" + text, "UTF-16": utf16File(binary.LittleEndian, text)} {
+		put(t, file, data)
+		if s, err := readSettings(); err != nil || len(s.DenyPaths) != 1 || s.DenyPaths[0] != `C:\é` {
+			t.Errorf("%s: %+v %v", name, s.DenyPaths, err)
+		}
+		s := startServer(t)
+		w := &configWatcher{path: file, interval: time.Hour}
+		if changed, err := w.pollOnce(s); !changed || err != nil {
+			t.Errorf("%s reload: %v %v", name, changed, err)
+		}
+	}
+}
+
+func TestSettingsMistakesNameTheLine(t *testing.T) {
+	file := filepath.Join(tempHome(t), ".geminipc.json")
+	const secret = "ZZseCRET"
+	for name, c := range map[string]struct {
+		text string
+		want []string
+	}{
+		"backslash":     {"{\n \"key\": \"" + secret + "\",\n \"denyPaths\": [\"C:\\Users\\me\"]\n}", []string{"line 3", `\\`}},
+		"bad unicode":   {"{\n \"key\": \"\\u" + secret + "\"}", []string{"line 2", `\\`}},
+		"missing comma": {"{\n \"key\": \"a\"\n \"" + secret + "\": 1}", []string{"line 3", "comma"}},
+		"no quotes":     {"{\"key\": " + secret + "}", []string{"line 1"}},
+		"cut off":       {"{\n\"key\": \"" + secret + "\"\n", []string{"line 3"}},
+		"wrong kind":    {"{\n\"denyPaths\":\n\"" + secret + "\"}", []string{"line 3", "denyPaths"}},
+		"number":        {"{\n\"computers\": {\"laptop\": {\"token\": 987654321}}}", []string{"line 2", "token"}},
+		"empty":         {"", []string{"line 1"}},
+	} {
+		put(t, file, c.text)
+		_, err := readSettings()
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		s := startServer(t)
+		w := &configWatcher{path: file, interval: time.Hour}
+		reload := shownFor(t, func() { w.pollOnce(s) })
+		for _, message := range []string{err.Error(), reload} {
+			for _, want := range append(c.want, ".geminipc.json") {
+				if !strings.Contains(message, want) {
+					t.Errorf("%s: no %q in %s", name, want, message)
+				}
+			}
+			for _, bad := range []string{"ZZ", "CRET", "987654321"} {
+				if strings.Contains(message, bad) {
+					t.Errorf("%s: shows a part of the value: %s", name, message)
+				}
+			}
+		}
+	}
+}
+
+func TestUnknownSettingsWarn(t *testing.T) {
+	file := filepath.Join(tempHome(t), ".geminipc.json")
+	const secret = "a-secret-value"
+	put(t, file, `{"key": "k", "DenyPaths": [], "denyPath": ["`+secret+`"], "projects": {"anything": "/x"}, "phone": null,
+		"mcpServers": {"files": {"command": "x", "env": {"ANY": "y"}, "askInWindows": true}}, "own": {"adress": "x"}}`)
+	check := func(got string) {
+		t.Helper()
+		for _, want := range []string{`"denyPath"`, `"mcpServers.files.askInWindows"`, `"own.adress"`, "geminipc update", "spelling"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("no %s in %s", want, got)
+			}
+		}
+		for _, bad := range []string{`"DenyPaths"`, "projects.", "ANY", "phone", secret} {
+			if strings.Contains(got, bad) {
+				t.Errorf("%s in %s", bad, got)
+			}
+		}
+	}
+	check(shownFor(t, func() {
+		if s, err := readSettings(); err != nil || s.Key != "k" {
+			t.Errorf("refused: %v", err)
+		}
+	}))
+	if again := shownFor(t, func() { readSettings() }); again != "" {
+		t.Errorf("warns again: %s", again)
+	}
+	s := startServer(t)
+	w := &configWatcher{path: file, interval: time.Hour}
+	check(shownFor(t, func() {
+		if changed, err := w.pollOnce(s); !changed || err != nil {
+			t.Error(changed, err)
+		}
+	}))
+	t.Cleanup(func() { s.mcpMgr.stopAll(); s.mcpMgr.wg.Wait() })
+
+	// valid JSON, but \t and \n are a tab and a new line
+	put(t, file, `{"key": "k", "denyPaths": ["C:\temp\new"]}`)
+	if got := shownFor(t, func() { readSettings() }); !strings.Contains(got, "denyPaths") || !strings.Contains(got, `\\`) {
+		t.Errorf("no warning: %s", got)
+	}
+	put(t, file, `{"key": "k", "denyPaths": ["C:\\temp"]}`)
+	if got := shownFor(t, func() { readSettings() }); got != "" {
+		t.Errorf("warns about good settings: %s", got)
+	}
+}

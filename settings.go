@@ -141,8 +141,8 @@ func readSettings() (s settings, err error) {
 		return s, nil
 	}
 	if err == nil {
-		if err = json.Unmarshal(data, &s); err != nil {
-			err = fmt.Errorf("could not read %s (%w)", homeFile(".geminipc.json"), err)
+		if s, err = parseSettings(data); err == nil {
+			warnOnce(settingsWarnings(data, s))
 		}
 	}
 	return s, err

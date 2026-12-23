@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"maps"
 	"os"
 	"slices"
@@ -90,10 +89,10 @@ func (w *configWatcher) pollOnce(s *server) (bool, error) {
 		w.lastSize = info.Size()
 		return false, nil
 	}
-	var next settings
-	if err := json.Unmarshal(data, &next); err != nil {
+	next, err := parseSettings(data)
+	if err != nil {
 		if !w.hasBad || !info.ModTime().Equal(w.badMod) || info.Size() != w.badSize {
-			logf("Config reload skipped: invalid JSON in %s (%v); keeping previous settings", w.path, err)
+			logf("Settings not reloaded, the previous ones stay in use: %v", err)
 			w.hasBad, w.badMod, w.badSize = true, info.ModTime(), info.Size()
 		}
 		return false, err
@@ -105,6 +104,9 @@ func (w *configWatcher) pollOnce(s *server) (bool, error) {
 	w.lastHash = sum
 
 	s.applyReloadedSettings(next)
+	for _, warning := range settingsWarnings(data, next) {
+		logf("%s", warning)
+	}
 	return true, nil
 }
 
@@ -112,10 +114,11 @@ func (w *configWatcher) pollOnce(s *server) (bool, error) {
 func (w *configWatcher) readFile(s *server) ([]byte, error) {
 	s.phoneFileMu.Lock()
 	data, err := os.ReadFile(w.path)
-	var next settings
 	removed, ignored := false, false
-	if err == nil && json.Unmarshal(data, &next) == nil {
-		removed, ignored = s.reloadPhone(next.Phone)
+	if err == nil {
+		if next, err := parseSettings(data); err == nil {
+			removed, ignored = s.reloadPhone(next.Phone)
+		}
 	}
 	s.phoneFileMu.Unlock()
 	if removed {
