@@ -1,7 +1,6 @@
 package main
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/hmac"
@@ -595,11 +594,6 @@ func mcpFilterError() object {
 func (s *server) finishMCPResult(res any) any { return s.filterMCPResult(res, true) }
 func (s *server) redactMCPResult(res any) any { return s.filterMCPResult(res, false) }
 
-const (
-	maxZipFiles = 5_000
-	maxZipBytes = 500 << 20
-)
-
 // A link lets one file or folder ZIP be downloaded or uploaded for 15 minutes, without signing in.
 type link struct {
 	Path   string
@@ -699,100 +693,6 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 	asDownload(w, filepath.Base(l.Path))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeContent(w, r, "", info.ModTime(), file)
-}
-
-func (s *server) serveZip(w http.ResponseWriter, root string) {
-	info, err := os.Stat(root)
-	if err != nil {
-		http.Error(w, err.Error(), 404)
-		return
-	}
-	if !info.IsDir() {
-		http.Error(w, "This folder is no longer a folder.", 404)
-		return
-	}
-	m := s.currentPolicy().matcher()
-	var fileCount int
-	var totalBytes int64
-	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
-		if werr != nil {
-			return nil
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		if m.isDenied(p) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-		fi, ierr := d.Info()
-		if ierr != nil {
-			return nil
-		}
-		fileCount++
-		totalBytes += fi.Size()
-		if fileCount > maxZipFiles || totalBytes > maxZipBytes {
-			return errors.New("folder exceeds ZIP limit (5,000 files or 500 MB uncompressed)")
-		}
-		return nil
-	})
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
-		return
-	}
-	logf("SEND  %s (%d files, zip)", root, fileCount)
-	w.Header().Set("Content-Type", "application/zip")
-	asDownload(w, safeZipName(filepath.Base(root))+".zip")
-	zw := zip.NewWriter(w)
-	defer zw.Close()
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
-		if werr != nil || p == root {
-			return nil
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		if m.isDenied(p) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		rel, rerr := filepath.Rel(root, p)
-		if rerr != nil {
-			return nil
-		}
-		arcName := filepath.ToSlash(rel)
-		if d.IsDir() {
-			return nil
-		}
-		fi, ierr := d.Info()
-		if ierr != nil {
-			return nil
-		}
-		hdr, herr := zip.FileInfoHeader(fi)
-		if herr != nil {
-			return nil
-		}
-		hdr.Name = arcName
-		hdr.Method = zip.Deflate
-		dst, derr := zw.CreateHeader(hdr)
-		if derr != nil {
-			return derr
-		}
-		src, oerr := os.Open(p)
-		if oerr != nil {
-			return nil
-		}
-		_, cerr := io.Copy(dst, src)
-		src.Close()
-		return cerr
-	})
 }
 
 func (s *server) upload(w http.ResponseWriter, r *http.Request) {
