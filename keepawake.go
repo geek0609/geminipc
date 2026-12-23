@@ -5,9 +5,9 @@ import "fmt"
 // awake is a request to the system not to go to sleep from being idle. The system drops it when geminipc ends
 // for any reason, so it never outlives geminipc, and no setting of the computer is changed.
 type awake struct {
-	note  string          // what can still put this computer to sleep, besides the lid and the user
+	note  string          // what else the user has to know on this computer
 	stop  func()          // drops the request
-	ended <-chan struct{} // closed when the request is gone, or nil when that can't happen before geminipc ends
+	ended <-chan struct{} // closed when the request is gone, or nil when geminipc would not notice
 }
 
 // awakeLines says in the window whether --keep-awake works. It must never say that it's on when it isn't.

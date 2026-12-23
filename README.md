@@ -121,12 +121,10 @@ Open a terminal in the folder you want Gemini to start in, and run `geminipc`. T
 
 Run `geminipc --idle 30m --for 4h` to stop after 30 minutes without requests or running jobs, or after four hours even if a job is running. Both limits are optional.
 
-Gemini can't reach a computer that is asleep. Run `geminipc --keep-awake` to keep yours from going to sleep when nobody uses it, for example during a long command or while you only have your phone with you. It is off by default because it uses battery. The screen can still turn off, your power settings stay as they are, and it ends with geminipc. The window says whether it works.
+Gemini can't reach a computer that is asleep. Run `geminipc --keep-awake` to keep yours from going to sleep when nobody uses it. It is off by default because it uses more battery. It changes no power settings and ends with geminipc. The window says whether it works.
 
-- **Closing the lid or choosing Sleep can still put the computer to sleep.** Windows then drops the request, so restart geminipc afterwards.
-- **On Windows laptops with Modern Standby, it only delays sleep on battery**, until about 5 minutes after the usual time. Plug the laptop in for longer work.
-- **On Linux**, it works with GNOME, or with systemd where no desktop runs. While it's on, some GNOME versions ask for your password or refuse when you choose Sleep. On other desktops, turn off automatic sleep in their power settings instead. In WSL it can't work, so run geminipc in Windows.
-- Gemini has no tool or setting for it. Its commands run as you, though, so on macOS and Linux one could stop the program that does this. The window then says so.
+- **Closing the lid or choosing Sleep can still put the computer to sleep.** On Windows, restart geminipc afterwards to turn this back on. Windows laptops with Modern Standby also go to sleep on battery, about 5 minutes after their usual time.
+- **On Linux**, it works with GNOME, or with systemd where no desktop runs. GNOME may then ask for your password or refuse when you choose Sleep. On other desktops, turn off automatic sleep in their power settings instead. In WSL it can't work, so run geminipc in Windows.
 
 | Key | While geminipc is running in an interactive terminal |
 |---|---|

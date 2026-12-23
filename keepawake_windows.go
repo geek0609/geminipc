@@ -34,7 +34,9 @@ func keepAwake() (awake, error) {
 		return awake{}, fmt.Errorf("Windows refused the request (%w)", err)
 	}
 	return awake{
-		note: "On battery, some laptops still go to sleep about 5 minutes after their usual time.", // Modern Standby
+		// Windows drops the request without telling geminipc when the user puts the computer to sleep, and with
+		// Modern Standby on battery 5 minutes after the sleep timeout
+		note: "If it slept, restart geminipc to turn this back on.\n  On battery, some laptops still go to sleep about 5 minutes after their usual time.",
 		stop: sync.OnceFunc(func() { windows.CloseHandle(request) }),
 	}, nil
 }
