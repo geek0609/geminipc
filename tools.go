@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 var computer = map[string]string{"windows": "Windows PC", "darwin": "Mac", "linux": "Linux PC"}[runtime.GOOS]
@@ -91,6 +92,45 @@ func (s *server) formatEphemeralMeta(out string) (res, spillPath string) {
 	return shortenWithSpillover(out, s.spillover)
 }
 
+// reportJob waits for a job and returns its output.
+func (s *server) reportJob(ctx context.Context, j *job, wait time.Duration, meta *callMeta) (string, error) {
+	out, err := j.report(ctx, wait)
+	if err != nil {
+		if s.cockpit != nil {
+			s.cockpit.updateTitle()
+		}
+		logf("#%d The request ended first. The output is kept", j.id)
+		if meta != nil {
+			meta.status = fmt.Sprintf("result of job %d not delivered", j.id)
+		}
+		return "", err
+	}
+	return s.jobResult(j, out, meta), nil
+}
+
+func (s *server) jobResult(j *job, out jobOutput, meta *callMeta) string {
+	if s.cockpit != nil {
+		s.cockpit.updateTitle()
+	}
+	j.delivered() // putBack changes it again when that fails
+	text := out.text
+	if out.missing > 0 {
+		text = fmt.Sprintf("[%d bytes at the start are missing, because geminipc keeps only the newest output. To get all of it, send the output to a file.]\n%s", out.missing, text)
+	}
+	formatted, spill := s.formatEphemeralMeta(text)
+	if out.missing > 0 && spill != "" {
+		formatted = strings.Replace(formatted, spillHintSuffixStart+spill, "\n[output without the missing start saved to "+spill, 1)
+	}
+	if meta != nil {
+		meta.status = out.state
+		meta.spillPath = spill
+		if meta.lost != nil {
+			*meta.lost = append(*meta.lost, func() { j.putBack(out) })
+		}
+	}
+	return formatted + "\n[" + out.state + "]"
+}
+
 func (s *server) isToolReadOnly(name string) bool {
 	for _, t := range s.tools() {
 		if t.name == name {
@@ -126,6 +166,17 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				"command": text("Shell command for the selected computer"), "cwd": text("Working folder"),
 			},
 			run: func(a arguments) (string, error) {
+				ctx := meta.context()
+				command := heldCode.ReplaceAllString(a.Command, "")
+				if j := takeLost(command, a.Cwd); j != nil {
+					logf("#%d ASKED FOR AGAIN, not run again", j.id)
+					out, err := s.reportJob(ctx, j, maxWait, meta)
+					if err != nil {
+						return "", err
+					}
+					return fmt.Sprintf("[The connection dropped before you got the result of this command, so it was not run again. "+
+						"This is job %d, which started %s ago. To run it once more, send it again.]\n%s", j.id, time.Since(j.began).Round(time.Second), out), nil
+				}
 				command, wait, err := s.checkCommand(a, meta)
 				if err != nil {
 					return "", err
@@ -137,53 +188,27 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				if s.cockpit != nil {
 					s.cockpit.updateTitle()
 				}
-				out, state := j.reportWithin(wait)
-				if s.cockpit != nil {
-					s.cockpit.updateTitle()
-				}
-				formatted, spill := s.formatEphemeralMeta(out)
-				if meta != nil {
-					meta.status = state
-					meta.spillPath = spill
-				}
-				return formatted + "\n[" + state + "]", nil
+				return s.reportJob(ctx, j, wait, meta)
 			},
 		}, {
-			name: "check_command", about: "Get more output from a command that was still running.", readOnly: true,
+			name: "check_command", about: "Get more output from a command that was still running, or the result of one whose call ended without it.", readOnly: true,
 			required: []string{"job"}, properties: object{"job": number("Job number")},
 			run: func(a arguments) (string, error) {
 				j := findJob(int(a.Job))
 				if j == nil {
 					return "", errors.New(noJob())
 				}
-				out, state := j.reportParts()
-				if s.cockpit != nil {
-					s.cockpit.updateTitle()
-				}
-				formatted, spill := s.formatEphemeralMeta(out)
-				if meta != nil {
-					meta.status = state
-					meta.spillPath = spill
-				}
-				return formatted + "\n[" + state + "]", nil
+				return s.reportJob(meta.context(), j, maxWait, meta)
 			},
 		}, {
 			name: "stop_command", about: "Stop a running command and its child processes.",
 			required: []string{"job"}, properties: object{"job": number("Job number")},
 			run: func(a arguments) (string, error) {
-				out, state, err := stopJobParts(int(a.Job))
+				j, out, err := stopJobParts(int(a.Job))
 				if err != nil {
 					return "", err
 				}
-				if s.cockpit != nil {
-					s.cockpit.updateTitle()
-				}
-				formatted, spill := s.formatEphemeralMeta(out)
-				if meta != nil {
-					meta.status = state
-					meta.spillPath = spill
-				}
-				return formatted + "\n[" + state + "]", nil
+				return s.jobResult(j, out, meta), nil
 			},
 		}, {
 			name: "list_jobs", about: "List open commands (running or finished with uncollected output).", readOnly: true,

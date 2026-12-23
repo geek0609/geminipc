@@ -324,12 +324,12 @@ func (c *cockpitState) handleKillKey(r *bufio.Reader) {
 }
 
 func (c *cockpitState) killJob(id int) {
-	_, state, err := stopJobParts(id)
+	_, out, err := stopJobParts(id)
 	c.updateTitle()
 	if err != nil {
 		logf("Error: %v", err)
 	} else {
-		logf("Job #%d: %s", id, state)
+		logf("Job #%d: %s", id, out.state)
 	}
 }
 

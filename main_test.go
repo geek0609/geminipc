@@ -281,8 +281,8 @@ func TestRedraws(t *testing.T) {
 	j := &job{done: make(chan struct{}), end: "exit code 0"}
 	close(j.done)
 	j.Write([]byte("get\r\n 10%\r 50%\r100%\r\nok\nwmic\r\r\n 20%\r 30%\r"))
-	if got := j.report(); got != "get\r\n100%\r\nok\nwmic\r\r\n 30%\r\n[exit code 0]" {
-		t.Errorf("got %q", got)
+	if got, err := j.report(t.Context(), maxWait); err != nil || got.text != "get\r\n100%\r\nok\nwmic\r\r\n 30%\r" || got.state != "exit code 0" {
+		t.Errorf("got %+v", got)
 	}
 }
 
@@ -312,8 +312,8 @@ func TestKilled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := j.report(); !strings.HasSuffix(got, "[signal: killed]") {
-		t.Errorf("got %q", got)
+	if got, err := j.report(t.Context(), maxWait); err != nil || got.state != "signal: killed" {
+		t.Errorf("got %+v", got)
 	}
 }
 

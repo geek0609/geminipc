@@ -42,6 +42,14 @@ type callMeta struct {
 
 	ctx   context.Context // ends when the request does
 	began time.Time       // when the request came in
+	lost  *[]func()       // called when the answer could not be sent
+}
+
+func (m *callMeta) context() context.Context {
+	if m == nil || m.ctx == nil {
+		return context.Background()
+	}
+	return m.ctx
 }
 
 type server struct {
@@ -230,6 +238,7 @@ type request struct {
 
 	ctx   context.Context
 	began time.Time
+	lost  *[]func() // see callMeta
 }
 
 type object = map[string]any
@@ -262,11 +271,12 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var answers []object
+	var lost []func()
 	for _, m := range requests {
 		if m.ID == nil {
 			continue // a notification
 		}
-		m.ctx, m.began = r.Context(), began
+		m.ctx, m.began, m.lost = r.Context(), began, &lost
 		answer := object{"jsonrpc": "2.0", "id": m.ID}
 		if result := s.answer(m); result != nil {
 			answer["result"] = result
@@ -282,6 +292,11 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, answers)
 	default:
 		reply(w, 200, answers[0])
+	}
+	if r.Context().Err() != nil {
+		for _, putBack := range lost {
+			putBack()
+		}
 	}
 }
 
@@ -363,7 +378,7 @@ func (s *server) answer(m request) any {
 		if s.cockpit != nil && s.cockpit.readOnly.Load() && !s.isToolReadOnly(m.Params.Name) {
 			return object{"content": []object{{"type": "text", "text": "Error: " + errReadOnlyMsg}}, "isError": true}
 		}
-		meta := &callMeta{computer: "main", ctx: m.ctx, began: m.began}
+		meta := &callMeta{computer: "main", ctx: m.ctx, began: m.began, lost: m.lost}
 		text, err := s.callWithMeta(m.Params.Name, m.Params.Arguments, meta)
 		if err != nil {
 			text = "Error: " + err.Error()

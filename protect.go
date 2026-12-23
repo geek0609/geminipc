@@ -351,10 +351,44 @@ func (p *pathPolicy) checkPath(path string) error {
 
 // secretScrubber redacts known static and ephemeral secrets from tool outputs.
 type secretScrubber struct {
-	mu       sync.RWMutex
-	static   []string
-	dynamic  []string // kept for session so late output from running jobs stays redacted
+	mu      sync.RWMutex
+	static  []string
+	dynamic []string // kept for session so late output from running jobs stays redacted
+	known   secretSet
+}
+
+// secretSet is what the scrubber hid at one moment. It never changes, so it needs no lock.
+type secretSet struct {
+	values   []string // longest first
 	replacer *strings.Replacer
+}
+
+func (set secretSet) redact(s string) string {
+	if set.replacer == nil || s == "" {
+		return s
+	}
+	return set.replacer.Replace(s)
+}
+
+func (set secretSet) longest() int {
+	if len(set.values) == 0 {
+		return 0
+	}
+	return len(set.values[0])
+}
+
+// unfinished says how many bytes at the end of s may be the start of a secret.
+func (set secretSet) unfinished(s string) int {
+	found := 0
+	for _, v := range set.values {
+		for n := min(len(v)-1, len(s)); n > found; n-- {
+			if strings.HasSuffix(s, v[:n]) {
+				found = n
+				break
+			}
+		}
+	}
+	return found
 }
 
 func newSecretScrubber() *secretScrubber {
@@ -398,7 +432,7 @@ func (sc *secretScrubber) rebuildLocked() {
 		add(v)
 	}
 	if len(all) == 0 {
-		sc.replacer = nil
+		sc.known = secretSet{}
 		return
 	}
 	// Longest-first so a longer secret containing a shorter substring redacts cleanly once.
@@ -412,7 +446,16 @@ func (sc *secretScrubber) rebuildLocked() {
 	for _, v := range all {
 		pairs = append(pairs, v, redactPlaceholder)
 	}
-	sc.replacer = strings.NewReplacer(pairs...)
+	sc.known = secretSet{all, strings.NewReplacer(pairs...)}
+}
+
+func (sc *secretScrubber) snapshot() secretSet {
+	if sc == nil {
+		return secretSet{}
+	}
+	sc.mu.RLock()
+	defer sc.mu.RUnlock()
+	return sc.known
 }
 
 func expandSecretVariants(values []string, minLen int) []string {
@@ -430,16 +473,7 @@ func expandSecretVariants(values []string, minLen int) []string {
 }
 
 func (sc *secretScrubber) redact(s string) string {
-	if sc == nil || s == "" {
-		return s
-	}
-	sc.mu.RLock()
-	r := sc.replacer
-	sc.mu.RUnlock()
-	if r == nil {
-		return s
-	}
-	return r.Replace(s)
+	return sc.snapshot().redact(s)
 }
 
 var secretKeySubstrings = []string{
