@@ -228,6 +228,19 @@ func TestTokenStaysWithItsRelay(t *testing.T) {
 		}
 	})
 
+	t.Run("the variable spells the same one differently", func(t *testing.T) {
+		set := settings{RelayURL: "https://api.example.org"}
+		for env, same := range map[string]bool{
+			"https://api.example.org/": true, " HTTPS://API.example.org:443// ": true,
+			"http://api.example.org": false, "https://api.example.org:8443": false, "https://api.example.org.evil.example": false, "https://api.example.org/x": false, "%": false,
+		} {
+			t.Setenv("GEMINIPC_API_URL", env)
+			if relay, err := set.tokenRelay(); same && (err != nil || relay != set.RelayURL) || !same && !errors.Is(err, errOtherRelay) {
+				t.Errorf("%q: %q %v", env, relay, err)
+			}
+		}
+	})
+
 	// geminipc runs, and another window signs in to another relay
 	for _, env := range []string{"", a.url} {
 		t.Run("new sign-in while running, variable "+strings.TrimPrefix(env, "http://"), func(t *testing.T) {
@@ -242,8 +255,12 @@ func TestTokenStaysWithItsRelay(t *testing.T) {
 			}(startTunnel, reconnectSleep)
 			tries := 0
 			reconnectSleep = func(time.Duration) {
-				if tries++; tries > 3 {
-					panic("keeps trying")
+				if tries++; tries == 3 {
+					next, _ := readSettings()
+					next.RelayToken = ""
+					if err := next.save(); err != nil {
+						t.Error(err)
+					}
 				}
 			}
 			startTunnel = func(_ string, _ bool, up func()) (tunnelOutcome, string, error) {
@@ -260,11 +277,77 @@ func TestTokenStaysWithItsRelay(t *testing.T) {
 				t.Errorf("the old relay got %s", got)
 			}
 			got := b.take()
+			// with the variable, commands keep running until the user signs in to the first relay again or signs out
 			if env == "" && (got != connect+"b-token" || err == nil || !strings.Contains(err.Error(), "address changed")) ||
-				env != "" && (got != "" || !errors.Is(err, errOtherRelay)) {
+				env != "" && (got != "" || tries != 3 || !errors.Is(err, errSignedOut)) {
 				t.Errorf("the new relay got %q, err %v", got, err)
 			}
 		})
+	}
+}
+
+// What another window saves while the relay is answering must not be lost.
+func TestSignInKeepsNewerSettings(t *testing.T) {
+	var during func(path string)
+	var tokens []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		during(r.URL.Path)
+		tokens = append(tokens, r.Header.Get("Authorization"))
+		reply(w, 200, object{"login_id": "id", "auth_url": "https://example.org", "hostname": "pc-new.example.org", "relay_token": "new", "tunnel_token": "new"})
+	}))
+	defer ts.Close()
+	useRelays(t, &recordingRelay{url: ts.URL})
+	change := func(set *settings) {
+		set.Key, set.Phone, set.Projects = "reset key", nil, map[string]string{"x": "/x"}
+	}
+	for name, run := range map[string]func() error{
+		"login": loginCmd, "logout": logout,
+		"first start": func() error {
+			set, err := loadSettings()
+			if set.Key != "reset key" || set.Phone != nil {
+				t.Errorf("first start uses old settings: %+v", set)
+			}
+			return err
+		},
+	} {
+		old := settings{MachineID: "machine", Key: "old key", Phone: &phoneSettings{Push: "https://ntfy.example.com/x", Key: "x"}}
+		if name != "first start" {
+			old.Address, old.RelayToken, old.TunnelToken = "pc-old.example.org", "old", "old"
+		}
+		if err := old.save(); err != nil {
+			t.Fatal(err)
+		}
+		during = func(path string) {
+			if path == "/v1/auth/start" {
+				return
+			}
+			set, _ := readSettings()
+			change(&set)
+			if err := set.save(); err != nil {
+				t.Error(err)
+			}
+		}
+		if err := run(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		set, _ := readSettings()
+		if set.Key != "reset key" || set.Phone != nil || set.Projects["x"] == "" || set.MachineID != "machine" {
+			t.Errorf("%s lost newer settings: %+v", name, set)
+		}
+		if name == "logout" && set.RelayToken != "" || name != "logout" && (set.RelayToken != "new" || set.RelayURL != ts.URL) {
+			t.Errorf("%s: %+v", name, set)
+		}
+	}
+
+	// signing in while logout waits for the relay: the new sign-in stays
+	if err := (settings{Address: "pc-old.example.org", RelayToken: "old"}).save(); err != nil {
+		t.Fatal(err)
+	}
+	during = func(string) { _ = settings{Address: "pc-new.example.org", RelayToken: "newer"}.save() }
+	tokens = nil
+	err := logout()
+	if set, _ := readSettings(); set.RelayToken != "newer" || !errors.Is(err, errSignInChanged) || len(tokens) != 1 || tokens[0] != "Bearer old" {
+		t.Errorf("%v %+v, sent %v", err, set, tokens)
 	}
 }
 
@@ -299,7 +382,7 @@ func TestOnlyPublicPaths(t *testing.T) {
 		"/link/../x", "/link/../mcp", "/link/x/..", "/link/./x", "/link/%2e%2e/mcp", "/link/%2E./mcp", "/link/x%2f..%2f..%2fmcp", "/link%2f..%2fmcp",
 		"/%2e%2e/mcp", "/.well-known/../mcp", "/oauth/../mcp", "/mcp/..", "/mcp%0a", "/mcp%2fx", "/admin%2f..%2fmcp",
 	} {
-		for _, method := range []string{"GET", "POST", "PUT", "OPTIONS"} {
+		for _, method := range []string{"GET", "HEAD", "POST", "PUT", "OPTIONS"} {
 			before := s.lastActivity.Load()
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, httptest.NewRequest(method, path, nil))

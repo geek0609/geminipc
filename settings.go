@@ -122,23 +122,36 @@ func loadSettings() (settings, error) {
 	if err := s.checkConnection(); err != nil {
 		return s, err
 	}
-	changed := false
 	if s.RelayToken == "" || s.Address == "" {
-		if err := s.signIn(); err != nil {
-			return s, err
-		}
-		changed = true
+		err := s.signInAndSave()
+		return s, err
 	}
 	if s.Key == "" {
 		s.replaceKey()
-		changed = true
-	}
-	if changed {
 		if err := s.save(); err != nil {
 			return s, err
 		}
 	}
 	return s, nil
+}
+
+// signInAndSave reads the settings again after signing in. That can take minutes,
+// and saving the older copy would undo a reset secret or a removed phone.
+func (s *settings) signInAndSave() error {
+	if err := s.signIn(); err != nil {
+		return err
+	}
+	current, err := readSettings()
+	if err != nil {
+		return err
+	}
+	current.copySignIn(*s)
+	current.Connection, current.MachineID = s.Connection, s.MachineID
+	if current.Key == "" {
+		current.replaceKey()
+	}
+	*s = current
+	return s.save()
 }
 
 func newKey() string { return rand.Text() + rand.Text() }
@@ -148,13 +161,7 @@ func loginCmd() error {
 	if err != nil {
 		return err
 	}
-	if err := s.signIn(); err != nil {
-		return err
-	}
-	if s.Key == "" {
-		s.replaceKey()
-	}
-	if err := s.save(); err != nil {
+	if err := s.signInAndSave(); err != nil {
 		return err
 	}
 	fmt.Println("Saved. Start geminipc, or restart it if it is open.")

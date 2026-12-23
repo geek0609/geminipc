@@ -146,6 +146,7 @@ func runWithTimers(maxIdle, maxFor time.Duration, skipAsk bool) error {
 	if err != nil {
 		return fmt.Errorf("geminipc seems to be running in another window (%w)", err)
 	}
+	watcher := newConfigWatcher(homeFile(".geminipc.json"), defaultReloadInterval) // first, so it also sees changes made while connecting
 	set, err := loadSettings()
 	if err != nil {
 		return err
@@ -191,7 +192,7 @@ func runWithTimers(maxIdle, maxFor time.Duration, skipAsk bool) error {
 			addStopHook(srv.spillover.cleanup)
 			addStopHook(srv.undo.cleanup)
 			addStopHook(srv.secrets.clear)
-			newConfigWatcher(homeFile(".geminipc.json"), defaultReloadInterval).start(reloadCtx, srv)
+			watcher.start(reloadCtx, srv)
 			// a header timeout only: longer ones would cut the 80-second waits for output and big downloads.
 			web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second}
 			go web.Serve(listener)
@@ -396,7 +397,7 @@ func tunnel(set *settings, connected func(base string)) error {
 			}
 			var refused relayError
 			// after errSignInChanged the next try uses the new sign-in
-			if !online || errors.Is(err, errSignedOut) || errors.Is(err, errOtherRelay) || errors.As(err, &refused) && (refused.Status == 401 || refused.Status == 403) {
+			if !online || errors.Is(err, errSignedOut) || errors.As(err, &refused) && (refused.Status == 401 || refused.Status == 403) {
 				return err
 			}
 			logf("%v", err)

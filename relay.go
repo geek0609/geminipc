@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
@@ -54,10 +55,25 @@ func (s *settings) tokenRelay() (string, error) {
 	if saved == "" {
 		return apiBase(), nil // signed in before it was saved
 	}
-	if env := apiFromEnv(); env != "" && !strings.EqualFold(env, saved) {
+	if env := apiFromEnv(); env != "" && !sameRelay(env, saved) {
 		return "", errOtherRelay
 	}
 	return saved, nil
+}
+
+func sameRelay(a, b string) bool {
+	plain := func(address string) string {
+		u, err := url.Parse(address)
+		if err != nil {
+			return address
+		}
+		u.Host = strings.ToLower(u.Host)
+		if port := map[string]string{"https": ":443", "http": ":80"}[u.Scheme]; port != "" {
+			u.Host = strings.TrimSuffix(u.Host, port)
+		}
+		return u.String()
+	}
+	return plain(a) == plain(b)
 }
 
 type relayError struct {
@@ -316,8 +332,12 @@ func (s *settings) refreshSignIn() error {
 	if current.RelayToken == "" {
 		return errSignedOut
 	}
-	s.Address, s.Email, s.RelayToken, s.TunnelToken, s.RelayURL = current.Address, current.Email, current.RelayToken, current.TunnelToken, current.RelayURL
+	s.copySignIn(current)
 	return nil
+}
+
+func (s *settings) copySignIn(from settings) {
+	s.Address, s.Email, s.RelayToken, s.TunnelToken, s.RelayURL = from.Address, from.Email, from.RelayToken, from.TunnelToken, from.RelayURL
 }
 
 // logout revokes this computer on the relay (deleting its tunnel and DNS record) and clears local sign-in state.
@@ -342,12 +362,16 @@ func logout() error {
 			}
 		}
 	}
-	s.Address = ""
-	s.Email = ""
-	s.RelayToken = ""
-	s.TunnelToken = ""
-	s.RelayURL = ""
-	if err := s.save(); err != nil {
+	// Read again, because the user may have changed other settings or signed in again meanwhile.
+	current, err := readSettings()
+	if err != nil {
+		return err
+	}
+	if err := s.compareSignIn(current); errors.Is(err, errSignInChanged) {
+		return err
+	}
+	current.copySignIn(settings{})
+	if err := current.save(); err != nil {
 		return err
 	}
 	fmt.Println("Signed out. This computer's subdomain and tunnel were removed. Run geminipc to sign in again.")
@@ -402,7 +426,7 @@ func deleteAccount(input io.Reader) error {
 		return err
 	}
 	if current.RelayToken == s.RelayToken {
-		current.Address, current.Email, current.RelayToken, current.TunnelToken, current.RelayURL = "", "", "", "", ""
+		current.copySignIn(settings{})
 		if err := current.save(); err != nil {
 			return fmt.Errorf("the account was deleted, but the sign-in could not be removed from this computer: %w", err)
 		}
