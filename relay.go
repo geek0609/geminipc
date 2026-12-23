@@ -341,12 +341,13 @@ func (s *settings) copySignIn(from settings) {
 }
 
 // logout revokes this computer on the relay (deleting its tunnel and DNS record) and clears local sign-in state.
+// It also forgets an own domain. Deleting that tunnel would need another Cloudflare sign-in, so the user is told what is left.
 func logout() error {
 	s, err := readSettings()
 	if err != nil {
 		return err
 	}
-	if s.RelayToken == "" && s.Address == "" {
+	if s.RelayToken == "" && s.Address == "" && s.Own == nil {
 		fmt.Println("You are not signed in.")
 		return nil
 	}
@@ -371,10 +372,33 @@ func logout() error {
 		return err
 	}
 	current.copySignIn(settings{})
+	forgotten := s.Own
+	if current.Own != nil && (s.Own == nil || *current.Own != *s.Own) {
+		forgotten = nil // set up in another window meanwhile, so it stays
+	} else {
+		current.Own = nil
+		if current.connectionMode() == own {
+			current.Connection = unset // the next start must not go to Google by itself
+		}
+	}
 	if err := current.save(); err != nil {
 		return err
 	}
-	fmt.Println("Signed out. This computer's subdomain and tunnel were removed. Run geminipc to sign in again.")
+	if s.RelayToken != "" || s.Address != "" {
+		if s.connectionMode() == hosted {
+			fmt.Println("Signed out. This computer's subdomain and tunnel were removed. Run geminipc to sign in again.")
+		} else {
+			fmt.Printf("Signed out of Google. The address %s was removed.\n", visible(s.Address))
+		}
+	}
+	if forgotten != nil {
+		fmt.Printf("geminipc no longer knows %s. If it is still open with that address, close it.\n"+
+			"The address stays in your Cloudflare account. To remove it, delete these there:\n\n"+
+			"  DNS record  %s\n  Tunnel      %s\n\n"+
+			"To connect again, run geminipc login or geminipc setup with your address.\n", visible(forgotten.Address), visible(forgotten.Address), visible(forgotten.TunnelID))
+	} else if current.Own != nil {
+		fmt.Printf("%s was set up in another window and stays.\n", visible(current.Own.Address))
+	}
 	return nil
 }
 
@@ -384,6 +408,9 @@ func deleteAccount(input io.Reader) error {
 	s, err := readSettings()
 	if err != nil {
 		return err
+	}
+	if s.RelayToken == "" && s.connectionMode() != hosted {
+		return errors.New("there is no account to delete, because this computer is not signed in with Google")
 	}
 	if s.RelayToken == "" {
 		return errors.New("you are not signed in. Run geminipc login with the account you want to delete, then try again")
@@ -397,7 +424,11 @@ func deleteAccount(input io.Reader) error {
 		account = "your account"
 	}
 	fmt.Printf("This deletes %s from the sign-in server and disconnects all of its computers.\n"+
-		"Files on your computers stay as they are.\n\nType delete to continue: ", account)
+		"Files on your computers stay as they are.\n", account)
+	if s.connectionMode() == own {
+		fmt.Printf("This computer stays connected through %s.\n", visible(s.address()))
+	}
+	fmt.Print("\nType delete to continue: ")
 	answer := bufio.NewScanner(input)
 	answer.Scan()
 	if strings.TrimSpace(answer.Text()) != "delete" {

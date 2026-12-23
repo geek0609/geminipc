@@ -36,7 +36,7 @@ const (
 type phoneSettings struct {
 	Push string `json:"push"`           // ntfy topic that the phone listens to, such as https://ntfy.sh/geminipc-abc
 	Key  string `json:"key"`            // SHA-256 of the phone's cookie, so reading the settings is not enough to answer
-	Host string `json:"host,omitempty"` // where it was paired. Browsers send the cookie only there. Missing if it was paired before this was saved
+	Host string `json:"host,omitempty"` // where it was paired. Browsers send the cookie only there. Missing if it was paired before this was saved, when there were only hosted addresses
 }
 
 type pairing struct {
@@ -48,7 +48,7 @@ type pairing struct {
 // currentPhone returns the phone that can answer, or nil. One that was paired at another address can't.
 func (s *server) currentPhone() *phoneSettings {
 	phone := s.pairedAnywhere()
-	if phone == nil || phone.Host != "" && !strings.EqualFold(phone.Host, s.host()) {
+	if phone == nil || phone.Host == "" && s.mode != hosted || phone.Host != "" && !strings.EqualFold(phone.Host, s.host()) {
 		return nil
 	}
 	return phone
@@ -172,14 +172,27 @@ func (s *server) setupPhone(r *bufio.Reader) {
 	c.beginPrompt()
 	defer c.endPrompt()
 	say := func(text string) { writeStdout(text + "\n") }
-	if s.currentPhone() != nil {
-		switch strings.ToLower(c.readPromptLine("\n  Your phone can answer questions. Type off to stop that, new to pair again, or press Enter to keep it: ", r)) {
+	if phone := s.pairedAnywhere(); phone != nil {
+		here := s.currentPhone() != nil
+		question := "\n  Your phone can answer questions. Type off to stop that, new to pair again, or press Enter to keep it: "
+		if !here {
+			at := visible(phone.Host)
+			if at == "" {
+				at = "the address from your Google sign-in"
+			}
+			question = "\n  A phone is paired with " + at + ", so it can't answer here. Type off to remove it, new to pair a phone here instead, or press Enter to keep it: "
+		}
+		switch strings.ToLower(c.readPromptLine(question, r)) {
 		case "off":
 			s.phoneMu.Lock()
 			s.pairing = nil // a code that is still open could turn it on again
 			s.phoneMu.Unlock()
 			if err := s.savePhone(nil); err != nil {
 				say("  Could not save: " + err.Error())
+				return
+			}
+			if !here {
+				say("  The phone was removed.")
 				return
 			}
 			say("  Your phone can no longer answer.")

@@ -87,8 +87,8 @@ func TestEarlierSettingsStayHosted(t *testing.T) {
 			if data, _ := os.ReadFile(homeFile(".geminipc.json")); string(data) != "{"+text+"}" {
 				t.Errorf("the settings were changed: %s", data)
 			}
-			if host, token, err := hostedConnection(&set).prepare(false); err != nil || host != "pc-a.example.org" || token != "a-tunnel" {
-				t.Errorf("%q %q %v", host, token, err)
+			if plan, err := hostedConnection(&set).prepare(false); err != nil || plan != (tunnelPlan{hostname: "pc-a.example.org", token: "a-tunnel"}) {
+				t.Errorf("%+v %v", plan, err)
 			}
 			if got := relay.take(); got != "/v1/tunnels/connect Bearer a-token" {
 				t.Errorf("the relay got %s", got)
@@ -118,7 +118,7 @@ func TestEarlierSettingsStayHosted(t *testing.T) {
 func TestUnknownConnection(t *testing.T) {
 	relay := newRecordingRelay(t, "a")
 	opened := useRelays(t, relay)
-	for _, mode := range []string{"own", "temporary", "ask", "Hosted", "x"} {
+	for _, mode := range []string{"temporary", "Own", "Hosted", "x"} {
 		text := `{"connection": "` + mode + `", "address": "", "key": "key"}`
 		writeSettings(t, text)
 		if _, err := loadSettings(); err == nil || !strings.Contains(err.Error(), `"`+mode+`"`) || !strings.Contains(err.Error(), "geminipc login") {
@@ -141,10 +141,10 @@ func TestConnectionChangeNeedsRestart(t *testing.T) {
 	s := newServer("https://pc.example.org", "test key")
 	log := logged(t)
 	for _, c := range []struct {
-		mode string
-		want int
-	}{{"", 0}, {hosted, 0}, {"own", 1}, {"own", 1}} {
-		s.applyReloadedSettings(settings{Key: "test key", Connection: c.mode})
+		mode, address string
+		want          int
+	}{{"", "", 0}, {hosted, "", 0}, {hosted, "pc.example.com", 0}, {own, "pc.example.com", 1}, {own, "pc.example.com", 1}, {own, "x.example.com", 2}, {unset, "", 3}} {
+		s.applyReloadedSettings(settings{Key: "test key", Connection: c.mode, Own: &ownDomain{Address: c.address}})
 		if got := strings.Count(log(), "Restart geminipc to use it"); got != c.want {
 			t.Errorf("%q: said %d times, want %d", c.mode, got, c.want)
 		}
@@ -250,7 +250,7 @@ func TestTokenStaysWithItsRelay(t *testing.T) {
 			if err := set.save(); err != nil {
 				t.Fatal(err)
 			}
-			defer func(start func(string, bool, func()) (tunnelOutcome, string, error), sleep func(time.Duration)) {
+			defer func(start func(tunnelPlan, bool, func()) (tunnelOutcome, string, error), sleep func(time.Duration)) {
 				startTunnel, reconnectSleep = start, sleep
 			}(startTunnel, reconnectSleep)
 			tries := 0
@@ -263,7 +263,7 @@ func TestTokenStaysWithItsRelay(t *testing.T) {
 					}
 				}
 			}
-			startTunnel = func(_ string, _ bool, up func()) (tunnelOutcome, string, error) {
+			startTunnel = func(_ tunnelPlan, _ bool, up func()) (tunnelOutcome, string, error) {
 				up()
 				next, _ := readSettings()
 				next.Address, next.RelayToken, next.RelayURL = b.host, b.token, b.url

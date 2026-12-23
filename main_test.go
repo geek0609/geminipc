@@ -726,6 +726,9 @@ func TestMain(m *testing.M) {
 		fakeMCP()
 		os.Exit(0)
 	}
+	if folder := os.Getenv("GEMINIPC_FAKE_CLOUD"); folder != "" {
+		os.Exit(fakeCloud(folder, os.Args[1:]))
+	}
 	if mode := os.Getenv("GEMINIPC_FAKE_CLOUDFLARED"); mode != "" {
 		fmt.Fprintf(os.Stderr, "started with %q, has token %v, post-quantum %s\n", os.Args[1:], os.Getenv("TUNNEL_TOKEN") == "token", os.Getenv("TUNNEL_POST_QUANTUM"))
 		if mode == "connects" {

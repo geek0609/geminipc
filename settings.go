@@ -21,6 +21,8 @@ type settings struct {
 	TunnelToken string `json:"tunnelToken,omitempty"` // cached cloudflared token for transient relay outages
 	RelayURL    string `json:"relayUrl,omitempty"`    // the relay that gave out RelayToken. Sign-ins up to v2.2.1 don't have it
 
+	Own *ownDomain `json:"own,omitempty"` // the address on the user's own domain. Both stay when the user switches
+
 	Key string `json:"key"` // the client secret, tokens and links are made from this
 
 	SecretPending bool `json:"secretPending,omitempty"`
@@ -39,7 +41,11 @@ type settings struct {
 	ActivityLog *bool `json:"activityLog,omitempty"` // what the window shows is also kept in ~/.geminipc.log
 }
 
-const hosted = "hosted" // an address and tunnel from the relay, after signing in with Google
+const (
+	hosted = "hosted" // an address and tunnel from the relay, after signing in with Google
+	own    = "own"    // an address on the user's own domain, see connect.go
+	unset  = "ask"    // after logout from another way than hosted: the user has to choose again
+)
 
 func (s settings) connectionMode() string {
 	if s.Connection == "" {
@@ -48,13 +54,42 @@ func (s settings) connectionMode() string {
 	return s.Connection
 }
 
+// connectionID changes when geminipc has to restart to use the settings.
+func (s settings) connectionID() string {
+	if mode := s.connectionMode(); mode != own {
+		return mode // a new hosted address is noticed when the tunnel connects again
+	}
+	return own + " " + s.address()
+}
+
 // checkConnection refuses what this version can't do. Using the hosted way instead
 // would give the computer an address that the user did not choose.
 func (s settings) checkConnection() error {
-	if mode := s.connectionMode(); mode != hosted {
+	switch mode := s.connectionMode(); mode {
+	case hosted:
+	case own:
+		if !s.Own.complete() {
+			return fmt.Errorf("the settings for your own domain in %s are not complete. Run geminipc setup with your address, such as geminipc setup pc.example.com, or geminipc login to sign in with Google", homeFile(".geminipc.json"))
+		}
+	case unset:
+		return errors.New("this computer has no address. Run geminipc login to sign in with Google, or geminipc setup with an address on your own domain, such as geminipc setup pc.example.com")
+	default:
 		return fmt.Errorf("this version of geminipc doesn't know the connection %q in %s. Run geminipc update to get the newest version, or geminipc login to sign in with Google", visible(mode), homeFile(".geminipc.json"))
 	}
 	return nil
+}
+
+// address is where Gemini reaches this computer, or "".
+func (s settings) address() string {
+	switch s.connectionMode() {
+	case hosted:
+		return s.Address
+	case own:
+		if s.Own != nil {
+			return s.Own.Address
+		}
+	}
+	return ""
 }
 
 func onByDefault(setting *bool) bool { return setting == nil || *setting }
@@ -122,7 +157,7 @@ func loadSettings() (settings, error) {
 	if err := s.checkConnection(); err != nil {
 		return s, err
 	}
-	if s.RelayToken == "" || s.Address == "" {
+	if s.connectionMode() == hosted && (s.RelayToken == "" || s.Address == "") {
 		err := s.signInAndSave()
 		return s, err
 	}
@@ -145,13 +180,21 @@ func (s *settings) signInAndSave() error {
 	if err != nil {
 		return err
 	}
+	before, switched := current.address(), current.connectionMode() != hosted
 	current.copySignIn(*s)
 	current.Connection, current.MachineID = s.Connection, s.MachineID
 	if current.Key == "" {
 		current.replaceKey()
 	}
+	moved := switched && current.movedFrom(before)
 	*s = current
-	return s.save()
+	if err := s.save(); err != nil {
+		return err
+	}
+	if moved {
+		fmt.Print(movedNote)
+	}
+	return nil
 }
 
 func newKey() string { return rand.Text() + rand.Text() }

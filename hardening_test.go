@@ -165,7 +165,7 @@ func TestTunnelReconnect(t *testing.T) {
 		reply(w, status, body)
 	}))
 	defer ts.Close()
-	defer func(start func(string, bool, func()) (tunnelOutcome, string, error), sleep func(time.Duration)) {
+	defer func(start func(tunnelPlan, bool, func()) (tunnelOutcome, string, error), sleep func(time.Duration)) {
 		startTunnel, reconnectSleep = start, sleep
 	}(startTunnel, reconnectSleep)
 
@@ -184,9 +184,9 @@ func TestTunnelReconnect(t *testing.T) {
 			}
 			return ok(recover)
 		}
-		startTunnel = func(token string, http2 bool, up func()) (tunnelOutcome, string, error) {
+		startTunnel = func(plan tunnelPlan, http2 bool, up func()) (tunnelOutcome, string, error) {
 			run := runs[len(tokens)]
-			tokens = append(tokens, token)
+			tokens = append(tokens, plan.token)
 			if run.connects {
 				up()
 			}
@@ -353,29 +353,14 @@ func TestRefusalWithCutOffBody(t *testing.T) {
 
 // The test binary, run again as cloudflared.
 func TestRunCloudflared(t *testing.T) {
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(program)
-	if err != nil {
-		t.Fatal(err)
-	}
-	folder, name := t.TempDir(), "cloudflared"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	if err := os.WriteFile(filepath.Join(folder, name), data, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", folder+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installFakeCloudflared(t)
 	defer func(old time.Duration) { connectWait = old }(connectWait)
 
 	run := func(mode string, wait time.Duration) (tunnelOutcome, int, time.Duration) {
 		t.Setenv("GEMINIPC_FAKE_CLOUDFLARED", mode)
 		connectWait = wait
 		connected, began := 0, time.Now()
-		outcome, _, err := runCloudflared("token", false, func() { connected++ })
+		outcome, _, err := runCloudflared(tunnelPlan{token: "token"}, false, func() { connected++ })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -388,11 +373,15 @@ func TestRunCloudflared(t *testing.T) {
 		t.Errorf("connecting: outcome %d, connected %d times", outcome, connected)
 	}
 	t.Setenv("TUNNEL_POST_QUANTUM", "")
+	_, output, err := runCloudflared(tunnelPlan{token: "token", config: "rules.yml"}, true, func() {})
+	if want := `started with ["tunnel" "--no-autoupdate" "--loglevel" "info" "--output" "default" "--config" "rules.yml" "--protocol" "http2" "run"], has <redacted> true, post-quantum true` + "\n"; err != nil || !strings.HasPrefix(output, want) {
+		t.Errorf("own domain: got %s %v, want %s", output, err, want)
+	}
 	for http2, args := range map[bool]string{
 		false: `["tunnel" "--no-autoupdate" "--loglevel" "info" "--output" "default" "run"]`,
 		true:  `["tunnel" "--no-autoupdate" "--loglevel" "info" "--output" "default" "--protocol" "http2" "run"]`,
 	} {
-		_, output, err := runCloudflared("token", http2, func() {})
+		_, output, err := runCloudflared(tunnelPlan{token: "token"}, http2, func() {})
 		if want := "started with " + args + ", has <redacted> true, post-quantum true\n"; err != nil || !strings.HasPrefix(output, want) {
 			t.Errorf("http2 %v: got %s %v, want %s", http2, output, err, want)
 		}

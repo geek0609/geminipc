@@ -54,6 +54,7 @@ type server struct {
 	policy     *pathPolicy
 	mcpMode    string // "" / "direct" or "search"
 	connection string // the setting, not always the one in use: that needs a restart
+	mode       string // the connection in use; only set before serving
 
 	askInWindow bool
 	phone       *phoneSettings
@@ -95,7 +96,8 @@ func newServer(base, key string) *server {
 		undo:       u,
 		ledger:     newActivityLedger(),
 		cockpit:    c,
-		connection: hosted,
+		connection: settings{}.connectionID(),
+		mode:       hosted,
 		secrets:    sec,
 	}
 	c.setupPhone = s.setupPhone
@@ -157,7 +159,7 @@ func (s *server) sign(text string) string {
 func same(a, b string) bool { return hmac.Equal([]byte(a), []byte(b)) }
 
 // publicPaths is what the internet may reach. The relay gives cloudflared the same rule
-// (allowedIngressPathRegex in its provision.go), so change both together.
+// (allowedIngressPathRegex in its provision.go), so change both together. tunnelRules uses it for own domains.
 var publicPaths = regexp.MustCompile(`^/(\.well-known/|oauth/|mcp/?$|link/)`)
 
 // isPublicPath gets the decoded path, like the rule in cloudflared. cloudflared lets /link/../x through.

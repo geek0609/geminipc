@@ -152,12 +152,12 @@ func share() error {
 	if err != nil {
 		return err
 	}
-	if s.Address == "" {
+	if s.address() == "" {
 		return errors.New("this computer has no address yet. Run geminipc login, then try again")
 	}
 	fmt.Printf("To let Gemini use this computer through your main one, start geminipc here and keep it open.\n"+
 		"Then run geminipc add on the main computer and paste:\n\n  https://%s/mcp %s\n\n"+
-		"This line is a password to this computer and works for a year. To cancel it, run: geminipc reset\n", s.Address, newServer("", s.Key).accessToken())
+		"This line is a password to this computer and works for a year. To cancel it, run: geminipc reset\n", s.address(), newServer("", s.Key).accessToken())
 	return nil
 }
 

@@ -491,6 +491,9 @@ func collectSettingsSecrets(set settings, clientSecret, refreshToken string) []s
 	if len(set.TunnelToken) >= 8 {
 		secrets = append(secrets, set.TunnelToken)
 	}
+	if set.Own != nil && len(set.Own.TunnelToken) >= 8 {
+		secrets = append(secrets, set.Own.TunnelToken)
+	}
 	for _, c := range set.Computers {
 		if len(c.Token) >= 8 {
 			secrets = append(secrets, c.Token)
@@ -536,6 +539,9 @@ func (s *server) syncSecrets(set settings) {
 		refresh = hmacSign(set.Key, "refresh")
 	}
 	s.scrubber.setStatic(collectSettingsSecrets(set, clientSecret, refresh))
+	if set.Own != nil {
+		s.scrubber.addDynamic(set.Own.TunnelToken) // still works after logout, until the tunnel is deleted in Cloudflare
+	}
 }
 
 func (s *server) configureProtection(set settings) {
@@ -544,7 +550,7 @@ func (s *server) configureProtection(set settings) {
 	s.policy = pol
 	s.askInWindow = onByDefault(set.AskInWindow)
 	s.phone = set.Phone
-	s.connection = set.connectionMode()
+	s.connection = set.connectionID()
 	s.cfgMu.Unlock()
 	s.syncSecrets(set)
 }

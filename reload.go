@@ -165,8 +165,8 @@ func (s *server) applyReloadedSettings(next settings) {
 	asks := onByDefault(next.AskInWindow)
 	askChanged := s.askInWindow != asks
 	s.askInWindow = asks
-	connectionChanged := s.connection != next.connectionMode()
-	s.connection = next.connectionMode()
+	connectionChanged := s.connection != next.connectionID()
+	s.connection = next.connectionID()
 	s.cfgMu.Unlock()
 
 	if len(compAdded) > 0 {

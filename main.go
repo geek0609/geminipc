@@ -28,6 +28,8 @@ const usage = `Usage:
     --dangerously-skip-permissions
                     never wait for a key in this window, even with askInWindow on
   geminipc login    sign in with Google (or switch accounts)
+  geminipc setup pc.example.com
+                    use an address on your own Cloudflare domain instead
   geminipc logout   sign out and remove this computer's subdomain and tunnel
   geminipc delete-account  delete your account and disconnect all its computers
   geminipc update   install the newest version
@@ -100,7 +102,13 @@ func main() {
 		}
 		return
 	}
-	switch strings.Join(os.Args[1:], " ") {
+	command := strings.Join(os.Args[1:], " ")
+	if len(os.Args) == 3 && os.Args[1] == "setup" && !strings.HasPrefix(os.Args[2], "-") {
+		command = "setup address"
+	}
+	switch command {
+	case "setup address":
+		err = setupOwnDomain(os.Args[2])
 	case "":
 		err = runWithTimers(0, 0, false)
 	case "login", "setup":
@@ -152,6 +160,7 @@ func runWithTimers(maxIdle, maxFor time.Duration, skipAsk bool) error {
 		return err
 	}
 	removeOldVersion()
+	removeOldSetups()
 	go announceUpdate()
 
 	quit := make(chan os.Signal, 1)
@@ -179,6 +188,7 @@ func runWithTimers(maxIdle, maxFor time.Duration, skipAsk bool) error {
 		served.Do(func() {
 			srv := newServer(base, set.Key)
 			srv.skipAsk = skipAsk
+			srv.mode = set.connectionMode()
 			srv.cfgMu.Lock()
 			srv.others = maps.Clone(set.Computers)
 			srv.projects = maps.Clone(set.Projects)
@@ -206,7 +216,12 @@ func runWithTimers(maxIdle, maxFor time.Duration, skipAsk bool) error {
 			} else if set.SecretPending {
 				fmt.Println("Run geminipc in a terminal to see your new client secret.")
 			}
-			fmt.Print(srv.welcome(set.Email, showSecret))
+			account := set.Email
+			if srv.mode != hosted {
+				account = "" // a kept sign-in that is not in use
+				go checkReachable(base)
+			}
+			fmt.Print(srv.welcome(account, showSecret))
 			if interactive {
 				if err := srv.cockpit.startInteractive(newRawTerminal()); err != nil {
 					logf("Hotkeys unavailable: %v", err)
@@ -316,15 +331,32 @@ var (
 // connection is a way to give this computer an address. tunnel runs cloudflared the same way for each.
 type connection struct {
 	// prepare runs before each start of cloudflared. recover is set after Cloudflare refused the token.
-	prepare func(recover bool) (hostname, token string, err error)
+	prepare func(recover bool) (tunnelPlan, error)
 	// refresh runs before connecting again, to pick up what changed in another window.
 	refresh func() error
+	// repairs says that prepare can replace a token that Cloudflare refused.
+	repairs bool
+
+	refused  string // what to say when the token is refused for good
+	tryAgain string // what to do when the tunnel does not start
+}
+
+// tunnelPlan is what cloudflared needs.
+type tunnelPlan struct {
+	hostname, token string
+	config          string // file with the rules, or "" when the relay sets them
 }
 
 func hostedConnection(set *settings) connection {
 	return connection{
-		prepare: func(recover bool) (string, string, error) { return fetchTunnel(set, recover) },
-		refresh: set.refreshSignIn,
+		prepare: func(recover bool) (tunnelPlan, error) {
+			hostname, token, err := fetchTunnel(set, recover)
+			return tunnelPlan{hostname: hostname, token: token}, err
+		},
+		refresh:  set.refreshSignIn,
+		repairs:  true,
+		refused:  "the tunnel was refused by Cloudflare. Run geminipc login to sign in again",
+		tryAgain: "run geminipc login to sign in again",
 	}
 }
 
@@ -334,23 +366,26 @@ func hostedConnection(set *settings) connection {
 func tunnel(set *settings, connected func(base string)) error {
 	fmt.Println("  Connecting to Cloudflare...")
 	conn := hostedConnection(set)
-	hostname, token, err := conn.prepare(false)
+	if set.connectionMode() == own {
+		conn = ownConnection(set)
+	}
+	plan, err := conn.prepare(false)
 	if err != nil {
 		return err
 	}
 
-	online, recovered, http2 := false, false, false
+	online, recovered, http2, told := false, false, false, false
 	delay := reconnectMin
 	for {
 		var since time.Time
-		outcome, output, err := startTunnel(token, http2, func() {
-			since, recovered = time.Now(), false
+		outcome, output, err := startTunnel(plan, http2, func() {
+			since, recovered, told = time.Now(), false, false
 			if online {
 				logf("Tunnel reconnected")
 				return
 			}
 			online = true
-			connected("https://" + hostname)
+			connected("https://" + plan.hostname)
 		})
 		if err != nil && !online {
 			return err
@@ -359,19 +394,23 @@ func tunnel(set *settings, connected func(base string)) error {
 		switch {
 		case err != nil:
 			logf("%v", err)
-		case outcome == outcomeRejected && !recovered:
+		case outcome == outcomeRejected && conn.repairs && !recovered:
 			recovered, recover = true, true
 			logf("Tunnel credentials changed; re-provisioning...")
 		case outcome == outcomeQuicTimeout && !http2:
 			http2 = true
 			logf("QUIC connection timed out; retrying over HTTP/2...")
 		case online:
+			if outcome == outcomeRejected && !conn.repairs && !told {
+				told = true
+				logf("%s", conn.refused)
+			}
 		case outcome == outcomeRejected:
-			return errors.New("the tunnel was refused by Cloudflare. Run geminipc login to sign in again\n" + output)
+			return errors.New(conn.refused + "\n" + output)
 		case outcome == outcomeQuicTimeout:
 			return errors.New("the tunnel did not start. Check your internet connection or firewall\n" + output)
 		default:
-			return errors.New("the tunnel did not start. Check the internet connection, or run geminipc login to sign in again\n" + output)
+			return errors.New("the tunnel did not start. Check the internet connection, or " + conn.tryAgain + "\n" + output)
 		}
 
 		if !since.IsZero() && time.Since(since) >= reconnectMax {
@@ -386,13 +425,12 @@ func tunnel(set *settings, connected func(base string)) error {
 					return err
 				}
 			}
-			var next string
-			next, token, err = conn.prepare(recover)
+			next, err := conn.prepare(recover)
 			if err == nil {
-				if online && next != hostname {
+				if online && next.hostname != plan.hostname {
 					return errors.New("this computer's address changed. To connect with the new one, run: geminipc")
 				}
-				hostname = next
+				plan = next
 				break
 			}
 			var refused relayError
@@ -405,8 +443,12 @@ func tunnel(set *settings, connected func(base string)) error {
 	}
 }
 
-func runCloudflared(token string, http2 bool, onConnected func()) (tunnelOutcome, string, error) {
+func runCloudflared(plan tunnelPlan, http2 bool, onConnected func()) (tunnelOutcome, string, error) {
+	token := plan.token
 	args := []string{"tunnel", "--no-autoupdate", "--loglevel", "info", "--output", "default"}
+	if plan.config != "" {
+		args = append(args, "--config", plan.config)
+	}
 	if http2 {
 		args = append(args, "--protocol", "http2")
 	}

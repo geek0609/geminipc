@@ -28,6 +28,8 @@ go test ./...     # add -race on Linux or macOS; CI does
 - `readOnly: true` means Gemini may run the tool without asking the user, and read-only mode allows it. Use it only for tools that change nothing and run nothing. Add `asks: true` when Gemini should ask anyway, as for `download_link`, which makes a file public.
 - A relay token goes only to the relay that gave it out. Get that address from `tokenRelay`, not `apiBase`.
 - Never put a token on a command line, in the log or in an error. Never follow redirects with a token.
+- With an own domain, geminipc never contacts the relay. Only `login`, `logout` and `delete-account` do, for a sign-in that is still saved.
+- A Cloudflare certificate can manage every tunnel of the account. Keep geminipc's own one in the setup folder and delete it with it. Never write to `~/.cloudflared`, and never pass `--overwrite-dns`.
 - Questions exist because Gemini can be tricked, so nothing that Gemini can see or send may answer one. Never put an approval link in a tool result.
 - `logf` hides secrets and writes to the window and `~/.geminipc.log`. Don't write to either in another way.
 - Only the `m` key may add or change the phone while geminipc runs. Save it with `savePhone`, so the settings watcher doesn't take it for a change from outside.
@@ -38,7 +40,7 @@ go test ./...     # add -race on Linux or macOS; CI does
 
 - Gemini caches tool definitions. Every built-in tool except `list_computers` keeps a required `computer` string with no `enum`. Never send `null` where a schema needs a list.
 - Cloudflare ends requests after about 100 seconds, so nothing may wait longer than `maxWait`. Pausing answers with an error at once.
-- The tunnel only passes `/.well-known/`, `/oauth/`, `/mcp` and `/link/`. The relay sets that, and `publicPaths` in `server.go` checks it again, so a new route has to live under one of them. Change both together.
+- The tunnel only passes `/.well-known/`, `/oauth/`, `/mcp` and `/link/`. The relay sets that for its addresses, `tunnelRules` for own domains, and `publicPaths` in `server.go` checks it again, so a new route has to live under one of them. Change them together.
 - Do not repeat a tool call after a crash or timeout, because it may already have run.
 - Never hold the locks of two subsystems at once. Copy what you need and unlock. `logMu` is always taken last.
 - `os.Exit` skips `defer`, so the terminal is restored in `stopAll`.
