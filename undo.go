@@ -68,8 +68,10 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 		return 0, err
 	}
 	defer os.Remove(temp)
-	// again, because a folder in the path may have become a link. The new file is in the folder that
-	// path led to then, so renaming it fails if that changes once more.
+	// again, because a folder in the path may have become a link. From here on only the folder
+	// that the new file is really in counts.
+	shown := path
+	path = filepath.Join(filepath.Dir(temp), filepath.Base(path))
 	if err := u.currentPolicy().checkPath(path); err != nil {
 		return 0, err
 	}
@@ -78,7 +80,7 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	entry := &undoEntry{ID: u.seq + 1, Kind: kind, Path: path, At: time.Now()}
+	entry := &undoEntry{ID: u.seq + 1, Kind: kind, Path: shown, At: time.Now()}
 	copy(entry.After[:], h.Sum(nil))
 	info, err := os.Lstat(path)
 	switch {

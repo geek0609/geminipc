@@ -436,7 +436,8 @@ func grepFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 	} else {
 		root = startFolder(root)
 		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
-			if m.isDenied(path) {
+			// scanFile checks ordinary files, and checking takes most of the time on Windows
+			if (werr != nil || d.Type() != 0) && m.isDenied(path) {
 				if d != nil && d.IsDir() {
 					return filepath.SkipDir
 				}

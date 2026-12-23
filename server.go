@@ -768,6 +768,7 @@ func save(path string, from io.Reader) error {
 }
 
 // The caller owns the completed temporary file.
+// It returns where the new file really is, because a folder in path can become a link at any moment.
 func stageFile(path string, from io.Reader) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
@@ -778,13 +779,17 @@ func stageFile(path string, from io.Reader) (string, error) {
 		return "", err
 	}
 
+	name := file.Name()
+	if real, err := openedPath(file); err == nil { // not every drive can tell
+		name = stripWindowsLongPrefix(real)
+	}
 	_, err = io.Copy(file, from)
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		os.Remove(file.Name())
+		os.Remove(name)
 		return "", err
 	}
-	return file.Name(), nil
+	return name, nil
 }

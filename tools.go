@@ -715,9 +715,10 @@ func readPage(lines []string, start, limit int) string {
 	if end < len(lines) {
 		where += fmt.Sprintf(". Use offset %d to go on", end+1)
 	}
-	if size > shortenLimit { // only a single line can be that long
-		page = utf8Prefix(page, shortenLimit)
-		where += fmt.Sprintf(". Only the first %d of its %d bytes fit here, so use run_command for the rest of it", len(page), size)
+	// only a single line can be that long
+	if whole := strings.TrimSuffix(page, "\r"); size > shortenLimit && len(whole) > shortenLimit {
+		page = utf8Prefix(whole, shortenLimit)
+		where += fmt.Sprintf(". Only the first %d of its %d bytes fit here, so use run_command for the rest of it", len(page), len(whole))
 	}
 	return page + "\n[" + where + "]"
 }

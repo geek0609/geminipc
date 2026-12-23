@@ -206,6 +206,10 @@ func TestReadFilePages(t *testing.T) {
 	if got := read(object{"offset": 3}); got != "last\n[line 3 of 3]" {
 		t.Errorf("%q", got)
 	}
+	put(t, file, strings.Repeat("x", shortenLimit)+"\r\nlast\r\n") // a line that just fits
+	if got := read(object{"offset": 1}); !strings.HasSuffix(got, "xx\r\n[line 1 of 2. Use offset 2 to go on]") {
+		t.Errorf("%q", got[max(0, len(got)-200):])
+	}
 }
 
 // linkFile makes a symlink to a file, which Windows may not allow.

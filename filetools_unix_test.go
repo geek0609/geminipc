@@ -3,6 +3,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,3 +52,29 @@ func TestPipesAreNotOpened(t *testing.T) {
 }
 
 func sameKind(a, b os.FileInfo) bool { return a.Mode() == b.Mode() }
+
+// A folder that becomes a link while a file is written there must not lead the write to a blocked place.
+func TestFolderSwappedDuringWrite(t *testing.T) {
+	home := tempHome(t)
+	s := startServer(t)
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "a", "x"), "old")
+	put(t, filepath.Join(home, ".ssh", "x"), "hidden")
+	swap := readerFunc(func([]byte) (int, error) {
+		if err := os.Rename(filepath.Join(dir, "a"), filepath.Join(dir, "b")); err != nil {
+			t.Error(err)
+		}
+		linkFolder(t, filepath.Join(home, ".ssh"), filepath.Join(dir, "a"))
+		return 0, io.EOF
+	})
+	if _, err := s.undo.write("upload", filepath.Join(dir, "a", "x"), swap, true, nil); err == nil {
+		t.Error("written")
+	}
+	if data, _ := os.ReadFile(filepath.Join(home, ".ssh", "x")); string(data) != "hidden" {
+		t.Errorf("the blocked file has %q", data)
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
