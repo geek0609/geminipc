@@ -29,8 +29,9 @@ const usage = `Usage:
                     never wait for a key in this window, even with askInWindow on
   geminipc login    sign in with Google (or switch accounts)
     --relay <url>   sign in through your own relay, such as https://api.example.com
-  geminipc setup pc.example.com
-                    use an address on your own Cloudflare domain instead
+  geminipc setup    choose how Gemini reaches this computer
+                    To skip the question: geminipc setup hosted for Google,
+                    or geminipc setup pc.example.com for your own domain
   geminipc logout   sign out and remove this computer's subdomain and tunnel
   geminipc delete-account  delete your account and disconnect all its computers
   geminipc update   install the newest version
@@ -122,7 +123,7 @@ func main() {
 	}
 	command := strings.Join(os.Args[1:], " ")
 	if len(os.Args) == 3 && os.Args[1] == "setup" && !strings.HasPrefix(os.Args[2], "-") {
-		command = "setup address"
+		command = "setup"
 	}
 	relay := ""
 	if len(os.Args) > 2 && os.Args[1] == "login" {
@@ -137,11 +138,11 @@ func main() {
 		command = "login"
 	}
 	switch command {
-	case "setup address":
-		err = setupOwnDomain(os.Args[2])
+	case "setup":
+		err = setupCmd(os.Args[2:])
 	case "":
 		err = runWithTimers(0, 0, false)
-	case "login", "setup":
+	case "login":
 		err = loginCmd(relay)
 	case "logout":
 		err = logout()

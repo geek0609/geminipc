@@ -475,7 +475,7 @@ func logout() error {
 		fmt.Printf("geminipc no longer knows %s. If it is still open with that address, close it.\n"+
 			"The address stays in your Cloudflare account. To remove it, delete these there:\n\n"+
 			"  DNS record  %s\n  Tunnel      %s\n\n%s.\n\n"+
-			"To connect again, run geminipc login or geminipc setup with your address.\n", visible(forgotten.Address), visible(forgotten.Address), visible(forgotten.TunnelID), whereInCloudflare)
+			"To connect again, run geminipc and choose.\n", visible(forgotten.Address), visible(forgotten.Address), visible(forgotten.TunnelID), whereInCloudflare)
 	} else if current.Own != nil {
 		fmt.Printf("%s was set up in another window and stays.\n", visible(current.Own.Address))
 	}

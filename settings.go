@@ -44,7 +44,7 @@ type settings struct {
 const (
 	hosted = "hosted" // an address and tunnel from the relay, after signing in with Google
 	own    = "own"    // an address on the user's own domain, see connect.go
-	unset  = "ask"    // after logout from another way than hosted: the user has to choose again
+	unset  = "ask"    // after logout from another way than geminipc's own server: the user has to choose again
 )
 
 func (s settings) connectionMode() string {
@@ -52,6 +52,12 @@ func (s settings) connectionMode() string {
 		return hosted // the only way there was from v2.0.0 to v2.2.1
 	}
 	return s.Connection
+}
+
+// nothingChosen reports whether the user still has to say how Gemini reaches this computer.
+// machineId stays after a logout, so nobody who ever signed in has to choose, except after leaving another way.
+func (s settings) nothingChosen() bool {
+	return s.Connection == "" && s.RelayToken == "" && s.MachineID == "" || s.Connection == unset
 }
 
 // connectionID changes when geminipc has to restart to use the settings.
@@ -72,7 +78,7 @@ func (s settings) checkConnection() error {
 			return fmt.Errorf("the settings for your own domain in %s are not complete. Run geminipc setup with your address, such as geminipc setup pc.example.com, or geminipc login to sign in with Google", homeFile(".geminipc.json"))
 		}
 	case unset:
-		return errors.New("this computer has no address. Run geminipc login to sign in with Google, or geminipc setup with an address on your own domain, such as geminipc setup pc.example.com")
+		return errors.New("this computer has no address. " + setupCommands)
 	default:
 		return fmt.Errorf("this version of geminipc doesn't know the connection %q in %s. Run geminipc update to get the newest version, or geminipc login to sign in with Google", visible(mode), homeFile(".geminipc.json"))
 	}
@@ -148,14 +154,25 @@ func readSettings() (s settings, err error) {
 	return s, err
 }
 
-// loadSettings reads the settings, signing in with Google the first time (or when upgrading from an older setup).
+// loadSettings reads the settings. The first time, the user chooses how to connect. Without a terminal, it signs in with Google.
 func loadSettings() (settings, error) {
 	s, err := readSettings()
 	if err != nil {
 		return s, err
 	}
+	if s.nothingChosen() && interactive {
+		if err := choose(s, os.Stdin); err != nil {
+			return s, err
+		}
+		if s, err = readSettings(); err != nil {
+			return s, err
+		}
+	}
 	if err := s.checkConnection(); err != nil {
 		return s, err
+	}
+	if s.nothingChosen() {
+		fmt.Println("To choose another way to connect, such as your own domain, run geminipc setup in a terminal.")
 	}
 	if s.connectionMode() == hosted && (s.RelayToken == "" || s.Address == "") {
 		err := s.signInAndSave(s.nextRelay())
@@ -209,6 +226,8 @@ func (s *settings) signInAndSave(relay string) error {
 
 func newKey() string { return rand.Text() + rand.Text() }
 
+const savedNote = "\n  Saved. Start geminipc, or restart it if it is open."
+
 // loginCmd signs in through relay, or through the usual one when it is "".
 func loginCmd(relay string) error {
 	s, err := readSettings()
@@ -221,14 +240,20 @@ func loginCmd(relay string) error {
 	if relay == "" {
 		relay = s.nextRelay()
 	}
-	if err := s.signInAndSave(relay); err != nil {
-		if s.RelayToken != "" || s.connectionMode() == own {
-			err = fmt.Errorf("%w\nNothing was saved. This computer keeps its address %s", err, visible(s.address()))
-		}
+	if err := login(s, relay); err != nil {
 		return err
 	}
-	fmt.Println("Saved. Start geminipc, or restart it if it is open.")
+	fmt.Println(savedNote)
 	return nil
+}
+
+func login(s settings, relay string) error {
+	before := s
+	err := s.signInAndSave(relay)
+	if err != nil && before.address() != "" && !before.nothingChosen() {
+		return fmt.Errorf("%w\nNothing was saved. This computer keeps its address %s", err, visible(before.address()))
+	}
+	return err
 }
 
 func reset() error {

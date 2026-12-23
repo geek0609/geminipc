@@ -798,7 +798,7 @@ func TestLogoutFromOwnDomain(t *testing.T) {
 			}
 			// the next start asks, and does not go to Google by itself
 			_, err = loadSettings()
-			if err == nil || !strings.Contains(err.Error(), "geminipc login") || !strings.Contains(err.Error(), "geminipc setup pc.example.com") || len(*opened) != 0 || relay.take() != "" {
+			if err == nil || !strings.Contains(err.Error(), "geminipc setup hosted") || !strings.Contains(err.Error(), "geminipc setup pc.example.com") || len(*opened) != 0 || relay.take() != "" {
 				t.Errorf("%v, opened %v", err, *opened)
 			}
 			if out := shown(t, func() { err = logout() }); err != nil || !strings.Contains(out, "not signed in") {

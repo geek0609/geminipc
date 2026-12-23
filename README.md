@@ -25,19 +25,28 @@ The installers and `geminipc update` check the download against the checksum pub
 
 ## Set up
 
-### 1. Start geminipc and sign in with Google
-
-If you have a domain on Cloudflare, you can [use your own domain](#use-your-own-domain) instead.
+### 1. Start geminipc and choose how to connect
 
 ```
 geminipc
 ```
 
-The first time you run `geminipc`, it opens your browser to sign in with Google and shows a short verification code in the terminal. Once you approve it, `geminipc` automatically provisions a permanent subdomain (`pc-<id>.dsashwin.dpdns.org`) and Cloudflare tunnel for this computer — no domain or Cloudflare account needed.
+The first time, geminipc asks how Gemini should reach this computer. Type the number and press Enter.
+
+| Choice | You need | Address |
+|---|---|---|
+| **1. Sign in with Google** (easiest) | A Google account | `pc-<id>.dsashwin.dpdns.org`, made for you |
+| **2. Your own domain** | A domain on Cloudflare. The free plan is enough | Your choice, such as `pc.example.com`. See [Use your own domain](#use-your-own-domain) |
+
+Both addresses are permanent. To change your choice later, run `geminipc setup`. If you signed in with an earlier version, geminipc doesn't ask and keeps your sign-in.
+
+**With Google**, your browser opens and the terminal shows a short verification code. Approve the sign-in only if the browser shows the same code.
 
 - Each verified Google account can link up to **3 computers**.
 - Each computer keeps the same permanent address across restarts.
 - Works on headless/SSH servers too: open the printed sign-in link on your phone or laptop.
+
+To skip the question, run `geminipc setup hosted` for Google or `geminipc setup pc.example.com` for your own domain, then `geminipc`. If its output doesn't go to a terminal, geminipc doesn't ask and prints the Google sign-in link.
 
 ### 2. Connect Gemini
 
@@ -58,6 +67,8 @@ Google decides who can add custom apps. It currently [asks for](https://support.
 
 With a domain on Cloudflare, Gemini can reach this computer at an address of your own. The free plan is enough. geminipc then doesn't use the sign-in server, and you don't need to sign in with Google.
 
+Choose 2 when geminipc asks, and enter the address. Or run:
+
 ```
 geminipc setup pc.example.com
 ```
@@ -67,7 +78,7 @@ Your browser opens Cloudflare. Sign in and pick the domain. geminipc adds a tunn
 - Use a name directly under your domain. Cloudflare's free certificate covers `pc.example.com` but not `pc.home.example.com`.
 - **The sign-in gives geminipc a certificate that can manage all tunnels of your Cloudflare account.** geminipc deletes the file after setup, but Cloudflare keeps accepting copies of it. To cancel it, delete its Cloudflare Tunnel or Argo Tunnel token at Cloudflare under My Profile > API Tokens. If cloudflared was already signed in on this computer, geminipc uses that certificate and leaves it in `~/.cloudflared`, where commands from Gemini can read it. Delete it there if you don't need it.
 - To repair the address, run the same command again. If you deleted the tunnel, first delete the DNS record of the address in Cloudflare too.
-- **To switch**, run `geminipc setup pc.example.com` or `geminipc login`, and restart geminipc. The one you leave is kept, so you can switch back. The address changes, so remove the app in Gemini and add it again. The next start shows the client secret once more. If another computer uses this one, run `geminipc share` and `geminipc add` again. A paired phone only works with the address it was paired with.
+- **To switch**, run `geminipc setup`, which marks the choice in use, and restart geminipc. The one you leave is kept, so you can switch back. The address changes, so remove the app in Gemini and add it again. The next start shows the client secret once more. If another computer uses this one, run `geminipc share` and `geminipc add` again. A paired phone only works with the address it was paired with.
 
 ### Use your own relay
 
@@ -92,7 +103,9 @@ Open a terminal in the folder you want Gemini to start in, and run `geminipc`. T
 | `geminipc` | Gives Gemini access until you close the window |
 | `geminipc login` | Sign in with Google again or switch Google accounts |
 | `geminipc login --relay https://api.example.com` | Signs in through [your own relay](#use-your-own-relay) |
-| `geminipc setup pc.example.com` | Uses an address on [your own domain](#use-your-own-domain) |
+| `geminipc setup` | Asks again [how Gemini reaches this computer](#1-start-geminipc-and-choose-how-to-connect) |
+| `geminipc setup hosted` | Chooses the Google sign-in without asking |
+| `geminipc setup pc.example.com` | Chooses an address on [your own domain](#use-your-own-domain) without asking |
 | `geminipc logout` | Signs out and deletes this computer's subdomain and tunnel. Also forgets your own domain, and names what you can delete in Cloudflare |
 | `geminipc delete-account` | Deletes your account from the sign-in server and disconnects all of its computers |
 | `geminipc update` | Installs the newest version. geminipc tells you when there is one |
