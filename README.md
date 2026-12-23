@@ -25,19 +25,28 @@ The installers and `geminipc update` check the download against the checksum pub
 
 ## Set up
 
-### 1. Start geminipc and sign in with Google
-
-If you have a domain on Cloudflare, you can [use your own domain](#use-your-own-domain) instead.
+### 1. Start geminipc and choose how to connect
 
 ```
 geminipc
 ```
 
-The first time you run `geminipc`, it opens your browser to sign in with Google and shows a short verification code in the terminal. Once you approve it, `geminipc` automatically provisions a permanent subdomain (`pc-<id>.dsashwin.dpdns.org`) and Cloudflare tunnel for this computer — no domain or Cloudflare account needed.
+The first time, geminipc asks how Gemini should reach this computer. Type the number and press Enter.
+
+| Choice | You need | Address |
+|---|---|---|
+| **1. Sign in with Google** (easiest) | A Google account | `pc-<id>.dsashwin.dpdns.org`, made for you |
+| **2. Your own domain** | A domain on Cloudflare. The free plan is enough | Your choice, such as `pc.example.com`. See [Use your own domain](#use-your-own-domain) |
+
+Both addresses are permanent. To change your choice later, run `geminipc setup`. If you signed in with an earlier version, geminipc doesn't ask and keeps your sign-in.
+
+**With Google**, your browser opens and the terminal shows a short verification code. Approve the sign-in only if the browser shows the same code.
 
 - Each verified Google account can link up to **3 computers**.
 - Each computer keeps the same permanent address across restarts.
 - Works on headless/SSH servers too: open the printed sign-in link on your phone or laptop.
+
+To skip the question, run `geminipc setup hosted` for Google or `geminipc setup pc.example.com` for your own domain, then `geminipc`. If its output doesn't go to a terminal, geminipc doesn't ask and prints the Google sign-in link. After `geminipc logout` from your own domain or [your own relay](#use-your-own-relay), it stops instead and names these commands.
 
 ### 2. Connect Gemini
 
@@ -58,6 +67,8 @@ Google decides who can add custom apps. It currently [asks for](https://support.
 
 With a domain on Cloudflare, Gemini can reach this computer at an address of your own. The free plan is enough. geminipc then doesn't use the sign-in server, and you don't need to sign in with Google.
 
+Choose 2 when geminipc asks, and enter the address. Or run:
+
 ```
 geminipc setup pc.example.com
 ```
@@ -67,7 +78,19 @@ Your browser opens Cloudflare. Sign in and pick the domain. geminipc adds a tunn
 - Use a name directly under your domain. Cloudflare's free certificate covers `pc.example.com` but not `pc.home.example.com`.
 - **The sign-in gives geminipc a certificate that can manage all tunnels of your Cloudflare account.** geminipc deletes the file after setup, but Cloudflare keeps accepting copies of it. To cancel it, delete its Cloudflare Tunnel or Argo Tunnel token at Cloudflare under My Profile > API Tokens. If cloudflared was already signed in on this computer, geminipc uses that certificate and leaves it in `~/.cloudflared`, where commands from Gemini can read it. Delete it there if you don't need it.
 - To repair the address, run the same command again. If you deleted the tunnel, first delete the DNS record of the address in Cloudflare too.
-- **To switch**, run `geminipc setup pc.example.com` or `geminipc login`, and restart geminipc. The one you leave is kept, so you can switch back. The address changes, so remove the app in Gemini and add it again. The next start shows the client secret once more. If another computer uses this one, run `geminipc share` and `geminipc add` again. A paired phone only works with the address it was paired with.
+- **To switch**, run `geminipc setup`, which marks the choice in use, and restart geminipc. The one you leave is kept, so you can switch back. The address changes, so remove the app in Gemini and add it again. The next start shows the client secret once more. If another computer uses this one, run `geminipc share` and `geminipc add` again. A paired phone only works with the address it was paired with.
+
+### Use your own relay
+
+For a family or team, you can run the sign-in server yourself. You need a server, a domain on Cloudflare and a Google OAuth client. For one person, [your own domain](#use-your-own-domain) is simpler. First follow the [relay's guide](https://github.com/geek0609/geminipc-relay#run-your-own-relay), then sign in on each computer:
+
+```
+geminipc login --relay https://api.example.com
+```
+
+geminipc remembers the relay, and `geminipc login` signs in there again. Your sign-in is only ever sent to the relay that gave it out. To go back to geminipc's own server, run `geminipc login --relay https://api.dsashwin.dpdns.org`. A different relay means a different address, so add the app in Gemini again.
+
+If you set `GEMINIPC_API_URL` before, remove it after this sign-in, not before. While it names another server than your sign-in, geminipc stops instead of connecting.
 
 ## Use
 
@@ -79,7 +102,10 @@ Open a terminal in the folder you want Gemini to start in, and run `geminipc`. T
 |---|---|
 | `geminipc` | Gives Gemini access until you close the window |
 | `geminipc login` | Sign in with Google again or switch Google accounts |
-| `geminipc setup pc.example.com` | Uses an address on [your own domain](#use-your-own-domain) |
+| `geminipc login --relay https://api.example.com` | Signs in through [your own relay](#use-your-own-relay) |
+| `geminipc setup` | Asks again [how Gemini reaches this computer](#1-start-geminipc-and-choose-how-to-connect) |
+| `geminipc setup hosted` | Chooses the Google sign-in without asking |
+| `geminipc setup pc.example.com` | Chooses an address on [your own domain](#use-your-own-domain) without asking |
 | `geminipc logout` | Signs out and deletes this computer's subdomain and tunnel. Also forgets your own domain, and names what you can delete in Cloudflare |
 | `geminipc delete-account` | Deletes your account from the sign-in server and disconnects all of its computers |
 | `geminipc update` | Installs the newest version. geminipc tells you when there is one |
@@ -212,7 +238,7 @@ Add paths to the `denyPaths` array in `~/.geminipc.json` to block more. To let G
 - **Gemini can make mistakes**, and text in a file or web page can trick it. Google says Gemini asks you before it changes anything, so read what it asks.
 - **A download link opens its file or folder for anyone who has it**, for 15 minutes. geminipc tells Gemini to ask you before it creates one, but Gemini decides whether to ask. If you connected Gemini before v2.2.0, reconnect the custom app to get this change.
 - **Google may keep what Gemini reads.** Custom apps need History turned on. [Google says](https://support.google.com/gemini/answer/13594961) human reviewers see some chats, and that it keeps reviewed chats for up to three years, even if you delete them. Don't use geminipc with confidential work, client or regulated data.
-- **The sign-in server stores your email address, Google account ID and computer names.** This, its policy and `geminipc delete-account` only concern the Google sign-in, not your own domain. See its [privacy policy](https://api.dsashwin.dpdns.org/privacy) and [terms](https://api.dsashwin.dpdns.org/terms). To delete your data, run `geminipc delete-account`.
+- **The sign-in server stores your email address, Google account ID and computer names.** This, its policy and `geminipc delete-account` only concern the Google sign-in, not your own domain. With [your own relay](#use-your-own-relay), that server stores them instead. geminipc's own server has a [privacy policy](https://api.dsashwin.dpdns.org/privacy) and [terms](https://api.dsashwin.dpdns.org/terms). To delete your data, run `geminipc delete-account`.
 - **If the connection drops**, geminipc keeps running commands going and reconnects by itself. Gemini can still get the result of a command that finished meanwhile. If it sends the same command again within 10 minutes, geminipc says once that it already ran, so that it doesn't run twice by accident.
 - **Closing the window** disconnects Gemini and stops its running commands. Programs it opened earlier stay open.
 - **Your main computer's client secret also opens every computer you added to it.** To cut one off, run `geminipc reset` on it.

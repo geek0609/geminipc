@@ -39,9 +39,11 @@ func (o *ownDomain) complete() bool {
 
 var hostnameForm = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
 
+var errNoAddress = errors.New("not an address on your own domain")
+
 func checkAddress(address string) error {
 	if len(address) > 253 || !hostnameForm.MatchString(address) {
-		return fmt.Errorf("%q is not an address on your own domain. Enter one such as pc.example.com, without https://. To sign in with Google instead, run geminipc login", visible(address))
+		return fmt.Errorf("%q is %w. Enter one such as pc.example.com, without https://", visible(address), errNoAddress)
 	}
 	if strings.HasSuffix("."+address, ".trycloudflare.com") {
 		return errors.New("trycloudflare.com belongs to Cloudflare. Use an address on your own domain, such as pc.example.com")
@@ -307,8 +309,16 @@ func answered(problem string) bool {
 	return !strings.Contains(problem, "REST request failed") && !strings.Contains(problem, "failed with status 5") && !strings.Contains(problem, errTooLong.Error())
 }
 
+// userCertificate is what cloudflared's own sign-in saves. geminipc never changes it.
+func userCertificate() string { return homeFile(".cloudflared", "cert.pem") }
+
+func hasCertificate() bool {
+	info, err := os.Stat(userCertificate())
+	return err == nil && info.Size() > 0
+}
+
 func (c *domainSetup) signIn() error {
-	theirs := homeFile(".cloudflared", "cert.pem")
+	theirs := userCertificate()
 	info, err := os.Stat(theirs)
 	if err == nil && info.Size() > 0 {
 		c.cert, c.ownCert = theirs, true
@@ -450,7 +460,7 @@ func (c *domainSetup) undo(cause error, before settings, limit time.Duration) er
 	if left {
 		text += "\n" + whereInCloudflare
 	}
-	if before.address() != "" {
+	if before.address() != "" && !before.nothingChosen() {
 		return errors.New(text + "\nNothing was saved. This computer keeps its address " + before.address())
 	}
 	return errors.New(text + "\nNothing was saved")
@@ -566,7 +576,7 @@ func useOwnDomain(made ownDomain) (old *ownDomain, err error) {
 	if err := s.save(); err != nil {
 		return nil, err
 	}
-	fmt.Printf("\n  %s\n  Saved. Start geminipc, or restart it if it is open.\n", styled("1;32", "This computer's address is "+made.Address))
+	fmt.Printf("\n  %s\n", styled("1;32", "This computer's address is "+made.Address))
 	if moved {
 		fmt.Print(movedNote)
 	}
@@ -576,7 +586,7 @@ func useOwnDomain(made ownDomain) (old *ownDomain, err error) {
 	return old, nil
 }
 
-const movedNote = "\n  In Gemini, remove the geminipc app and add it again with the new address. The next start shows the address and the client secret.\n" +
+const movedNote = "\n  In Gemini, remove the geminipc app and add it again with the new address. When geminipc starts, it shows the address and the client secret.\n" +
 	"  If another computer uses this one, run geminipc share here and geminipc add there.\n"
 
 // movedFrom makes sure there is a client secret, and has it shown once more if the user needs it for a new address.

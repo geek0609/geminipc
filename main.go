@@ -29,8 +29,10 @@ const usage = `Usage:
     --dangerously-skip-permissions
                     never wait for a key in this window, even with askInWindow on
   geminipc login    sign in with Google (or switch accounts)
-  geminipc setup pc.example.com
-                    use an address on your own Cloudflare domain instead
+    --relay <url>   sign in through your own relay, such as https://api.example.com
+  geminipc setup    choose how Gemini reaches this computer
+                    To skip the question: geminipc setup hosted for Google,
+                    or geminipc setup pc.example.com for your own domain
   geminipc logout   sign out and remove this computer's subdomain and tunnel
   geminipc delete-account  delete your account and disconnect all its computers
   geminipc update   install the newest version
@@ -74,6 +76,23 @@ func parseRunFlags(args []string) (idleFor, maxFor time.Duration, skipAsk bool, 
 	return *idle, *total, *skip, nil
 }
 
+// parseLogin returns the relay to sign in through, or "" when none was given.
+func parseLogin(args []string) (relay string, err error) {
+	fs := flag.NewFlagSet("geminipc login", flag.ContinueOnError)
+	fs.SetOutput(ioDiscard{})
+	fs.StringVar(&relay, "relay", "", "the relay to sign in through")
+	if err := fs.Parse(args); err != nil {
+		return "", err
+	}
+	if fs.NArg() > 0 {
+		return "", fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if fs.NFlag() == 0 {
+		return "", nil
+	}
+	return checkRelay(relay)
+}
+
 type ioDiscard struct{}
 
 func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
@@ -105,15 +124,27 @@ func main() {
 	}
 	command := strings.Join(os.Args[1:], " ")
 	if len(os.Args) == 3 && os.Args[1] == "setup" && !strings.HasPrefix(os.Args[2], "-") {
-		command = "setup address"
+		command = "setup"
+	}
+	relay := ""
+	if len(os.Args) > 2 && os.Args[1] == "login" {
+		if relay, err = parseLogin(os.Args[2:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Println(usage)
+				return
+			}
+			fmt.Fprintln(os.Stderr, "Error:", err)
+			os.Exit(2)
+		}
+		command = "login"
 	}
 	switch command {
-	case "setup address":
-		err = setupOwnDomain(os.Args[2])
+	case "setup":
+		err = setupCmd(os.Args[2:])
 	case "":
 		err = runWithTimers(0, 0, false)
-	case "login", "setup":
-		err = loginCmd()
+	case "login":
+		err = loginCmd(relay)
 	case "logout":
 		err = logout()
 	case "delete-account":

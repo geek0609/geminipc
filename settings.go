@@ -19,7 +19,7 @@ type settings struct {
 	MachineID   string `json:"machineId,omitempty"`   // stable per-machine ID for deterministic subdomain
 	RelayToken  string `json:"relayToken,omitempty"`  // bearer token for the provisioning relay
 	TunnelToken string `json:"tunnelToken,omitempty"` // cached cloudflared token for transient relay outages
-	RelayURL    string `json:"relayUrl,omitempty"`    // the relay that gave out RelayToken. Sign-ins up to v2.2.1 don't have it
+	RelayURL    string `json:"relayUrl,omitempty"`    // the relay that gave out RelayToken. Sign-ins up to v2.2.1 get it when they connect
 
 	Own *ownDomain `json:"own,omitempty"` // the address on the user's own domain. Both stay when the user switches
 
@@ -44,7 +44,7 @@ type settings struct {
 const (
 	hosted = "hosted" // an address and tunnel from the relay, after signing in with Google
 	own    = "own"    // an address on the user's own domain, see connect.go
-	unset  = "ask"    // after logout from another way than hosted: the user has to choose again
+	unset  = "ask"    // after logout from another way than geminipc's own server: the user has to choose again
 )
 
 func (s settings) connectionMode() string {
@@ -52,6 +52,12 @@ func (s settings) connectionMode() string {
 		return hosted // the only way there was from v2.0.0 to v2.2.1
 	}
 	return s.Connection
+}
+
+// nothingChosen reports whether the user still has to say how Gemini reaches this computer.
+// machineId stays after a logout, so nobody who ever signed in has to choose, except after leaving another way.
+func (s settings) nothingChosen() bool {
+	return s.Connection == "" && s.RelayToken == "" && s.MachineID == "" || s.Connection == unset
 }
 
 // connectionID changes when geminipc has to restart to use the settings.
@@ -72,7 +78,7 @@ func (s settings) checkConnection() error {
 			return fmt.Errorf("the settings for your own domain in %s are not complete. Run geminipc setup with your address, such as geminipc setup pc.example.com, or geminipc login to sign in with Google", homeFile(".geminipc.json"))
 		}
 	case unset:
-		return errors.New("this computer has no address. Run geminipc login to sign in with Google, or geminipc setup with an address on your own domain, such as geminipc setup pc.example.com")
+		return errors.New("this computer has no address. " + setupCommands)
 	default:
 		return fmt.Errorf("this version of geminipc doesn't know the connection %q in %s. Run geminipc update to get the newest version, or geminipc login to sign in with Google", visible(mode), homeFile(".geminipc.json"))
 	}
@@ -148,17 +154,28 @@ func readSettings() (s settings, err error) {
 	return s, err
 }
 
-// loadSettings reads the settings, signing in with Google the first time (or when upgrading from an older setup).
+// loadSettings reads the settings. The first time, the user chooses how to connect. Without a terminal, it signs in with Google.
 func loadSettings() (settings, error) {
 	s, err := readSettings()
 	if err != nil {
 		return s, err
 	}
+	if s.nothingChosen() && interactive {
+		if err := choose(s, os.Stdin); err != nil {
+			return s, err
+		}
+		if s, err = readSettings(); err != nil {
+			return s, err
+		}
+	}
 	if err := s.checkConnection(); err != nil {
 		return s, err
 	}
+	if s.nothingChosen() {
+		fmt.Println("To choose another way to connect, such as your own domain, run geminipc setup in a terminal.")
+	}
 	if s.connectionMode() == hosted && (s.RelayToken == "" || s.Address == "") {
-		err := s.signInAndSave()
+		err := s.signInAndSave(s.nextRelay())
 		return s, err
 	}
 	if s.Key == "" {
@@ -172,43 +189,80 @@ func loadSettings() (settings, error) {
 
 // signInAndSave reads the settings again after signing in. That can take minutes,
 // and saving the older copy would undo a reset secret or a removed phone.
-func (s *settings) signInAndSave() error {
-	if err := s.signIn(); err != nil {
+func (s *settings) signInAndSave(relay string) error {
+	if err := s.signIn(relay); err != nil {
 		return err
 	}
 	current, err := readSettings()
 	if err != nil {
-		return err
+		return notSaved{err}
 	}
-	before, switched := current.address(), current.connectionMode() != hosted
+	before, left := current.address(), ""
+	switched := current.connectionMode() != hosted || current.nothingChosen() // v1 has an address and a secret, but no sign-in
+	if old := current.lastRelay(); !sameRelay(old, relay) {
+		switched = true
+		if current.RelayToken != "" {
+			left = old
+		}
+	}
 	current.copySignIn(*s)
 	current.Connection, current.MachineID = s.Connection, s.MachineID
+	moved := switched && current.movedFrom(before)
 	if current.Key == "" {
 		current.replaceKey()
 	}
-	moved := switched && current.movedFrom(before)
 	*s = current
 	if err := s.save(); err != nil {
-		return err
+		return notSaved{err}
 	}
 	if moved {
 		fmt.Print(movedNote)
 	}
+	if left != "" {
+		fmt.Printf("\n  This replaces the sign-in at %s. To delete your account there, run geminipc login --relay %s, then geminipc delete-account.\n", left, left)
+	}
 	return nil
+}
+
+// notSaved is a problem after the relay approved the sign-in. The relay may then refuse the sign-in from before.
+type notSaved struct{ error }
+
+func (e notSaved) Unwrap() error { return e.error }
+
+func (e notSaved) Error() string {
+	return "you signed in, but it could not be saved: " + e.error.Error() + "\nTo connect, fix this problem and then run geminipc login again"
 }
 
 func newKey() string { return rand.Text() + rand.Text() }
 
-func loginCmd() error {
+const savedNote = "\n  Saved. Start geminipc, or restart it if it is open."
+
+// loginCmd signs in through relay, or through the usual one when it is "".
+func loginCmd(relay string) error {
 	s, err := readSettings()
 	if err != nil {
 		return err
 	}
-	if err := s.signInAndSave(); err != nil {
+	if env := apiFromEnv(); relay != "" && env != "" && !sameRelay(env, relay) {
+		return errors.New("GEMINIPC_API_URL names another sign-in server than --relay. Remove the variable, then try again")
+	}
+	if relay == "" {
+		relay = s.nextRelay()
+	}
+	if err := login(s, relay); err != nil {
 		return err
 	}
-	fmt.Println("Saved. Start geminipc, or restart it if it is open.")
+	fmt.Println(savedNote)
 	return nil
+}
+
+func login(s settings, relay string) error {
+	before := s
+	err := s.signInAndSave(relay)
+	if err != nil && !errors.As(err, new(notSaved)) && before.address() != "" && !before.nothingChosen() {
+		return fmt.Errorf("%w\nNothing was saved. This computer keeps its address %s", err, visible(before.address()))
+	}
+	return err
 }
 
 func reset() error {
