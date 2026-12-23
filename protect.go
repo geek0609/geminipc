@@ -129,7 +129,7 @@ func resolveSymlinks(clean string) string {
 						if err != nil {
 							dir = filepath.Dir(cur)
 						}
-						if os.IsPathSeparator(target[0]) { // Windows: from the root of the same drive
+						if target != "" && os.IsPathSeparator(target[0]) { // Windows: from the root of the same drive
 							dir = filepath.VolumeName(dir) + `\`
 						}
 						target = filepath.Join(dir, target)
