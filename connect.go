@@ -139,22 +139,36 @@ const (
 	setupFolderName = ".geminipc.json.setup-" // file tools already block everything that starts with .geminipc.json.
 	setupFolderAge  = time.Hour               // longer than a setup can take
 	loginLimit      = 15 * time.Minute        // cloudflared itself gives up after 10
+
+	whereInCloudflare = "At dash.cloudflare.com, DNS records are in your domain under DNS > Records, and tunnels are under Networking > Tunnels"
 )
 
 var (
 	stepLimit = time.Minute
 	undoLimit = 30 * time.Second
 
+	setupFolder = regexp.MustCompile(`^` + regexp.QuoteMeta(setupFolderName) + `[0-9]+$`) // what os.MkdirTemp makes of the name
+
 	notifySignals = signal.Notify
 )
 
 // removeOldSetups deletes what a setup left behind when the computer was turned off, because it can hold a certificate.
-func removeOldSetups() {
-	folders, _ := filepath.Glob(homeFile(setupFolderName + "*"))
-	for _, folder := range folders {
-		if info, err := os.Lstat(folder); err == nil && time.Since(info.ModTime()) > setupFolderAge {
-			_ = os.RemoveAll(folder)
+// A newer folder may belong to a setup that is still running, so it is checked again later.
+func removeOldSetups(age time.Duration) {
+	entries, _ := os.ReadDir(homeFile())
+	again := false
+	for _, e := range entries {
+		if !e.IsDir() || !setupFolder.MatchString(e.Name()) { // a link is not a folder here
+			continue
 		}
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > age {
+			_ = os.RemoveAll(homeFile(e.Name()))
+		} else {
+			again = true
+		}
+	}
+	if again {
+		time.AfterFunc(age, func() { removeOldSetups(age) })
 	}
 }
 
@@ -185,9 +199,10 @@ func setupOwnDomain(address string) error {
 	if err != nil {
 		return err
 	}
-	removeOldSetups()
+	removeOldSetups(setupFolderAge)
 	if s.Own.complete() && s.Own.Address == address && s.connectionMode() != own {
-		return useOwnDomain(*s.Own) // set up before. Running this again repairs it
+		_, err := useOwnDomain(*s.Own) // set up before. Running this again repairs it
+		return err
 	}
 
 	ctx, cancel := context.WithCancelCause(context.Background())
@@ -213,8 +228,9 @@ func setupOwnDomain(address string) error {
 	if err == nil {
 		err = context.Cause(ctx)
 	}
+	var old *ownDomain
 	if err == nil {
-		err = useOwnDomain(made)
+		old, err = useOwnDomain(made)
 	}
 	if err != nil {
 		limit := undoLimit
@@ -225,7 +241,7 @@ func setupOwnDomain(address string) error {
 		}
 		return c.undo(err, s, limit)
 	}
-	if old := s.Own; old.complete() {
+	if old.complete() {
 		var unused []string
 		if old.TunnelID != made.TunnelID {
 			unused = append(unused, "the tunnel "+old.TunnelID)
@@ -234,7 +250,7 @@ func setupOwnDomain(address string) error {
 			unused = append(unused, "the DNS record "+old.Address)
 		}
 		if unused != nil {
-			fmt.Printf("\n  No longer needed. If it is still in Cloudflare, you can delete it there: %s\n", strings.Join(unused, " and "))
+			fmt.Printf("\n  No longer needed. If it is still in Cloudflare, you can delete it there: %s\n  %s.\n", strings.Join(unused, " and "), whereInCloudflare)
 		}
 	}
 	if c.ownCert {
@@ -270,7 +286,7 @@ func (c *domainSetup) prepare(old *ownDomain) (made ownDomain, err error) {
 	if old.complete() {
 		if made.TunnelToken, err = c.tunnelToken(old.TunnelID); err == nil {
 			made.TunnelID = old.TunnelID
-		} else if context.Cause(c.ctx) != nil {
+		} else if context.Cause(c.ctx) != nil || !answered(err.Error()) {
 			return made, err
 		} // else it was deleted, or it is in another account
 	}
@@ -284,6 +300,11 @@ func (c *domainSetup) prepare(old *ownDomain) (made ownDomain, err error) {
 		}
 	}
 	return made, c.addRecord(made.TunnelID)
+}
+
+// answered reports whether an error is Cloudflare's answer, not a problem with reaching it.
+func answered(problem string) bool {
+	return !strings.Contains(problem, "REST request failed") && !strings.Contains(problem, "failed with status 5") && !strings.Contains(problem, errTooLong.Error())
 }
 
 func (c *domainSetup) signIn() error {
@@ -314,6 +335,12 @@ func (c *domainSetup) signIn() error {
 			"  Waiting for Cloudflare...\n", accent("geminipc"), c.address, visible(line))
 		launchBrowser(line)
 	}, "tunnel", "--config", c.config, "login")
+	if _, text, ok := strings.Cut(problem, "Failed to write the certificate"); ok && err != nil {
+		// cloudflared says to copy the certificate into the folder that is deleted now. Only its last line is the reason
+		lines := strings.Split(strings.TrimSpace(text), "\n")
+		return fmt.Errorf("%w\nIf your browser downloaded a file named cert.pem, delete it. It can manage all tunnels of your Cloudflare account",
+			c.explain("the Cloudflare sign-in did not work", lines[len(lines)-1], err))
+	}
 	if err != nil {
 		return c.explain("the Cloudflare sign-in did not work", problem, err)
 	}
@@ -329,7 +356,14 @@ func (c *domainSetup) createTunnel() error {
 	c.name = "geminipc-" + strings.ToLower(rand.Text()[:16]) // before it exists, so that undo can delete it by name
 	out, problem, err := c.manage(c.ctx, stepLimit, "create", "--credentials-file", filepath.Join(c.folder, "t.json"), c.name)
 	if err != nil {
-		return c.explain("Cloudflare did not create a tunnel", problem, err)
+		what := "Cloudflare did not create a tunnel"
+		if strings.Contains(problem, "Create Tunnel API call failed") && answered(problem) {
+			c.name = "" // refused, so there is nothing to delete
+			if c.ownCert {
+				what += ". If the sign-in in " + c.cert + " no longer works, move that file to another folder and run this again"
+			}
+		}
+		return c.explain(what, problem, err)
 	}
 	found := createdTunnel.FindStringSubmatch(out)
 	if found == nil {
@@ -368,7 +402,7 @@ func (c *domainSetup) addRecord(id string) error {
 			c.record = ""
 		}
 		if strings.Contains(problem, "already exists") {
-			return c.explain(c.address+" already has a DNS record. Choose another address, or delete the record in Cloudflare if you don't need it", problem, err)
+			return c.explain(c.address+" already has a DNS record. Choose another address. Or, if you don't need the record, delete it in Cloudflare and run this again. "+whereInCloudflare, problem, err)
 		}
 		return c.explain("Cloudflare did not add "+c.address, problem, err)
 	}
@@ -389,7 +423,7 @@ func (c *domainSetup) addRecord(id string) error {
 
 // undo deletes the tunnel of a failed setup while the certificate is still there, and says what is left.
 func (c *domainSetup) undo(cause error, before settings, limit time.Duration) error {
-	text := cause.Error()
+	text, left := cause.Error(), false
 	if c.name != "" {
 		fmt.Println("  Removing the new tunnel...")
 		which := c.id
@@ -398,13 +432,23 @@ func (c *domainSetup) undo(cause error, before settings, limit time.Duration) er
 		}
 		// not c.ctx, which may have ended. --force is for this new tunnel only
 		_, problem, err := c.manage(context.Background(), limit, "delete", "--force", "--credentials-file", filepath.Join(c.folder, "t.json"), which)
-		if err != nil && !(c.id == "" && strings.Contains(problem, "there should only be 1 non-deleted Tunnel")) {
+		switch {
+		case err == nil:
+		case c.id == "" && strings.Contains(problem, "there should only be 1 non-deleted Tunnel"):
+			left = true // Cloudflare may still be creating it
+			text += "\nIf Cloudflare lists a tunnel " + c.name + ", delete it there"
+		default:
+			left = true
 			text += "\nThe new tunnel " + strings.TrimSpace(c.name+" "+c.id) + " could not be deleted. If Cloudflare lists it, delete it there"
 		}
 	}
 	inUse := before.Own.complete() && before.Own.Address == c.record && before.Own.TunnelID == c.target
 	if c.record != "" && !inUse {
+		left = true
 		text += "\nIf Cloudflare lists a DNS record " + c.record + " that points to " + c.target + ".cfargotunnel.com, delete it. Otherwise that address stays taken"
+	}
+	if left {
+		text += "\n" + whereInCloudflare
 	}
 	if before.address() != "" {
 		return errors.New(text + "\nNothing was saved. This computer keeps its address " + before.address())
@@ -435,8 +479,10 @@ func (c *domainSetup) manage(ctx context.Context, limit time.Duration, args ...s
 	return c.run(ctx, limit, setupEnv(), nil, append([]string{"tunnel", "--config", c.config, "--origincert", c.cert}, args...)...)
 }
 
+var errTooLong = errors.New("cloudflared took too long")
+
 func (c *domainSetup) run(ctx context.Context, limit time.Duration, env []string, onLine func(string), args ...string) (out, problem string, err error) {
-	ctx, cancel := context.WithTimeoutCause(ctx, limit, errors.New("cloudflared took too long"))
+	ctx, cancel := context.WithTimeoutCause(ctx, limit, errTooLong)
 	defer cancel()
 	if ctx.Err() != nil {
 		return "", "", context.Cause(ctx)
@@ -507,17 +553,18 @@ func (c *domainSetup) explain(what, problem string, err error) error {
 	return errors.New(what)
 }
 
-// useOwnDomain reads the settings again, because a Cloudflare sign-in can take minutes.
-func useOwnDomain(made ownDomain) error {
+// useOwnDomain reads the settings again, because a Cloudflare sign-in can take minutes. It returns the own domain it replaces.
+func useOwnDomain(made ownDomain) (old *ownDomain, err error) {
 	s, err := readSettings()
 	if err != nil {
-		return err
+		return nil, err
 	}
+	old = s.Own
 	before := s.address()
 	s.Connection, s.Own = own, &made
 	moved := s.movedFrom(before)
 	if err := s.save(); err != nil {
-		return err
+		return nil, err
 	}
 	fmt.Printf("\n  %s\n  Saved. Start geminipc, or restart it if it is open.\n", styled("1;32", "This computer's address is "+made.Address))
 	if moved {
@@ -526,7 +573,7 @@ func useOwnDomain(made ownDomain) error {
 	if s.RelayToken != "" {
 		fmt.Println("\n  Your Google sign-in is kept. To go back to it, run geminipc login.")
 	}
-	return nil
+	return old, nil
 }
 
 const movedNote = "\n  In Gemini, remove the geminipc app and add it again with the new address. The next start shows the address and the client secret.\n" +

@@ -65,8 +65,8 @@ geminipc setup pc.example.com
 Your browser opens Cloudflare. Sign in and pick the domain. geminipc adds a tunnel and a DNS record for the address to your Cloudflare account, and never overwrites a record that exists. Then run `geminipc` and [connect Gemini](#2-connect-gemini).
 
 - Use a name directly under your domain. Cloudflare's free certificate covers `pc.example.com` but not `pc.home.example.com`.
-- **The sign-in gives geminipc a certificate that can manage all tunnels of your Cloudflare account.** geminipc deletes the file after setup. If cloudflared was already signed in on this computer, geminipc uses that certificate and leaves it in `~/.cloudflared`, where commands from Gemini can read it. Delete it there if you don't need it.
-- To repair the address, for example after you deleted the tunnel, run the same command again.
+- **The sign-in gives geminipc a certificate that can manage all tunnels of your Cloudflare account.** geminipc deletes the file after setup, but Cloudflare keeps accepting copies of it. To cancel it, delete its Cloudflare Tunnel or Argo Tunnel token at Cloudflare under My Profile > API Tokens. If cloudflared was already signed in on this computer, geminipc uses that certificate and leaves it in `~/.cloudflared`, where commands from Gemini can read it. Delete it there if you don't need it.
+- To repair the address, run the same command again. If you deleted the tunnel, first delete the DNS record of the address in Cloudflare too.
 - **To switch**, run `geminipc setup pc.example.com` or `geminipc login`, and restart geminipc. The one you leave is kept, so you can switch back. The address changes, so remove the app in Gemini and add it again. The next start shows the client secret once more. If another computer uses this one, run `geminipc share` and `geminipc add` again. A paired phone only works with the address it was paired with.
 
 ## Use

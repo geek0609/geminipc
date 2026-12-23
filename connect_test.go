@@ -130,7 +130,7 @@ func fakeCloud(folder string, args []string) int {
 		say("Please open the following URL and log in with your Cloudflare account:\n\n%s\n\nLeave cloudflared running to download the cert automatically.", link)
 		hang("login")
 		if fails("login") {
-			say("2026-12-23T10:00:00Z ERR Failed to write the certificate. error=\"Failed to fetch resource\"\nFailed to fetch resource")
+			say("2026-12-23T10:00:00Z ERR Failed to write the certificate.\n\nYour browser will download the certificate instead. You will have to manually\ncopy it to the following path:\n\n%s\n error=\"Failed to fetch resource\"\nFailed to fetch resource", cert)
 			return 1
 		}
 		if fails("login-empty") {
@@ -165,6 +165,10 @@ func fakeCloud(folder string, args []string) int {
 			say("failed to create tunnel: Create Tunnel API call failed: Failed to create tunnel: code: 1000, reason: too many tunnels")
 			return 1
 		}
+		if fails("create-offline") {
+			say("failed to create tunnel: Create Tunnel API call failed: REST request failed: context deadline exceeded")
+			return 1
+		}
 		ids, _ := os.ReadDir(filepath.Join(folder, "tunnels"))
 		id := fmt.Sprintf("%08d-0000-4000-8000-000000000000", len(ids)+len(read("deleted"))+1)
 		write(words[1], "tunnels", id)
@@ -179,6 +183,10 @@ func fakeCloud(folder string, args []string) int {
 		fmt.Printf("Tunnel credentials written to %s. Keep this file secret. To revoke these credentials, delete the tunnel.\n\nCreated tunnel %s with id %s\n", flags["--credentials-file"], words[1], id)
 	case "token":
 		id := find(words[1])
+		if fails("token-offline") {
+			say("REST request failed: dial tcp: no such host")
+			return 1
+		}
 		if fails("token") || read("tunnels", id) == "" {
 			say("2026-12-23T10:00:00Z ERR Could not get the Token for the given Tunnel %s error=\"not found\"\nnot found", id)
 			return 1
@@ -444,9 +452,10 @@ func TestOwnDomainSetupFails(t *testing.T) {
 		steps         string
 		record        string // left at Cloudflare and named in the error
 	}{
-		{"login", "pc.example.com", "Failed to fetch resource", "login", ""},
+		{"login", "pc.example.com", "did not work\n  Failed to fetch resource\nIf your browser downloaded a file named cert.pem, delete it", "login", ""},
 		{"login-empty", "pc.example.com", "did not give a certificate", "login", ""},
-		{"create", "pc.example.com", "too many tunnels", "login create delete", ""},
+		{"create", "pc.example.com", "too many tunnels", "login create", ""},
+		{"create-offline", "pc.example.com", "If Cloudflare lists a tunnel geminipc-", "login create delete", ""},
 		{"create-odd", "pc.example.com", "unexpected answer", "login create delete", ""},
 		{"token", "pc.example.com", "not found", "login create token delete", ""},
 		{"token-odd", "pc.example.com", "unexpected answer", "login create token delete", ""},
@@ -599,6 +608,11 @@ func TestOwnDomainKeepsTheUsersCertificate(t *testing.T) {
 		t.Error(err)
 	}
 	unchanged()
+	c.fail("create") // for example because the certificate was cancelled
+	if _, err := c.setup("pc.example.com"); err == nil || !strings.Contains(err.Error(), "move that file") || strings.Contains(err.Error(), "could not be deleted") || c.steps() != "create" {
+		t.Error(err)
+	}
+	unchanged()
 	c.fail("")
 	if _, err := c.setup("pc.other.org"); err == nil || !strings.Contains(err.Error(), "move "+cert) {
 		t.Error(err)
@@ -645,6 +659,11 @@ func TestOwnDomainSetupAgain(t *testing.T) {
 	if _, err := c.setup("pc.example.com"); err == nil || strings.Contains(err.Error(), "delete it") || c.steps() != "login token route" || len(c.list("tunnels")) != 1 {
 		t.Errorf("%v, tunnels %v", err, c.list("tunnels"))
 	}
+	// Cloudflare can't be reached: that doesn't mean that the tunnel is gone
+	c.fail("token-offline")
+	if _, err := c.setup("pc.example.com"); err == nil || !strings.Contains(err.Error(), "no such host") || c.steps() != "login token" {
+		t.Error(err)
+	}
 	c.fail("")
 
 	// another address
@@ -657,6 +676,18 @@ func TestOwnDomainSetupAgain(t *testing.T) {
 	put(t, filepath.Join(c.folder, "deleted"), "x")
 	if s, out := run("x.example.com", "login token create token route"); s.Own.TunnelID != secondID || s.Own.TunnelToken != fakeToken(secondID) || !strings.Contains(out, "there: the tunnel "+firstID+"\n") {
 		t.Errorf("%+v\n%s", s.Own, out)
+	}
+
+	// a setup in another window finished meanwhile
+	launchBrowser = func(string) {
+		s := savedSettings(t)
+		s.Own = &ownDomain{"y.example.com", "other", "token"}
+		if err := s.save(); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, out := run("x.example.com", "login token route"); !strings.Contains(out, "there: the tunnel other and the DNS record y.example.com\n") {
+		t.Errorf("%s", out)
 	}
 }
 
@@ -848,11 +879,62 @@ func TestOldSetupFoldersAreDeleted(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	removeOldSetups()
-	for path, want := range map[string]bool{old: false, fresh: true, filepath.Join(home, ".cloudflared", "cert.pem"): true} {
+	// the user's own files, also behind links
+	theirs := filepath.Join(home, setupFolderName+"notes")
+	put(t, filepath.Join(theirs, "x"), "x")
+	outside := t.TempDir()
+	put(t, filepath.Join(outside, "x"), "x")
+	link := filepath.Join(home, setupFolderName+"3")
+	for _, path := range []string{link, filepath.Join(old, "link")} {
+		if runtime.GOOS == "windows" {
+			if out, err := exec.Command("cmd", "/c", "mklink", "/J", path, outside).CombinedOutput(); err != nil {
+				t.Fatalf("%v %s", err, out)
+			}
+		} else if err := os.Symlink(outside, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{old, theirs, outside} {
+		if err := os.Chtimes(path, long, long); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(path string, want bool) {
+		t.Helper()
 		if _, err := os.Stat(path); (err == nil) != want {
 			t.Errorf("%s: %v", path, err)
 		}
+	}
+	age := 3 * time.Second
+	removeOldSetups(age)
+	check(old, false)
+	check(fresh, true)
+	time.Sleep(2 * age) // a newer one goes later, while geminipc runs
+	check(fresh, false)
+	for _, path := range []string{filepath.Join(home, ".cloudflared", "cert.pem"), filepath.Join(theirs, "x"), filepath.Join(link, "x"), filepath.Join(outside, "x")} {
+		check(path, true)
+	}
+}
+
+// Characters that mean something in a search pattern must not lead to another folder.
+func TestOldSetupFolderInOddHome(t *testing.T) {
+	base := tempHome(t)
+	home, neighbour := filepath.Join(base, "a[b]"), filepath.Join(base, "ab")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	long := time.Now().Add(-2 * setupFolderAge)
+	for _, folder := range []string{home, neighbour} {
+		put(t, filepath.Join(folder, setupFolderName+"1", "x"), "x")
+		if err := os.Chtimes(filepath.Join(folder, setupFolderName+"1"), long, long); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removeOldSetups(setupFolderAge)
+	if _, err := os.Stat(filepath.Join(home, setupFolderName+"1")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("not deleted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(neighbour, setupFolderName+"1")); err != nil {
+		t.Error("another home folder was changed")
 	}
 }
 

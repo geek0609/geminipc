@@ -160,7 +160,7 @@ func runWithTimers(maxIdle, maxFor time.Duration, skipAsk bool) error {
 		return err
 	}
 	removeOldVersion()
-	removeOldSetups()
+	removeOldSetups(setupFolderAge)
 	go announceUpdate()
 
 	quit := make(chan os.Signal, 1)
