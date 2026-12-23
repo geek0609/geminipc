@@ -179,7 +179,7 @@ To be asked before each call to an MCP server's tools, add `"askInWindow": true`
 
 ### Activity log
 
-What the window shows is also saved in `~/.geminipc.log`, so you can see later what Gemini did. It stays on your computer. At 5 MB it becomes `~/.geminipc.log.1`, which replaces the one before. Secrets that geminipc knows are hidden, but other private text in commands and file names is not. Gemini's file tools can't open the log, though shell commands can. To turn it off, add `"activityLog": false` to `~/.geminipc.json`.
+What the window shows is also saved in `~/.geminipc.log`, so you can see later what Gemini did. Selecting text can pause the window, but not Gemini's work. If too many lines wait, the window skips the oldest and says so, and the file still has them. It stays on your computer. At 5 MB it becomes `~/.geminipc.log.1`, which replaces the one before. Secrets that geminipc knows are hidden, but other private text in commands and file names is not. Gemini's file tools can't open the log, though shell commands can. To turn it off, add `"activityLog": false` to `~/.geminipc.json`.
 
 ### Recovering files
 
@@ -239,7 +239,7 @@ Add paths to the `denyPaths` array in `~/.geminipc.json` to block more. To let G
 - **A download link opens its file or folder for anyone who has it**, for 15 minutes. geminipc tells Gemini to ask you before it creates one, but Gemini decides whether to ask. If you connected Gemini before v2.2.0, reconnect the custom app to get this change.
 - **Google may keep what Gemini reads.** Custom apps need History turned on. [Google says](https://support.google.com/gemini/answer/13594961) human reviewers see some chats, and that it keeps reviewed chats for up to three years, even if you delete them. Don't use geminipc with confidential work, client or regulated data.
 - **The sign-in server stores your email address, Google account ID and computer names.** This, its policy and `geminipc delete-account` only concern the Google sign-in, not your own domain. With [your own relay](#use-your-own-relay), that server stores them instead. geminipc's own server has a [privacy policy](https://api.dsashwin.dpdns.org/privacy) and [terms](https://api.dsashwin.dpdns.org/terms). To delete your data, run `geminipc delete-account`.
-- **If the connection drops**, geminipc keeps running commands going and reconnects by itself.
+- **If the connection drops**, geminipc keeps running commands going and reconnects by itself. Gemini can still get the result of a command that finished meanwhile. If it sends the same command again within 10 minutes, geminipc says once that it already ran, so that it doesn't run twice by accident.
 - **Closing the window** disconnects Gemini and stops its running commands. Programs it opened earlier stay open.
 - **Your main computer's client secret also opens every computer you added to it.** To cut one off, run `geminipc reset` on it.
 - **A project's AGENTS.md is text from its folder**, and Gemini follows it, so add only folders you trust.

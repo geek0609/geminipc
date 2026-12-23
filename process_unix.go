@@ -12,6 +12,7 @@ import (
 )
 
 const shellName = "bash"
+const shellNote = ""
 
 func shell(command string) *exec.Cmd { return exec.Command("bash", "-c", command) }
 
@@ -57,6 +58,7 @@ func stopAll() {
 	for group := range groups {
 		syscall.Kill(-group, syscall.SIGKILL)
 	}
+	flushWindow(exitFlush)
 }
 
 func terminalCapabilities() (interactive, ansi bool) {

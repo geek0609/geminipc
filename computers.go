@@ -123,7 +123,7 @@ func (s *server) names() []string {
 // after a computer is added or removed. This does not probe remote machines.
 func (s *server) listComputers() string {
 	others := s.snapshotOthers()
-	lines := []string{"main: this " + computer + ", using " + shellName + "."}
+	lines := []string{"main: this " + computer + ", using " + shellName + "." + shellNote}
 	for _, name := range slices.Sorted(maps.Keys(others)) {
 		lines = append(lines, name+": "+others[name].About)
 	}
