@@ -111,8 +111,10 @@ func TestUnknownSettingsWarn(t *testing.T) {
 		if changed, err := w.pollOnce(s); !changed || err != nil {
 			t.Error(changed, err)
 		}
+		// the server that can't start says so in the background, which must not land in what the next steps show
+		s.mcpMgr.stopAll()
+		s.mcpMgr.wg.Wait()
 	}))
-	t.Cleanup(func() { s.mcpMgr.stopAll(); s.mcpMgr.wg.Wait() })
 
 	// valid JSON, but \t and \n are a tab and a new line
 	put(t, file, `{"key": "k", "denyPaths": ["C:\temp\new"]}`)
