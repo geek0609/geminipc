@@ -289,21 +289,22 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 			name: "write_file", about: "Create or replace a text file.",
 			required: []string{"path", "content"}, properties: object{"path": path, "content": text("Full new content")},
 			run: func(a arguments) (string, error) {
-				if err := pol.checkPath(a.Path); err != nil {
-					return "", err
-				}
-				if err := os.MkdirAll(filepath.Dir(a.Path), 0o755); err != nil {
-					return "", err
-				}
-				undoID, err := s.undo.write("write", a.Path, strings.NewReader(a.Content), true, nil)
+				target, err := pol.writeTarget(a.Path)
 				if err != nil {
 					return "", err
 				}
-				logf("WRITE %s  (#u%d)", a.Path, undoID)
+				if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+					return "", err
+				}
+				undoID, err := s.undo.write("write", target, strings.NewReader(a.Content), true, nil)
+				if err != nil {
+					return "", err
+				}
+				logf("WRITE %s  (#u%d)", target, undoID)
 				if meta != nil {
 					meta.undoID = undoID
 				}
-				return "Saved", nil
+				return savedIn(a.Path, target), nil
 			},
 		}, {
 			name: "edit_file", about: "Replace one exact piece of text in a file, or apply multiple edits atomically via edits.",
@@ -326,10 +327,15 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				},
 			},
 			run: func(a arguments) (string, error) {
-				if err := pol.checkPath(a.Path); err != nil {
+				path := a.Path
+				var err error
+				if a.Path, err = pol.writeTarget(path); err != nil {
 					return "", err
 				}
-				return editFileWithUndo(a, s.undo, meta)
+				if _, err := editFileWithUndo(a, s.undo, meta); err != nil {
+					return "", err
+				}
+				return savedIn(path, a.Path), nil
 			},
 		}, {
 			name: "trash_file", about: "Move a file or folder to ~/.geminipc-trash instead of permanently deleting it.",
@@ -364,6 +370,13 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 			run:        func(a arguments) (string, error) { return s.openProject(a.Project) },
 		},
 	}
+}
+
+func savedIn(path, target string) string {
+	if path == target {
+		return "Saved"
+	}
+	return "Saved in " + target + ", which this link leads to"
 }
 
 func applyEdits(content string, edits []textEdit, multi bool) (string, error) {

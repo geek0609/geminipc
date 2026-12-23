@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -204,5 +205,155 @@ func TestReadFilePages(t *testing.T) {
 	}
 	if got := read(object{"offset": 3}); got != "last\n[line 3 of 3]" {
 		t.Errorf("%q", got)
+	}
+}
+
+// linkFile makes a symlink to a file, which Windows may not allow.
+func linkFile(t *testing.T, target, path string) {
+	t.Helper()
+	if err := os.Symlink(target, path); err != nil {
+		t.Skip(err)
+	}
+}
+
+func TestWritesThroughLinks(t *testing.T) {
+	tempHome(t)
+	s := startServer(t)
+	dir := t.TempDir()
+	real := filepath.Join(dir, "Real Folder", "Config.TXT")
+	put(t, real, "one two")
+	direct, chain, inside := filepath.Join(dir, "direct"), filepath.Join(dir, "chain"), filepath.Join(dir, "folder", "config")
+	linkFile(t, filepath.Join("Real Folder", "Config.TXT"), direct)
+	linkFile(t, direct, chain)
+	linkFolder(t, filepath.Join(dir, "Real Folder"), filepath.Join(dir, "folder")) // a junction on Windows
+	linkFile(t, "Config.TXT", inside)
+
+	for _, path := range []string{direct, chain, inside} {
+		for tool, args := range map[string]object{
+			"edit_file":  {"path": path, "old_text": "two", "new_text": "2"},
+			"write_file": {"path": path, "content": "one 2"},
+		} {
+			if got := callTool(t, s, tool, args); !strings.HasPrefix(got, "Saved in ") || !strings.HasSuffix(got, "Config.TXT, which this link leads to") {
+				t.Errorf("%s %s: %s", tool, path, got)
+			}
+			check := func(want string) {
+				t.Helper()
+				if data, _ := os.ReadFile(real); string(data) != want {
+					t.Errorf("%s %s: the real file has %q", tool, path, data)
+				}
+				if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+					t.Errorf("%s %s: the link is gone", tool, path)
+				}
+			}
+			check("one 2")
+			if _, err := s.undo.revert(s.undo.list()[0].ID); err != nil {
+				t.Error(err)
+			}
+			check("one two")
+		}
+	}
+
+	// undo changes the file that was edited, not where the link leads by then
+	other := filepath.Join(dir, "other.txt")
+	put(t, other, "one 2")
+	callTool(t, s, "write_file", object{"path": direct, "content": "one 2"})
+	os.Remove(direct)
+	linkFile(t, other, direct)
+	if _, err := s.undo.revert(s.undo.list()[0].ID); err != nil {
+		t.Error(err)
+	}
+	if a, _ := os.ReadFile(real); string(a) != "one two" {
+		t.Errorf("not restored: %q", a)
+	}
+	if b, _ := os.ReadFile(other); string(b) != "one 2" {
+		t.Errorf("undo changed another file: %q", b)
+	}
+}
+
+func TestLinksThatCannotBeWritten(t *testing.T) {
+	home := tempHome(t)
+	s := startServer(t)
+	dir := t.TempDir()
+	blocked, private := filepath.Join(home, ".geminipc.json"), filepath.Join(dir, "private")
+	put(t, blocked, "hidden")
+	put(t, filepath.Join(private, "a.txt"), "hidden")
+	put(t, filepath.Join(home, "sub", "x"), "")
+	s.configureProtection(settings{Key: s.key, DenyPaths: []string{private}})
+	linkFolder(t, home, filepath.Join(dir, "home"))
+
+	links := map[string]string{
+		"settings":             blocked,
+		"through a folder":     filepath.Join(dir, "home", ".geminipc.json"),
+		"denyPaths":            filepath.Join(private, "a.txt"),
+		"relative":             filepath.Join("private", "a.txt"),
+		"missing blocked file": filepath.Join(home, ".cloudflared", "cert.pem"),
+	}
+	n := 0
+	for name, target := range links {
+		n++
+		first, second := filepath.Join(dir, fmt.Sprint("l", n)), filepath.Join(dir, fmt.Sprint("m", n))
+		linkFile(t, target, first)
+		linkFile(t, first, second)
+		for _, path := range []string{first, second} {
+			for _, tool := range []string{"write_file", "edit_file"} {
+				if got := callTool(t, s, tool, object{"path": path, "content": "x", "old_text": "hidden", "new_text": "x"}); got != "Error: "+errPathBlocked.Error() {
+					t.Errorf("%s, %s: %s", name, tool, got)
+				}
+			}
+		}
+	}
+
+	missing, folder, loop := filepath.Join(dir, "to-missing"), filepath.Join(dir, "to-folder"), filepath.Join(dir, "loop")
+	linkFile(t, filepath.Join(dir, "nothing"), missing)
+	linkFile(t, home, folder)
+	linkFile(t, loop, loop)
+	wants := map[string]string{missing: "doesn't exist", folder: "folder", loop: ""}
+	if runtime.GOOS == "windows" {
+		delete(wants, loop) // refused too, but finding out takes many seconds there
+	}
+	for path, want := range wants {
+		for _, tool := range []string{"write_file", "edit_file"} {
+			if got := callTool(t, s, tool, object{"path": path, "content": "x", "old_text": "a", "new_text": "x"}); !strings.HasPrefix(got, "Error: ") || !strings.Contains(got, want) {
+				t.Errorf("%s %s: %s", tool, path, got)
+			}
+		}
+	}
+	if there(filepath.Join(dir, "nothing")) || len(s.undo.list()) != 0 {
+		t.Error("something was written")
+	}
+	for _, path := range []string{blocked, filepath.Join(private, "a.txt")} {
+		if data, _ := os.ReadFile(path); string(data) != "hidden" {
+			t.Errorf("%s was changed", path)
+		}
+	}
+}
+
+// The link changes after the check. The checked file is written, never the new target.
+func TestLinkSwappedBeforeWrite(t *testing.T) {
+	home := tempHome(t)
+	dir := t.TempDir()
+	real, blocked, path := filepath.Join(dir, "real.txt"), filepath.Join(home, ".geminipc.json"), filepath.Join(dir, "link")
+	put(t, real, "one")
+	put(t, blocked, "one")
+	linkFile(t, real, path)
+	target, err := newPathPolicy(nil, nil).writeTarget(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(path)
+	linkFile(t, blocked, path)
+	u := newUndoTape()
+	t.Cleanup(u.cleanup)
+	if _, err := u.write("write", target, strings.NewReader("two"), true, nil); err != nil {
+		t.Fatal(err)
+	}
+	// and a real file that became a link is not followed
+	os.Remove(real)
+	linkFile(t, blocked, real)
+	if _, err := u.write("write", target, strings.NewReader("three"), true, nil); err == nil {
+		t.Error("wrote through a link that came later")
+	}
+	if data, _ := os.ReadFile(blocked); string(data) != "one" {
+		t.Errorf("the settings were changed to %q", data)
 	}
 }

@@ -181,6 +181,12 @@ func resolveJunctions(path string) (string, error) {
 // canonicalPath expands ~, resolves relative paths, symlinks and junctions (even for non-existent
 // targets), strips Windows extended-length prefixes, and lowercases on case-insensitive OSes.
 func canonicalPath(p string) (string, error) {
+	real, err := realPath(p)
+	return normalizeCaseForFS(real), err
+}
+
+// realPath is canonicalPath with upper and lower case as they are, so it can name a file to write.
+func realPath(p string) (string, error) {
 	if p == "" {
 		return "", errors.New("empty path")
 	}
@@ -199,7 +205,7 @@ func canonicalPath(p string) (string, error) {
 			return "", err
 		}
 	}
-	return normalizeCaseForFS(filepath.Clean(resolved)), nil
+	return filepath.Clean(resolved), nil
 }
 
 // pathPolicy enforces hard-denied sensitive paths and user-configured denyPaths.
@@ -347,6 +353,32 @@ func (p *pathPolicy) checkPath(path string) error {
 		return errPathBlocked
 	}
 	return nil
+}
+
+// writeTarget checks path and returns the file to write: the real one when path is a symlink,
+// so that the link stays. Writing to path itself would replace the link, and following it only then
+// could lead somewhere that was not checked. The writer has to refuse links, in case the real file became one.
+func (p *pathPolicy) writeTarget(path string) (string, error) {
+	if err := p.checkPath(path); err != nil {
+		return "", err
+	}
+	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return path, nil // an error, such as for a new file, is for the writer
+	}
+	info, err := os.Stat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "", errors.New("this is a link to a file that doesn't exist. To create that file, use its own path")
+	case err != nil:
+		return "", err
+	case info.IsDir():
+		return "", errors.New("this is a link to a folder, not to a file")
+	}
+	target, err := realPath(path)
+	if err != nil {
+		return "", err
+	}
+	return target, p.checkPath(target) // again, because the link may have changed since the first check
 }
 
 // secretScrubber redacts known static and ephemeral secrets from tool outputs.

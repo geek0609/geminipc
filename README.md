@@ -204,6 +204,8 @@ Built-in file tools block the geminipc settings file, the Cloudflare configurati
 
 Add paths to the `denyPaths` array in `~/.geminipc.json` to block more. To let Gemini use something that is blocked by default, add it to `allowPaths`, for example `"allowPaths": ["~/.ssh/config"]`. `denyPaths` and geminipc's own files stay blocked either way. If you allow one file, the rest of its folder stays hidden, so give Gemini the full path. In this file, write every `\` in a Windows path twice, such as `"C:\\private"`. geminipc shows a warning when it doesn't know a name in the file, for example after a typo.
 
+Writing and editing through a symlink changes the file it leads to and keeps the link. The rules apply to that file.
+
 **Shell commands and imported tools ignore these restrictions.** They can read anything you can.
 
 - **The client secret is the password to your computer.** It is generated locally on your computer and never sent to the sign-in server. Don't share it, or screenshots that show it. If someone may have seen it, run `geminipc reset` and restart geminipc.
