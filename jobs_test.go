@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // shellFor picks the command for this system.
@@ -210,6 +212,62 @@ func TestPutBack(t *testing.T) {
 	lost[1]() // also after it finished
 	if got := callTool(t, s, "check_command", object{"job": 1}); got != "one two\n[exit code 0]" {
 		t.Errorf("%q", got)
+	}
+}
+
+// A batch can hold several calls for one job.
+func TestLostBatchKeepsOrder(t *testing.T) {
+	forgetJobs(t)
+	s := startServer(t)
+	j := &job{id: 1, done: make(chan struct{})}
+	jobsMu.Lock()
+	jobs[1] = j
+	jobsMu.Unlock()
+	t.Cleanup(j.remove) // it has no process to stop
+	j.Write([]byte("one "))
+	ctx, cancel := context.WithCancel(context.Background())
+	check := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_command","arguments":{"job":1,"wait_seconds":%s}}}`
+	body := "[" + fmt.Sprintf(check, "0") + "," + fmt.Sprintf(check, "0.5") + "]"
+	req := httptest.NewRequestWithContext(ctx, "POST", "/mcp", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+s.accessToken())
+	go func() {
+		for {
+			j.mu.Lock()
+			taken := len(j.out) == 0
+			j.mu.Unlock()
+			if taken {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		j.Write([]byte("two "))
+	}()
+	s.mcp(cancelOnWrite{httptest.NewRecorder(), cancel}, req)
+	j.Write([]byte("three"))
+	if out := j.drainOutput(""); out.text != "one two three" || !isLost(j) {
+		t.Errorf("%q", out.text)
+	}
+}
+
+// cancelOnWrite ends the request while its answer is sent.
+type cancelOnWrite struct {
+	*httptest.ResponseRecorder
+	cancel func()
+}
+
+func (w cancelOnWrite) Write(p []byte) (int, error) { w.cancel(); return w.ResponseRecorder.Write(p) }
+
+func TestSecretAtCutOfCommand(t *testing.T) {
+	forgetJobs(t)
+	s := startServer(t)
+	hideInOutput(t, s, "SUPER_SECRET_VALUE")
+	j := &job{id: 1, done: make(chan struct{}), command: strings.Repeat("x", 55) + "SUPER_SECRET_VALUE" + strings.Repeat("é", 20)}
+	close(j.done)
+	j.keep()
+	for _, list := range []string{noJob(), listJobs()} {
+		if strings.Contains(list, "SUPER") || !utf8.ValidString(list) {
+			t.Errorf("%q", list)
+		}
 	}
 }
 

@@ -169,11 +169,9 @@ func startJobWithEnv(command, folder string, extraEnv map[string]string) (*job, 
 }
 
 func jobFirstLine(command string, maxLen int) string {
-	first, _, _ := strings.Cut(command, "\n") // a heredoc would otherwise come back whole
-	if len(first) > maxLen {
-		return first[:maxLen]
-	}
-	return first
+	// secrets first, because half of one is not recognized later
+	first, _, _ := strings.Cut(logScrubber.Load().redact(command), "\n") // a heredoc would otherwise come back whole
+	return utf8Prefix(first, maxLen)
 }
 
 func jobStateSummary(j *job) (running bool, label string) {
