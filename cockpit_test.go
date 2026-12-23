@@ -267,9 +267,12 @@ func TestRecentActivityLedger(t *testing.T) {
 		t.Errorf("empty ledger = %q", got)
 	}
 
-	for i := 1; i <= 30; i++ {
-		callTool(t, s, "run_command", object{"command": fmt.Sprintf("echo item-%d %s", i, secret)})
+	// Starting a shell is slow on Windows. A file that isn't there is recorded the same way, so one command is enough.
+	folder := t.TempDir()
+	for i := 1; i < 30; i++ {
+		callTool(t, s, "read_file", object{"path": filepath.Join(folder, fmt.Sprintf("item-%d %s", i, secret))})
 	}
+	callTool(t, s, "run_command", object{"command": "echo item-30 " + secret})
 	got := callTool(t, s, "recent_activity", object{})
 	if strings.Contains(got, secret) {
 		t.Fatalf("recent_activity leaked secret:\n%s", got)
