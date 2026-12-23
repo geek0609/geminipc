@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -121,4 +122,40 @@ func TestPromptsKeepOtherChanges(t *testing.T) {
 			t.Errorf("%v, %+v", err, s)
 		}
 	})
+
+	t.Run("already added", func(t *testing.T) {
+		tempHome(t)
+		if err := start.save(); err != nil {
+			t.Fatal(err)
+		}
+		err := answer(t, add, func() {
+			s, _ := readSettings()
+			s.Computers["laptop"] = otherComputer{URL: "https://old.example.com/mcp", Token: "old"}
+			s.save()
+		}, [2]string{"other computer: ", laptop.URL + "/mcp token"}, [2]string{"such as laptop: ", "laptop"})
+		if s, _ := readSettings(); err != nil || len(s.Computers) != 3 || s.Computers["laptop"].Token != "token" {
+			t.Errorf("%v, %+v", err, s)
+		}
+	})
+
+	// The user may be editing the file. It must stay as it is, so that nothing in it is lost.
+	for name, tc := range map[string]struct {
+		run     func() error
+		prompts [][2]string
+	}{
+		"add":     {add, [][2]string{{"other computer: ", laptop.URL + "/mcp token"}, {"such as laptop: ", "laptop"}}},
+		"remove":  {remove, [][2]string{{"Name to remove: ", "desktop"}}},
+		"project": {func() error { return addProject(bufio.NewScanner(os.Stdin)) }, [][2]string{{"]: ", "work"}}},
+	} {
+		t.Run("invalid file, "+name, func(t *testing.T) {
+			file := filepath.Join(tempHome(t), ".geminipc.json")
+			if err := start.save(); err != nil {
+				t.Fatal(err)
+			}
+			err := answer(t, tc.run, func() { put(t, file, `{"key": "k",`) }, tc.prompts...)
+			if data, _ := os.ReadFile(file); err == nil || !strings.Contains(err.Error(), "could not read") || string(data) != `{"key": "k",` {
+				t.Errorf("%v: %s", err, data)
+			}
+		})
+	}
 }
