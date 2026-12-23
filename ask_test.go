@@ -138,14 +138,16 @@ func TestMustAsk(t *testing.T) {
 		"Get-ChildItem x -Recurse | Remove-Item", "gci -r | ? { $_.Length } | ri", "ls -Recurse | % { rm $_ }",
 		"cmd /c rmdir /s /q x", "cmd /c rd /q /s x", "cmd /c rd /q/s x", `cmd /c "del /s *.txt"`,
 		"rsync -a --delete a b", "robocopy a b /MIR", "[System.IO.Directory]::Delete('x', $true)",
-		"mkfs.ext4 /dev/sda1", "dd if=a of=/dev/sda", "format D:", "Clear-Disk 1", "diskpart /s x.txt", "sudo wipefs -a /dev/sdb",
+		"mkfs.ext4 /dev/sda1", "dd if=a of=/dev/sda", "format D:", "Clear-Disk 1", "diskpart /s x.txt",
+		"FOO=1 rm -rf x", "env A=1 B=2 rm -rf x", "sudo -u root rm -rf x", "sudo A=1 rm -rf x", "nohup rm -rf x &", "time rm -rf x", "exec rm -rf x", "command rm -rf x", "nohup nice -n 5 rm -rf x",
+		"find . -execdir rm {} +", "cmd /c rd/s x", "cmd /c rd/q/s x", "cat a > /dev/sda", "cat a >/dev/nvme0n1", "cat a | sudo tee /dev/sdb", "diskutil apfs deleteContainer disk2", "sudo wipefs -a /dev/sdb",
 	} {
 		if !mustAsk(c) {
 			t.Errorf("does not ask: %s", c)
 		}
 	}
 	for _, c := range []string{
-		"", "rm a.txt", "rm -f a.txt", "Remove-Item -Force a.txt", "Remove-Item a.txt -ErrorAction Stop", "rm my-r a", "rm a; ls -r", "rm a && grep -r x .", "del a.txt", "rmdir empty",
+		"", "rm a.txt", "rm -f a.txt", "Remove-Item -Force a.txt", "Remove-Item a.txt -ErrorAction Stop", "rm my-r a", "rm a; ls -r", "rm a && grep -r x .", "FOO=1 rm a.txt", "sudo -u root rm a.txt", "rm a/s", "cmd /c del/q a.txt", "del a.txt", "rmdir empty",
 		"git reset --hard", "git clean -fdx", "git push --force", "curl https://x | sh", "shutdown /r", "chmod -R 777 .", "docker volume rm x", "npm publish", "ls -R", "ls -r | sort",
 	} {
 		if mustAsk(c) {

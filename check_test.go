@@ -29,7 +29,7 @@ func TestRiskOf(t *testing.T) {
 		"", "ls -la", "git status", "git rm --cached x", "docker run --rm img", "npm rm x", "git checkout main", "git checkout -b x", "git branch -d old", "git push origin main",
 		"git reset HEAD x", "git clean -n", "git stash", "Get-Process | Format-Table", "go fmt ./...", "npm run format", "curl -o a.zip https://x", "curl https://x | jq .",
 		"chmod +x run.sh", "chmod -r x", "cat model.txt", "type del.txt", "echo farm animals", "dd if=/dev/zero bs=1 count=1", "powershell -ExecutionPolicy Bypass -File x.ps1",
-		"grep -rf patterns .", "reg query HKCU", "cargo build",
+		"grep -rf patterns .", "reg query HKCU", "FOO=1 make", "sudo -u root ls", "env FOO=1 go test ./...", "time go build", "echo x > /dev/null", "ls 2>/dev/null", "cat /dev/sda1", "diskutil list", "command -v git", "xargs -n 1 echo", "cargo build",
 	} {
 		if why := riskOf(c); why != "" {
 			t.Errorf("%s seen as risky: %s", c, why)

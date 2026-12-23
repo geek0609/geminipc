@@ -17,7 +17,10 @@ const (
 
 // atStart matches where a command name can begin, also inside quotes, so that bash -c "rm x" counts
 // while docker run --rm and git rm do not.
-const atStart = "(?:^|[\\n;&|(){\"'`]|(?:^|\\s)(?:then|do|else|env|/c|/k|-exec|(?:sudo|xargs)(?:\\s+-\\S+)*)\\s)\\s*(?:[^\\s\"']*[/\\\\])?"
+const atStart = "(?:^|[\\n;&|(){\"'`]|(?:^|\\s)(?:then|do|else|/c|/k|-exec|-execdir|-ok|-okdir|" + wrapped + ")\\s)\\s*(?:\\w+=\\S*\\s+)*(?:[^\\s\"']*[/\\\\])?"
+
+// wrapped is a program that runs the command after it, with its options, such as sudo -u root.
+const wrapped = `(?:sudo|doas|env|xargs|nohup|time|nice|exec|command|busybox)(?:\s+-\S+(?:\s+[^\s-]\S*)?|\s+\w+=\S*)*`
 
 // risks are commands that are hard to undo. This only makes Gemini look twice: scripts,
 // variables and other programs can do the same things without matching.
@@ -26,8 +29,8 @@ var risks = []struct {
 	pattern *regexp.Regexp
 	ask     *regexp.Regexp // with askInWindow on, the ones that match this as well wait for a key
 }{
-	{"deletes files for good (trash_file can be undone)", risk(atStart + `(?:rm|rmdir|rd|del|erase|ri|unlink|shred|remove-item|clear-content)(?:\.exe)?(?:\s|$)|\bfind\s[^\n;|]*\s-delete\b|\brsync\s[^\n;|]*--delete|\brobocopy\s[^\n;|]*/(?:mir|purge)\b|\[(?:system\.)?io\.(?:file|directory)\]::delete`), wholeFolders},
-	{"erases or changes a disk", risk(atStart + `(?:mkfs\S*|diskpart|fdisk|parted|wipefs|format-volume|clear-disk|initialize-disk|remove-partition|format(?:\.com)?\s+[a-z]:|dd\s[^\n;|]*\bof=|diskutil\s+(?:erase|partition))`), regexp.MustCompile("")},
+	{"deletes files for good (trash_file can be undone)", risk(atStart + `(?:rm|rmdir|rd|del|erase|ri|unlink|shred|remove-item|clear-content)(?:\.exe)?(?:[\s/]|$)|\bfind\s[^\n;|]*\s-delete\b|\brsync\s[^\n;|]*--delete|\brobocopy\s[^\n;|]*/(?:mir|purge)\b|\[(?:system\.)?io\.(?:file|directory)\]::delete`), wholeFolders},
+	{"erases or changes a disk", risk(atStart + `(?:mkfs\S*|diskpart|fdisk|parted|wipefs|format-volume|clear-disk|initialize-disk|remove-partition|format(?:\.com)?\s+[a-z]:|dd\s[^\n;|]*\bof=|diskutil\s+(?:erase|partition|secureerase|zerodisk|reformat|apfs\s+(?:delete|erase)))|(?:>|\btee\s[^\n;|]*)\s*/dev/r?(?:sd|hd|vd|nvme|mmcblk|disk)`), regexp.MustCompile("")},
 	{"discards git work or rewrites history", risk(`\bgit\s[^\n;&|]*(?:\breset\s[^\n;&|]*--hard|\bclean\s[^\n;&|]*(?:-[a-z]*f|--force)|\bcheckout\s(?:[^\n;&|]*\s)?--(?:\s|$)|\bstash\s+(?:drop|clear)\b|\bbranch\s[^\n;&|]*(?-i:-D)\b|\bpush\b[^\n;&|]*(?:--force|--mirror|--delete|\s-f\b|\s\+))`), nil},
 	{"runs code straight from the internet or hidden code", risk(`\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n;]*\|\s*(?:sudo\s+)?(?:(?:ba|z|da)?sh|python3?|node|perl)\b|\b(?:iex|invoke-expression)\b|\bbase64\s[^\n;]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\b(?:powershell|pwsh)(?:\.exe)?\s[^\n;|]*-e(?:c|nc\w*)?\s`), nil},
 	{"restarts the computer or changes system settings", risk(atStart + `(?:shutdown|reboot|poweroff|halt|restart-computer|stop-computer|bcdedit|vssadmin\s+delete|reg(?:\.exe)?\s+(?:delete|import)|netsh\s+advfirewall|ufw\s+disable|set-mppreference)(?:\.exe)?(?:\s|$)`), nil},
@@ -45,7 +48,8 @@ var wholeFolders = risk(
 	atStart + `(?:rm|rmdir|rd|del|erase|ri|remove-item)(?:\.exe)?(?:\s` + args + `)?(?:` +
 		`[\s"'](?:-[dfirv]*r[dfirv]*|--r[a-z]*|[-–—―]r(?:e(?:c(?:u(?:r(?:se?)?)?)?)?)?(?::\S+)?)(?:[\s"');|&]|$)` +
 		`|(?:\s|/[a-z])/s(?:[\s"'/);|&]|$))` +
-		`|\bfind\s[^\n;|]*\s-(?:delete\b|exec\s+(?:\S*/)?rm\s)` +
+		`|` + atStart + `(?:rmdir|rd|del|erase)(?:/[a-z])*/s(?:[\s"'/);|&]|$)` +
+		`|\bfind\s[^\n;|]*\s-(?:delete\b|(?:exec|ok)(?:dir)?\s+(?:\S*/)?rm\s)` +
 		`|\b(?:get-childitem|gci|dir|ls)(?:\s` + args + `)?\s[-–—―]r(?:e(?:c(?:u(?:r(?:se?)?)?)?)?)?\s[^\n;]*\|(?:[^\n;]*[\s|{(])?(?:rm|rmdir|rd|del|erase|ri|remove-item)\b` +
 		`|\brsync\s[^\n;|]*--delete|\brobocopy\s[^\n;|]*/(?:mir|purge)\b|\[(?:system\.)?io\.directory\]::delete`)
 
