@@ -22,7 +22,7 @@ var outMu sync.Mutex
 var window struct {
 	wake    chan struct{} // nil until startWindow: then writes go out directly
 	items   []windowItem
-	lines   int // in items that can be dropped
+	lines   int // in log items
 	bytes   int // the same
 	dropped int // lines, not reported yet
 	title   *string
@@ -41,7 +41,7 @@ type windowItem struct {
 	after func()       // called without locks when the text is on the screen
 }
 
-func (i windowItem) canDrop() bool { return i.log || i.stale != nil && i.stale.Load() }
+func (i windowItem) isStale() bool { return i.stale != nil && i.stale.Load() }
 
 // startWindow lets writes return at once from now on.
 func startWindow() {
@@ -80,7 +80,7 @@ func writeWindow(wake chan struct{}) {
 			if dropped > 0 {
 				_, _ = os.Stdout.WriteString(droppedNote(dropped))
 			}
-			if item.stale != nil && item.stale.Load() {
+			if item.isStale() {
 				continue
 			}
 			if item.text != "" {
@@ -111,7 +111,8 @@ func queueWindow(item windowItem) {
 		}
 		return
 	}
-	window.items = append(window.items, item)
+	// questions that ended would otherwise pile up while the window is blocked
+	window.items = append(slices.DeleteFunc(window.items, windowItem.isStale), item)
 	if item.log {
 		window.lines += strings.Count(item.text, "\n")
 		window.bytes += len(item.text)
@@ -119,16 +120,14 @@ func queueWindow(item windowItem) {
 	// the newest item always stays
 	for i := 0; i < len(window.items)-1 && (window.lines > maxWindowLines || window.bytes > maxWindowBytes); {
 		old := window.items[i]
-		if !old.canDrop() {
+		if !old.log {
 			i++
 			continue
 		}
-		if old.log {
-			lines := strings.Count(old.text, "\n")
-			window.lines -= lines
-			window.bytes -= len(old.text)
-			window.dropped += lines
-		}
+		lines := strings.Count(old.text, "\n")
+		window.lines -= lines
+		window.bytes -= len(old.text)
+		window.dropped += lines
 		window.items = slices.Delete(window.items, i, i+1)
 	}
 	wakeWindow()

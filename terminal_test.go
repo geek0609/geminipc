@@ -160,9 +160,36 @@ func TestLogsWaitingForPrompt(t *testing.T) {
 	}
 }
 
-func TestPromptWaitsForWindow(t *testing.T) {
-	s := startServer(t)
+func TestEndedQuestionsLeaveQueue(t *testing.T) {
+	s := askingServer(t)
 	resume := stopWindow(t)
+	eventually(t, "the blocked write", func() bool { outMu.Lock(); defer outMu.Unlock(); return len(window.items) == 0 })
+	for range 50 {
+		q := &question{kind: askCommand, text: strings.Repeat("?", 1000), done: make(chan error, 1)}
+		s.cockpit.logMu.Lock()
+		s.cockpit.questions = append(s.cockpit.questions, q)
+		s.cockpit.showQuestion()
+		s.cockpit.settle(q, errAskNoAnswer)
+		s.cockpit.logMu.Unlock()
+	}
+	outMu.Lock()
+	n := len(window.items)
+	outMu.Unlock()
+	if n > 1 {
+		t.Errorf("%d ended questions wait for the window", n)
+	}
+	if text := resume(); strings.Contains(text, "?") {
+		t.Errorf("an ended question was shown: %.100q", text)
+	}
+}
+
+func TestPromptWaitsForWindow(t *testing.T) {
+	setWaits(t, askWait, 50*time.Millisecond, maxWait)
+	s := startServer(t)
+	keys := make(chan byte, 10)
+	s.cockpit.term = &fakeTerminal{keys: keys}
+	resume := stopWindow(t)
+	keys <- '\n' // typed before the prompt can be seen
 	line := make(chan string, 1)
 	go func() { line <- s.cockpit.readPromptLine("Undo # ", bufio.NewReader(strings.NewReader("\n"))) }()
 	select {
@@ -174,4 +201,7 @@ func TestPromptWaitsForWindow(t *testing.T) {
 		t.Errorf("%q", text)
 	}
 	<-line
+	if len(keys) != 0 {
+		t.Error("a key from before the prompt was visible counts")
+	}
 }

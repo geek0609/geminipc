@@ -213,10 +213,10 @@ func runWithTimers(maxIdle, maxFor time.Duration, skipAsk bool) error {
 				var displayErr error
 				showSecret, displayErr = set.takeSecret()
 				if displayErr != nil {
-					fmt.Fprintln(os.Stderr, "Could not save setup progress. Client secret hidden.", displayErr)
+					logf("Could not save setup progress. Client secret hidden. %v", displayErr)
 				}
 			} else if set.SecretPending {
-				fmt.Println("Run geminipc in a terminal to see your new client secret.")
+				writeStdout("Run geminipc in a terminal to see your new client secret.\n")
 			}
 			account := set.Email
 			if srv.mode != hosted {

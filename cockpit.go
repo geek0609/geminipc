@@ -217,7 +217,12 @@ func (c *cockpitState) startInteractive(term rawTerminal) error {
 
 func (c *cockpitState) readPromptLine(prompt string, r *bufio.Reader) string {
 	writeStdout(prompt)
-	flushWindow(0) // an answer counts only for something the user can see
+	began := time.Now()
+	flushWindow(0)
+	// the window was blocked, so what was typed meanwhile is not an answer to something the user could see
+	if c.term != nil && time.Since(began) > askQuiet {
+		_ = c.term.flushKeys()
+	}
 	line, _ := r.ReadString('\n')
 	return strings.TrimSpace(line)
 }
