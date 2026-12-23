@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -127,5 +130,79 @@ func TestFileToolsNeedAFile(t *testing.T) {
 		if got := callTool(t, s, tool, object{"path": t.TempDir(), "old_text": "a", "new_text": "b"}); !strings.Contains(got, "folder") {
 			t.Errorf("%s: %s", tool, got)
 		}
+	}
+}
+
+func TestReadFilePages(t *testing.T) {
+	tempHome(t)
+	s := startServer(t)
+	file := filepath.Join(t.TempDir(), "long.txt")
+	var all strings.Builder
+	for i := 1; i <= 5000; i++ {
+		fmt.Fprintf(&all, "line %d é%s\n", i, strings.Repeat("x", i%30))
+	}
+	put(t, file, all.String())
+	read := func(args object) string {
+		args["path"] = file
+		return callTool(t, s, "read_file", args)
+	}
+
+	// following the notes gives every line once
+	footer := regexp.MustCompile(`\n\[lines (\d+)-(\d+) of 5000(?:\. Use offset (\d+) to go on)?\]$`)
+	var joined strings.Builder
+	pages := 0
+	for next := "1"; next != ""; pages++ {
+		offset, _ := strconv.Atoi(next)
+		got := read(object{"offset": offset})
+		m := footer.FindStringSubmatchIndex(got)
+		if m == nil || pages > 20 || len(got) > shortenLimit+100 {
+			t.Fatalf("page %d, %d bytes: %q", pages, len(got), got[max(0, len(got)-100):])
+		}
+		if from := got[m[2]:m[3]]; from != next {
+			t.Errorf("starts at %s, not %s", from, next)
+		}
+		joined.WriteString(got[:m[0]] + "\n")
+		next = ""
+		if m[6] >= 0 {
+			next = got[m[6]:m[7]]
+		}
+	}
+	if joined.String() != all.String() || pages < 4 {
+		t.Errorf("%d pages don't make up the file", pages)
+	}
+
+	put(t, file, "one\ntwo\nthree\nfour\n")
+	for _, c := range []struct {
+		args object
+		want string
+	}{
+		{object{}, "one\ntwo\nthree\nfour\n"},
+		{object{"offset": 2, "limit": 2}, "two\nthree\n[lines 2-3 of 4. Use offset 4 to go on]"},
+		{object{"limit": 1}, "one\n[line 1 of 4. Use offset 2 to go on]"},
+		{object{"offset": 3, "limit": 1e18}, "three\nfour\n[lines 3-4 of 4]"},
+		{object{"offset": -3, "limit": 2}, "two\nthree\n[lines 2-3 of 4. Use offset 4 to go on]"},
+		{object{"offset": -2}, "three\nfour"},
+		{object{"offset": 5}, "[offset 5 is past the end. The last line is 4]"},
+	} {
+		if got := read(c.args); got != c.want {
+			t.Errorf("%v: %q", c.args, got)
+		}
+	}
+	put(t, file, "")
+	if got := read(object{"offset": 1}); got != "[this file is empty]" {
+		t.Errorf("empty: %q", got)
+	}
+
+	// a line that doesn't fit on a page, cut between two characters
+	put(t, file, "short\n"+strings.Repeat("é", 20000)+"END\nlast")
+	if got := read(object{"offset": 1}); got != "short\n[line 1 of 3. Use offset 2 to go on]" {
+		t.Errorf("%.200q", got)
+	}
+	want := strings.Repeat("é", 12000) + "\n[line 2 of 3. Use offset 3 to go on. Only the first 24000 of its 40003 bytes fit here, so use run_command for the rest of it]"
+	if got := read(object{"offset": 2}); got != want {
+		t.Errorf("%.100q ... %q", got, got[max(0, len(got)-200):])
+	}
+	if got := read(object{"offset": 3}); got != "last\n[line 3 of 3]" {
+		t.Errorf("%q", got)
 	}
 }

@@ -249,7 +249,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				return formatted, nil
 			},
 		}, {
-			name: "read_file", about: "Read a text file (or extract text from .docx, .xlsx, .pptx). Use a negative offset to tail the end.", readOnly: true,
+			name: "read_file", about: "Read a text file (or extract text from .docx, .xlsx, .pptx). Page through a long file with offset. Use a negative offset to tail the end.", readOnly: true,
 			required: []string{"path"}, properties: object{"path": path, "offset": number("First line from 1, or negative to read from the end"), "limit": number("Number of lines")},
 			run: func(a arguments) (string, error) {
 				if err := pol.checkPath(a.Path); err != nil {
@@ -616,31 +616,57 @@ func readFile(path string, offset, limit int) (string, error) {
 		}
 		text = string(data)
 	}
-	startLine := max(offset, 1)
-	if offset < 0 {
-		lines := strings.Split(text, "\n")
-		if len(lines) > 0 && lines[len(lines)-1] == "" {
-			lines = lines[:len(lines)-1]
-		}
-		start := max(len(lines)+offset, 0)
-		startLine = start + 1
-		lines = lines[start:]
-		if limit > 0 {
-			lines = lines[:min(limit, len(lines))]
-		}
-		text = strings.Join(lines, "\n")
-	} else if offset > 1 || limit > 0 {
-		lines := strings.Split(text, "\n")
-		lines = lines[min(max(offset-1, 0), len(lines)):]
-		if limit > 0 {
-			lines = lines[:min(limit, len(lines))]
-		}
-		text = strings.Join(lines, "\n")
+	if offset == 0 && limit <= 0 && len(text) <= shortenLimit {
+		return text, nil
 	}
+	lines := strings.Split(text, "\n")
+	if lines[len(lines)-1] == "" { // after the last line, not one of its own
+		lines = lines[:len(lines)-1]
+	}
+	start := max(offset-1, 0)
+	if offset < 0 {
+		start = max(len(lines)+offset, 0)
+	}
+	if offset > 0 || limit > 0 {
+		return readPage(lines, start, limit), nil
+	}
+	text = strings.Join(lines[start:], "\n")
 	cut := shorten(text)
 	// paging is by line, so say where the cut part starts, unless it starts inside the first line
 	if n := strings.Count(utf8Prefix(text, shortenHalf), "\n"); cut != text && n > 0 {
-		cut += fmt.Sprintf("\n[to read the cut part, use offset %d]", startLine+n)
+		cut += fmt.Sprintf("\n[to read the cut part, use offset %d]", start+1+n)
 	}
 	return cut, nil
+}
+
+// readPage gives whole lines from start on, as many as fit, and says which ones they are.
+func readPage(lines []string, start, limit int) string {
+	switch {
+	case len(lines) == 0:
+		return "[this file is empty]"
+	case start >= len(lines):
+		return fmt.Sprintf("[offset %d is past the end. The last line is %d]", start+1, len(lines))
+	}
+	rest := lines[start:]
+	if limit > 0 {
+		rest = rest[:min(limit, len(rest))]
+	}
+	n, size := 1, len(rest[0])
+	for n < len(rest) && size+1+len(rest[n]) <= shortenLimit {
+		size += 1 + len(rest[n])
+		n++
+	}
+	page, end := strings.Join(rest[:n], "\n"), start+n
+	where := fmt.Sprintf("lines %d-%d of %d", start+1, end, len(lines))
+	if n == 1 {
+		where = fmt.Sprintf("line %d of %d", end, len(lines))
+	}
+	if end < len(lines) {
+		where += fmt.Sprintf(". Use offset %d to go on", end+1)
+	}
+	if size > shortenLimit { // only a single line can be that long
+		page = utf8Prefix(page, shortenLimit)
+		where += fmt.Sprintf(". Only the first %d of its %d bytes fit here, so use run_command for the rest of it", len(page), size)
+	}
+	return page + "\n[" + where + "]"
 }

@@ -194,7 +194,7 @@ func TestReadFileNegativeOffset(t *testing.T) {
 	if got := callTool(t, s, "read_file", object{"path": noNL, "offset": -2}); got != "l4\nl5" {
 		t.Errorf("tail without trailing newline = %q, want %q", got, "l4\nl5")
 	}
-	if got := callTool(t, s, "read_file", object{"path": withNL, "offset": -3, "limit": 2}); got != "l3\nl4" {
+	if got := callTool(t, s, "read_file", object{"path": withNL, "offset": -3, "limit": 2}); got != "l3\nl4\n[lines 3-4 of 5. Use offset 5 to go on]" {
 		t.Errorf("tail with limit = %q, want %q", got, "l3\nl4")
 	}
 	if got := callTool(t, s, "read_file", object{"path": withNL, "offset": -100}); got != "l1\nl2\nl3\nl4\nl5" {

@@ -228,7 +228,7 @@ func TestTools(t *testing.T) {
 		{"read_file", object{"path": filepath.Join(home, "tilde.txt")}, "in home"},
 		{"write_file", object{"path": long, "content": strings.Repeat("line\n", 10000)}, "Saved"},
 		{"read_file", object{"path": long}, "\n[to read the cut part, use offset 2401]"},
-		{"read_file", object{"path": long, "offset": 500.0}, "\n[to read the cut part, use offset 2900]"},
+		{"read_file", object{"path": long, "offset": 500.0}, "\n[lines 500-5299 of 10000. Use offset 5300 to go on]"},
 		{"write_file", object{"path": oneline, "content": strings.Repeat("x", 30000)}, "Saved"},
 		{"read_file", object{"path": oneline}, "x\n[... 6000 bytes cut ...]\nx"},
 		{"list_files", object{"path": filepath.Dir(file)}, "a b.txt\t11"},
