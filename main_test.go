@@ -533,7 +533,7 @@ func TestComputerChoice(t *testing.T) {
 			t.Error("missing list_computers")
 		}
 	}
-	main := "main: this " + computer + ", using " + shellName + "."
+	main := "main: this " + computer + ", using " + shellName + "." + shellNote
 	if got := callTool(t, alone, "list_computers", object{}); got != main {
 		t.Errorf("unexpected local list: %s", got)
 	}
@@ -574,7 +574,7 @@ func TestAddComputer(t *testing.T) {
 	}))
 	t.Cleanup(hidden.Close)
 	for c, want := range map[otherComputer]string{
-		{URL: other.base + "/mcp", Token: other.accessToken()}: "Run a " + shellName + " command on the " + computer + ".",
+		{URL: other.base + "/mcp", Token: other.accessToken()}: "Run a " + shellName + " command on the " + computer + "." + shellNote,
 		{URL: other.base + "/mcp", Token: "1.x"}:               "Error: laptop refused the token",
 		{URL: hidden.URL, Token: "1.x"}:                        "Error: laptop answered, but not as geminipc does",
 		{URL: hidden.URL + "/vs", Token: "1.x"}:                "Error: laptop answered, but not as geminipc does",

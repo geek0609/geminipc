@@ -45,6 +45,7 @@ go test ./...     # add -race on Linux or macOS; CI does
 - Never hold the locks of two subsystems at once. Copy what you need and unlock. `logMu` is always taken last.
 - Selecting text in the classic Windows console blocks every write to it. After `startWindow`, write only with `writeStdout` or `logf`, which return at once, so that tools never wait for the window.
 - `os.Exit` skips `defer`, so the terminal is restored in `stopAll`.
+- In PowerShell, `Get-Content` may only read UTF-8 by default where nothing writes with `Set-Content`'s old default, or `(gc f) | sc f` loses text. See `readsAsUTF8`.
 - Commands have no terminal on purpose, so that ones that ask a question fail instead of hanging.
 
 ## Releasing

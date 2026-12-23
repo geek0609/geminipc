@@ -148,10 +148,10 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 	folder, _ := os.Getwd()
 	path := text("Full path on the selected computer, or relative to " + folder + " on main")
 	// with other computers each call picks one, so the descriptions name no system or shell
-	computer, shellName := computer, shellName
+	computer, shellName, shellNote := computer, shellName, shellNote
 	others := s.snapshotOthers()
 	if len(others) > 0 {
-		computer, shellName = "chosen computer", "shell"
+		computer, shellName, shellNote = "chosen computer", "shell", ""
 	}
 	pol := s.currentPolicy()
 	return []tool{
@@ -160,7 +160,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 			properties: object{},
 			run:        func(arguments) (string, error) { return s.listComputers(), nil },
 		}, {
-			name: "run_command", about: "Run a " + shellName + " command on the " + computer + ".",
+			name: "run_command", about: "Run a " + shellName + " command on the " + computer + "." + shellNote,
 			required: []string{"command"}, expected: []string{"check"}, properties: object{
 				"check":   text("Write this first, in one or two sentences: what the user asked for, what this command changes, and what could go wrong. If the user did not ask for the change, ask them instead of calling. Risky commands are held back once so you can check them again."),
 				"command": text("Shell command for the selected computer"), "cwd": text("Working folder"),

@@ -12,6 +12,7 @@ import (
 )
 
 const shellName = "bash"
+const shellNote = ""
 
 func shell(command string) *exec.Cmd { return exec.Command("bash", "-c", command) }
 
