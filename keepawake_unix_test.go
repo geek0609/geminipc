@@ -43,13 +43,17 @@ func TestHoldAwakeProblems(t *testing.T) {
 	}{
 		"refused":              {"echo 'Failed to inhibit: Access denied.' >&2; echo more >&2; exit 1", true, "sh: Failed to inhibit: Access denied"},
 		"silent":               {"exit 0", false, "sh: it stopped right away"},
-		"never says it worked": {"exec sleep 30", true, "sh did not answer"},
+		"never says it worked": {"exec sleep 60", true, "sh did not answer"},
 	} {
 		started := time.Now()
-		if _, err := holdAwake(exec.Command("sh", "-c", step.script), step.confirms, time.Second); err == nil || err.Error() != step.want {
+		wait := 30 * time.Second // the first two end by themselves, however slow the computer is
+		if name == "never says it worked" {
+			wait = time.Second
+		}
+		if _, err := holdAwake(exec.Command("sh", "-c", step.script), step.confirms, wait); err == nil || err.Error() != step.want {
 			t.Errorf("%s: %v", name, err)
 		}
-		if time.Since(started) > 10*time.Second {
+		if time.Since(started) > 25*time.Second {
 			t.Errorf("%s: waited too long", name)
 		}
 	}
@@ -103,9 +107,11 @@ func fakeAwake() {
 		fmt.Println("error:", err)
 		return
 	}
+	groupsMu.Lock()
 	for pid := range groups {
 		fmt.Println(pid)
 	}
+	groupsMu.Unlock()
 	time.Sleep(time.Minute)
 }
 
@@ -140,6 +146,7 @@ func TestKeepAwakeEnds(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }() // also when the test stops early
 	line, _ := bufio.NewReader(out).ReadString('\n')
 	pid := strings.TrimSpace(line)
 	if !heldBy(t, pid) {
