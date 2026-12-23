@@ -27,6 +27,7 @@ go test ./...     # add -race on Linux or macOS; CI does
 - Every built-in tool that takes a path checks `pathPolicy`, and links check it again when they are used. Moving a folder counts as access to everything in it.
 - `readOnly: true` means Gemini may run the tool without asking the user, and read-only mode allows it. Use it only for tools that change nothing and run nothing. Add `asks: true` when Gemini should ask anyway, as for `download_link`, which makes a file public.
 - A relay token goes only to the relay that gave it out. Get that address from `tokenRelay`, not `apiBase`.
+- Open a relay's sign-in page only if it has the relay's own origin (`signInPage`), because the system opens any kind of link.
 - Never put a token on a command line, in the log or in an error. Never follow redirects with a token.
 - With an own domain, geminipc never contacts the relay. Only `login`, `logout` and `delete-account` do, for a sign-in that is still saved.
 - A Cloudflare certificate can manage every tunnel of the account. Keep geminipc's own one in the setup folder and delete it with it. Never write to `~/.cloudflared`, and never pass `--overwrite-dns`.

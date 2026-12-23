@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -34,7 +36,7 @@ var (
 	sleepPoll     = time.Sleep
 )
 
-// apiBase is the relay for a new sign-in. Requests with a relay token go to tokenRelay instead.
+// apiBase is the relay when none is saved. Requests with a relay token go to tokenRelay instead.
 func apiBase() string {
 	if v := apiFromEnv(); v != "" {
 		return v
@@ -49,9 +51,11 @@ func apiFromEnv() string {
 var errOtherRelay = errors.New("GEMINIPC_API_URL names another sign-in server than the one this computer is signed in to. " +
 	"Remove the variable to keep this sign-in, or run geminipc login to sign in to the other server")
 
+func (s *settings) savedRelay() string { return strings.TrimRight(strings.TrimSpace(s.RelayURL), "/") }
+
 // tokenRelay returns the relay that gave out this sign-in's token. No other relay may get the token.
 func (s *settings) tokenRelay() (string, error) {
-	saved := strings.TrimRight(strings.TrimSpace(s.RelayURL), "/")
+	saved := s.savedRelay()
 	if saved == "" {
 		return apiBase(), nil // signed in before it was saved
 	}
@@ -61,19 +65,74 @@ func (s *settings) tokenRelay() (string, error) {
 	return saved, nil
 }
 
+// nextRelay is where a sign-in without --relay goes: to the same relay as before,
+// so that signing in again does not move someone from their own relay to geminipc's.
+func (s *settings) nextRelay() string {
+	if apiFromEnv() == "" {
+		return s.lastRelay()
+	}
+	return apiBase()
+}
+
+// lastRelay is the relay that the saved sign-in belongs to, as in tokenRelay.
+func (s *settings) lastRelay() string {
+	if saved := s.savedRelay(); saved != "" {
+		return saved
+	}
+	return apiBase()
+}
+
 func sameRelay(a, b string) bool {
 	plain := func(address string) string {
 		u, err := url.Parse(address)
 		if err != nil {
 			return address
 		}
-		u.Host = strings.ToLower(u.Host)
-		if port := map[string]string{"https": ":443", "http": ":80"}[u.Scheme]; port != "" {
-			u.Host = strings.TrimSuffix(u.Host, port)
-		}
+		u.Host = plainHost(u)
 		return u.String()
 	}
 	return plain(a) == plain(b)
+}
+
+func plainHost(u *url.URL) string {
+	host := strings.ToLower(u.Host)
+	if port := map[string]string{"https": ":443", "http": ":80"}[u.Scheme]; port != "" {
+		host = strings.TrimSuffix(host, port)
+	}
+	return host
+}
+
+var relayHost = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+
+// checkRelay accepts only a plain origin, and returns it in one spelling.
+func checkRelay(text string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(text))
+	if err != nil || u.Host == "" || u.User != nil || strings.TrimPrefix(u.Path, "/") != "" || strings.ContainsAny(text, "?#") {
+		return "", errors.New("enter only the address of the relay, such as https://api.example.com")
+	}
+	name := strings.ToLower(u.Hostname())
+	ip := net.ParseIP(name)
+	if ip == nil && !relayHost.MatchString(name) {
+		return "", errors.New("the relay's address has an unusual name. Enter one such as https://api.example.com")
+	}
+	local := name == "localhost" || ip != nil && ip.IsLoopback()
+	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
+		return "", errors.New("the relay's address must start with https://. Only a relay on this computer may use http://")
+	}
+	return u.Scheme + "://" + strings.TrimSuffix(plainHost(u), ":"), nil
+}
+
+// signInPage returns a relay's sign-in page as the system may open it. Any other address could start another program.
+func signInPage(relay, page string) (string, error) {
+	r, err := url.Parse(relay)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(page)
+	if err != nil || u.User != nil || u.Host == "" || u.Scheme != r.Scheme || plainHost(u) != plainHost(r) {
+		return "", fmt.Errorf("the sign-in server %s gave a sign-in page with another address, so it was not opened. If you run this server, check its API_BASE_URL", relay)
+	}
+	return u.String(), nil
 }
 
 type relayError struct {
@@ -130,7 +189,7 @@ func relayPost(relay, path, bearer string, payload, out any) (int, time.Duration
 		_ = json.Unmarshal(raw, &errBody)
 		return resp.StatusCode, retryAfter, relayError{
 			Status:     resp.StatusCode,
-			Message:    errBody.Error,
+			Message:    visible(errBody.Error),
 			RetryAfter: retryAfter,
 		}
 	}
@@ -143,7 +202,7 @@ func relayPost(relay, path, bearer string, payload, out any) (int, time.Duration
 }
 
 // signIn authenticates this computer with Google through the relay and provisions its deterministic subdomain.
-func (s *settings) signIn() error {
+func (s *settings) signIn(relay string) error {
 	if s.MachineID == "" {
 		s.MachineID = strings.ToLower(rand.Text())
 	}
@@ -151,7 +210,6 @@ func (s *settings) signIn() error {
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 	label, _ := os.Hostname()
-	relay := apiBase()
 
 	var started struct {
 		LoginID      string `json:"login_id"`
@@ -171,6 +229,10 @@ func (s *settings) signIn() error {
 	if started.LoginID == "" || started.AuthURL == "" {
 		return errors.New("sign-in server returned an incomplete login session")
 	}
+	page, err := signInPage(relay, started.AuthURL)
+	if err != nil {
+		return err
+	}
 	if started.ExpiresIn <= 0 {
 		started.ExpiresIn = 600
 	}
@@ -178,12 +240,17 @@ func (s *settings) signIn() error {
 		started.PollInterval = 2
 	}
 
-	fmt.Printf("\n  %s   Google sign-in\n\n"+
+	fmt.Printf("\n  %s   Google sign-in\n\n", accent("geminipc"))
+	if !sameRelay(relay, relayURL) {
+		fmt.Printf("  Sign-in server       %s\n"+
+			"  To use geminipc's own server instead, press Ctrl+C and run geminipc login --relay %s\n\n", relay, relayURL)
+	}
+	fmt.Printf(
 		"  Verification code    %s\n"+
-		"  Approve only if your browser shows this code.\n\n"+
-		"  If the browser didn't open, follow this link\n  %s\n\n"+
-		"  Waiting for approval...\n", accent("geminipc"), styled("1;7", " "+visible(started.UserCode)+" "), started.AuthURL)
-	launchBrowser(started.AuthURL)
+			"  Approve only if your browser shows this code.\n\n"+
+			"  If the browser didn't open, follow this link\n  %s\n\n"+
+			"  Waiting for approval...\n", styled("1;7", " "+visible(started.UserCode)+" "), visible(page))
+	launchBrowser(page)
 
 	deadline := time.Now().Add(time.Duration(started.ExpiresIn) * time.Second)
 	wait := time.Duration(started.PollInterval) * time.Second
@@ -266,9 +333,10 @@ func fetchTunnel(s *settings, recover bool) (hostname, token string, err error) 
 	if resp.Hostname == "" || resp.TunnelToken == "" {
 		return "", "", errors.New("sign-in server returned an empty tunnel token")
 	}
-	changed := s.Address != resp.Hostname || s.TunnelToken != resp.TunnelToken || (resp.Email != "" && s.Email != resp.Email)
+	changed := s.Address != resp.Hostname || s.TunnelToken != resp.TunnelToken || (resp.Email != "" && s.Email != resp.Email) || s.RelayURL == ""
 	s.Address = resp.Hostname
 	s.TunnelToken = resp.TunnelToken
+	s.RelayURL = relay // it knows the token. Sign-ins up to v2.2.1 don't say where they belong
 	if resp.Email != "" {
 		s.Email = resp.Email
 	}
@@ -294,7 +362,7 @@ func (s *settings) saveTunnel() error {
 	if err := s.compareSignIn(current); err != nil {
 		return err
 	}
-	current.Address, current.Email, current.TunnelToken = s.Address, s.Email, s.TunnelToken
+	current.Address, current.Email, current.TunnelToken, current.RelayURL = s.Address, s.Email, s.TunnelToken, s.RelayURL
 	return current.save()
 }
 
@@ -340,6 +408,15 @@ func (s *settings) copySignIn(from settings) {
 	s.Address, s.Email, s.RelayToken, s.TunnelToken, s.RelayURL = from.Address, from.Email, from.RelayToken, from.TunnelToken, from.RelayURL
 }
 
+// forgetSignIn removes the sign-in. After one at the user's own relay, the next start
+// must not go to another relay by itself, so the user has to choose again.
+func (s *settings) forgetSignIn() {
+	if s.connectionMode() == hosted && !sameRelay(s.lastRelay(), apiBase()) {
+		s.Connection = unset
+	}
+	s.copySignIn(settings{})
+}
+
 // logout revokes this computer on the relay (deleting its tunnel and DNS record) and clears local sign-in state.
 // It also forgets an own domain. Deleting that tunnel would need another Cloudflare sign-in, so the user is told what is left.
 func logout() error {
@@ -371,7 +448,7 @@ func logout() error {
 	if err := s.compareSignIn(current); errors.Is(err, errSignInChanged) {
 		return err
 	}
-	current.copySignIn(settings{})
+	current.forgetSignIn()
 	forgotten := s.Own
 	if current.Own != nil && (s.Own == nil || *current.Own != *s.Own) {
 		forgotten = nil // set up in another window meanwhile, so it stays
@@ -385,7 +462,10 @@ func logout() error {
 		return err
 	}
 	if s.RelayToken != "" || s.Address != "" {
-		if s.connectionMode() == hosted {
+		if s.connectionMode() == hosted && current.connectionMode() == unset {
+			relay := s.lastRelay()
+			fmt.Printf("Signed out of %s. This computer's address and tunnel were removed.\nTo sign in there again, run geminipc login --relay %s.\n", relay, relay)
+		} else if s.connectionMode() == hosted {
 			fmt.Println("Signed out. This computer's subdomain and tunnel were removed. Run geminipc to sign in again.")
 		} else {
 			fmt.Printf("Signed out of Google. The address %s was removed.\n", visible(s.Address))
@@ -423,8 +503,8 @@ func deleteAccount(input io.Reader) error {
 	if account == "" {
 		account = "your account"
 	}
-	fmt.Printf("This deletes %s from the sign-in server and disconnects all of its computers.\n"+
-		"Files on your computers stay as they are.\n", account)
+	fmt.Printf("This deletes %s from the sign-in server %s and disconnects all of its computers.\n"+
+		"Files on your computers stay as they are.\n", account, relay)
 	if s.connectionMode() == own {
 		fmt.Printf("This computer stays connected through %s.\n", visible(s.address()))
 	}
@@ -457,7 +537,7 @@ func deleteAccount(input io.Reader) error {
 		return err
 	}
 	if current.RelayToken == s.RelayToken {
-		current.copySignIn(settings{})
+		current.forgetSignIn()
 		if err := current.save(); err != nil {
 			return fmt.Errorf("the account was deleted, but the sign-in could not be removed from this computer: %w", err)
 		}

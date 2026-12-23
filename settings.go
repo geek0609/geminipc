@@ -19,7 +19,7 @@ type settings struct {
 	MachineID   string `json:"machineId,omitempty"`   // stable per-machine ID for deterministic subdomain
 	RelayToken  string `json:"relayToken,omitempty"`  // bearer token for the provisioning relay
 	TunnelToken string `json:"tunnelToken,omitempty"` // cached cloudflared token for transient relay outages
-	RelayURL    string `json:"relayUrl,omitempty"`    // the relay that gave out RelayToken. Sign-ins up to v2.2.1 don't have it
+	RelayURL    string `json:"relayUrl,omitempty"`    // the relay that gave out RelayToken. Sign-ins up to v2.2.1 get it when they connect
 
 	Own *ownDomain `json:"own,omitempty"` // the address on the user's own domain. Both stay when the user switches
 
@@ -158,7 +158,7 @@ func loadSettings() (settings, error) {
 		return s, err
 	}
 	if s.connectionMode() == hosted && (s.RelayToken == "" || s.Address == "") {
-		err := s.signInAndSave()
+		err := s.signInAndSave(s.nextRelay())
 		return s, err
 	}
 	if s.Key == "" {
@@ -172,21 +172,28 @@ func loadSettings() (settings, error) {
 
 // signInAndSave reads the settings again after signing in. That can take minutes,
 // and saving the older copy would undo a reset secret or a removed phone.
-func (s *settings) signInAndSave() error {
-	if err := s.signIn(); err != nil {
+func (s *settings) signInAndSave(relay string) error {
+	if err := s.signIn(relay); err != nil {
 		return err
 	}
 	current, err := readSettings()
 	if err != nil {
 		return err
 	}
-	before, switched := current.address(), current.connectionMode() != hosted
+	before, left := current.address(), ""
+	switched := current.connectionMode() != hosted
+	if old := current.lastRelay(); !sameRelay(old, relay) {
+		switched = true
+		if current.RelayToken != "" {
+			left = old
+		}
+	}
 	current.copySignIn(*s)
 	current.Connection, current.MachineID = s.Connection, s.MachineID
+	moved := switched && current.movedFrom(before)
 	if current.Key == "" {
 		current.replaceKey()
 	}
-	moved := switched && current.movedFrom(before)
 	*s = current
 	if err := s.save(); err != nil {
 		return err
@@ -194,17 +201,30 @@ func (s *settings) signInAndSave() error {
 	if moved {
 		fmt.Print(movedNote)
 	}
+	if left != "" {
+		fmt.Printf("\n  This replaces the sign-in at %s. To delete your account there, run geminipc login --relay %s, then geminipc delete-account.\n", left, left)
+	}
 	return nil
 }
 
 func newKey() string { return rand.Text() + rand.Text() }
 
-func loginCmd() error {
+// loginCmd signs in through relay, or through the usual one when it is "".
+func loginCmd(relay string) error {
 	s, err := readSettings()
 	if err != nil {
 		return err
 	}
-	if err := s.signInAndSave(); err != nil {
+	if env := apiFromEnv(); relay != "" && env != "" && !sameRelay(env, relay) {
+		return errors.New("GEMINIPC_API_URL names another sign-in server than --relay. Remove the variable, then try again")
+	}
+	if relay == "" {
+		relay = s.nextRelay()
+	}
+	if err := s.signInAndSave(relay); err != nil {
+		if s.RelayToken != "" || s.connectionMode() == own {
+			err = fmt.Errorf("%w\nNothing was saved. This computer keeps its address %s", err, visible(s.address()))
+		}
 		return err
 	}
 	fmt.Println("Saved. Start geminipc, or restart it if it is open.")
