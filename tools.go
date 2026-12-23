@@ -47,6 +47,7 @@ type arguments struct {
 	EnvVar         string     `json:"env_var"`
 	Reason         string     `json:"reason"`
 	TTLMinutes     float64    `json:"ttl_minutes"`
+	WaitSeconds    *float64   `json:"wait_seconds"` // nil from clients with an old tool list
 
 	Computer string `json:"computer"` // main, or the name of another computer
 }
@@ -74,6 +75,14 @@ func (t tool) describe() object {
 		"inputSchema": object{"type": "object", "properties": t.properties, "required": append([]string{}, t.required...)},
 		"annotations": object{"readOnlyHint": t.readOnly && !t.asks, "destructiveHint": !t.readOnly},
 	}
+}
+
+// wait is how long to wait for output: what Gemini asked for, but never longer than the limit.
+func (a arguments) wait(limit time.Duration) time.Duration {
+	if a.WaitSeconds == nil || *a.WaitSeconds >= limit.Seconds() {
+		return limit
+	}
+	return time.Duration(max(*a.WaitSeconds, 0) * float64(time.Second))
 }
 
 func text(about string) object    { return object{"type": "string", "description": about} }
@@ -154,23 +163,24 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 		computer, shellName, shellNote = "chosen computer", "shell", ""
 	}
 	pol := s.currentPolicy()
+	waitSeconds := number(fmt.Sprintf("Seconds to wait for the command to end (default and maximum %d). Use about 5 for servers and other programs that keep running", int(maxWait.Seconds())))
 	return []tool{
 		{
 			name: "list_computers", about: "List configured computer names and shells. Use before choosing a target if unsure.", readOnly: true,
 			properties: object{},
 			run:        func(arguments) (string, error) { return s.listComputers(), nil },
 		}, {
-			name: "run_command", about: "Run a " + shellName + " command on the " + computer + "." + shellNote,
+			name: "run_command", about: "Run a " + shellName + " command on the " + computer + "." + shellNote + " If a call ends without a result, use list_jobs before you run the command again.",
 			required: []string{"command"}, expected: []string{"check"}, properties: object{
 				"check":   text("Write this first, in one or two sentences: what the user asked for, what this command changes, and what could go wrong. If the user did not ask for the change, ask them instead of calling. Risky commands are held back once so you can check them again."),
-				"command": text("Shell command for the selected computer"), "cwd": text("Working folder"),
+				"command": text("Shell command for the selected computer"), "cwd": text("Working folder"), "wait_seconds": waitSeconds,
 			},
 			run: func(a arguments) (string, error) {
 				ctx := meta.context()
 				command := heldCode.ReplaceAllString(a.Command, "")
 				if j := takeLost(command, a.Cwd); j != nil {
 					logf("#%d ASKED FOR AGAIN, not run again", j.id)
-					out, err := s.reportJob(ctx, j, maxWait, meta)
+					out, err := s.reportJob(ctx, j, a.wait(maxWait), meta)
 					if err != nil {
 						return "", err
 					}
@@ -188,17 +198,17 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				if s.cockpit != nil {
 					s.cockpit.updateTitle()
 				}
-				return s.reportJob(ctx, j, wait, meta)
+				return s.reportJob(ctx, j, a.wait(wait), meta)
 			},
 		}, {
 			name: "check_command", about: "Get more output from a command that was still running, or the result of one whose call ended without it.", readOnly: true,
-			required: []string{"job"}, properties: object{"job": number("Job number")},
+			required: []string{"job"}, properties: object{"job": number("Job number"), "wait_seconds": waitSeconds},
 			run: func(a arguments) (string, error) {
 				j := findJob(int(a.Job))
 				if j == nil {
 					return "", errors.New(noJob())
 				}
-				return s.reportJob(meta.context(), j, maxWait, meta)
+				return s.reportJob(meta.context(), j, a.wait(maxWait), meta)
 			},
 		}, {
 			name: "stop_command", about: "Stop a running command and its child processes.",

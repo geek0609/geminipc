@@ -10,10 +10,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const shellName = "PowerShell"
+const shellName = "Windows PowerShell 5.1"
 
 // shellNote follows the description of run_command, in which Gemini reads it before each command.
-const shellNote = " Set-Content and Add-Content damage text that isn't plain English: use write_file or edit_file. If Get-Content shows \uFFFD, add -Encoding Default."
+const shellNote = " && and || don't work in it: use ; or if ($?) {}. Set-Content and Add-Content damage text that isn't plain English: use write_file or edit_file. If Get-Content shows \uFFFD, add -Encoding Default."
 
 // powershellSetup runs before each command.
 //   - > writes UTF-16 by default, which read_file calls binary, and the curl alias hides the curl.exe that upload_link needs.

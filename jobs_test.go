@@ -222,3 +222,35 @@ func TestSecretSplitBetweenReports(t *testing.T) {
 		t.Errorf("%q then %q", first, second)
 	}
 }
+
+func TestWaitSeconds(t *testing.T) {
+	forgetJobs(t)
+	setWaits(t, askWait, askQuiet, 3*time.Second)
+	s := startServer(t)
+	command := shellFor("Start-Sleep 30", "sleep 30")
+	for _, test := range []struct {
+		wait any // "" when it is not sent
+		want time.Duration
+	}{{0, 0}, {-5, 0}, {0.5, 500 * time.Millisecond}, {"", 3 * time.Second}, {nil, 3 * time.Second}, {1e300, 3 * time.Second}} {
+		args := object{"command": command}
+		if test.wait != "" {
+			args["wait_seconds"] = test.wait
+		}
+		began := time.Now()
+		m := stillRunning.FindStringSubmatch(callTool(t, s, "run_command", args))
+		if took := time.Since(began); m == nil || took < test.want || took > test.want+1500*time.Millisecond {
+			t.Errorf("run_command with %v took %s", test.wait, took)
+		}
+	}
+	args := object{"job": runningJobs()[0].id, "wait_seconds": 0.2}
+	began := time.Now()
+	if got := callTool(t, s, "check_command", args); !stillRunning.MatchString(got) || time.Since(began) > 1500*time.Millisecond {
+		t.Errorf("check_command took %s: %q", time.Since(began), got)
+	}
+	// clients with an old tool list don't send it, so it is not required
+	for _, tool := range s.tools() {
+		if (tool.name == "run_command" || tool.name == "check_command") && strings.Contains(fmt.Sprint(tool.describe()["inputSchema"].(object)["required"]), "wait_seconds") {
+			t.Error(tool.name + " requires wait_seconds")
+		}
+	}
+}

@@ -574,7 +574,7 @@ func TestAddComputer(t *testing.T) {
 	}))
 	t.Cleanup(hidden.Close)
 	for c, want := range map[otherComputer]string{
-		{URL: other.base + "/mcp", Token: other.accessToken()}: "Run a " + shellName + " command on the " + computer + "." + shellNote,
+		{URL: other.base + "/mcp", Token: other.accessToken()}: "Run a " + shellName + " command on the " + computer + "." + shellNote + " If a call ends without a result, use list_jobs before you run the command again.",
 		{URL: other.base + "/mcp", Token: "1.x"}:               "Error: laptop refused the token",
 		{URL: hidden.URL, Token: "1.x"}:                        "Error: laptop answered, but not as geminipc does",
 		{URL: hidden.URL + "/vs", Token: "1.x"}:                "Error: laptop answered, but not as geminipc does",
