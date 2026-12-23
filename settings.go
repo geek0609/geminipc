@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 )
 
 type settings struct {
@@ -39,6 +41,8 @@ type settings struct {
 	// on unless they are false, so a missing setting is nil
 	AskInWindow *bool `json:"askInWindow,omitempty"` // the riskiest commands wait for a key in the window
 	ActivityLog *bool `json:"activityLog,omitempty"` // what the window shows is also kept in ~/.geminipc.log
+
+	file []byte // what was read, because save keeps the names in it that this version doesn't know
 }
 
 const (
@@ -104,10 +108,18 @@ func homeFile(name ...string) string {
 }
 
 func (s settings) save() error {
-	data, err := json.MarshalIndent(s, "", "  ")
+	data, err := json.Marshal(s)
 	if err != nil {
 		return err
 	}
+	if len(unknownNames(s.file, reflect.TypeFor[settings](), "")) > 0 {
+		data = keepUnknown(data, s.file, reflect.TypeFor[settings]())
+	}
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, data, "", "  "); err != nil {
+		return err
+	}
+	data = indented.Bytes()
 	target := homeFile(".geminipc.json")
 	tmp := target + "." + rand.Text()[:8] + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)

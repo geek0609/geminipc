@@ -104,9 +104,7 @@ func (w *configWatcher) pollOnce(s *server) (bool, error) {
 	w.lastHash = sum
 
 	s.applyReloadedSettings(next)
-	for _, warning := range settingsWarnings(data, next) {
-		logf("%s", warning)
-	}
+	warnOnce(settingsWarnings(data, next))
 	return true, nil
 }
 

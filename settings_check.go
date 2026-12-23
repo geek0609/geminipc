@@ -20,6 +20,7 @@ func parseSettings(data []byte) (s settings, err error) {
 	data = settingsText(data)
 	err = json.Unmarshal(data, &s)
 	if err == nil {
+		s.file = data
 		return s, nil
 	}
 	file := homeFile(".geminipc.json")
@@ -34,7 +35,7 @@ func parseSettings(data []byte) (s settings, err error) {
 	case errors.As(err, &syntax):
 		err = fmt.Errorf("could not read %s: line %d is not valid JSON. Look for a missing or extra comma, quote mark or bracket there or in the line before", file, line(syntax.Offset))
 	case errors.As(err, &kind) && kind.Field != "":
-		err = fmt.Errorf("could not read %s: line %d has the wrong kind of value for %q. The README shows how to write it", file, line(kind.Offset), kind.Field)
+		err = fmt.Errorf("could not read %s: line %d has the wrong kind of value for %q. The README shows how to write it", file, line(kind.Offset), shownName(kind.Field))
 	default:
 		err = fmt.Errorf("could not read %s: it has to be one JSON object, which starts with { on line 1", file)
 	}
@@ -54,7 +55,7 @@ func settingsText(data []byte) []byte {
 func settingsWarnings(data []byte, s settings) (warnings []string) {
 	file := homeFile(".geminipc.json")
 	if names := unknownNames(settingsText(data), reflect.TypeFor[settings](), ""); len(names) > 0 {
-		warnings = append(warnings, fmt.Sprintf(`WARNING: this version of geminipc doesn't know these names in %s, so they do nothing: "%s". Check the spelling, or run geminipc update if a newer version wrote them. They are deleted the next time geminipc saves the settings`,
+		warnings = append(warnings, fmt.Sprintf(`WARNING: this version of geminipc doesn't know these names in %s, so they do nothing: "%s". Check the spelling, or run geminipc update if a newer version wrote them`,
 			file, strings.Join(names, `", "`)))
 	}
 	for name, paths := range map[string][]string{"denyPaths": s.DenyPaths, "allowPaths": s.AllowPaths, "projects": slices.Collect(maps.Values(s.Projects))} {
@@ -75,23 +76,71 @@ func unknownNames(data []byte, t reflect.Type, at string) (unknown []string) {
 		return nil
 	}
 	for _, name := range slices.Sorted(maps.Keys(values)) {
-		var next reflect.Type
-		if t.Kind() == reflect.Map {
-			next = t.Elem()
+		if _, next := settingNamed(t, name); next == nil {
+			unknown = append(unknown, at+shownName(name))
 		} else {
-			for i := range t.NumField() {
-				if known, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ","); strings.EqualFold(known, name) {
-					next = t.Field(i).Type
-				}
-			}
-		}
-		if next == nil {
-			unknown = append(unknown, at+name)
-		} else {
-			unknown = append(unknown, unknownNames(values[name], next, at+name+".")...)
+			unknown = append(unknown, unknownNames(values[name], next, at+shownName(name)+".")...)
 		}
 	}
 	return unknown
+}
+
+// settingNamed gives the exact name and the type of a setting in t, or nil when t has none.
+func settingNamed(t reflect.Type, name string) (string, reflect.Type) {
+	if t.Kind() == reflect.Map {
+		return name, t.Elem()
+	}
+	for i := range t.NumField() {
+		if known, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ","); known != "" && strings.EqualFold(known, name) {
+			return known, t.Field(i).Type
+		}
+	}
+	return "", nil
+}
+
+// shownName hides names that are too long for a setting, because a secret may be in the wrong place.
+func shownName(name string) string {
+	parts := strings.Split(visible(name), ".")
+	for i, part := range parts {
+		if len(part) > 30 {
+			parts[i] = fmt.Sprintf("(a name with %d letters)", len(part))
+		}
+	}
+	return strings.Join(parts, ".")
+}
+
+// keepUnknown adds what file has under names that this version doesn't know to the saved settings.
+// Inside an entry that changed, such as another phone, they are left out, because they belonged to the old one.
+func keepUnknown(saved, file []byte, t reflect.Type) []byte {
+	var before, now map[string]json.RawMessage
+	if json.Unmarshal(file, &before) != nil || json.Unmarshal(saved, &now) != nil || now == nil {
+		return saved
+	}
+	for name, value := range before {
+		known, next := settingNamed(t, name)
+		if next == nil {
+			now[name] = value
+			continue
+		}
+		current, ok := now[known]
+		if !ok {
+			continue // removed, or empty
+		}
+		typed := reflect.New(next)
+		if json.Unmarshal(value, typed.Interface()) != nil {
+			continue
+		}
+		if same, err := json.Marshal(typed.Interface()); err == nil && bytes.Equal(same, current) {
+			now[known] = value
+		} else if next.Kind() == reflect.Map {
+			now[known] = keepUnknown(current, value, next)
+		}
+	}
+	merged, err := json.Marshal(now)
+	if err != nil {
+		return saved
+	}
+	return merged
 }
 
 var lastWarnings atomic.Value

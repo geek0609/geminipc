@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -105,6 +106,7 @@ func TestUnknownSettingsWarn(t *testing.T) {
 	}
 	s := startServer(t)
 	w := &configWatcher{path: file, interval: time.Hour}
+	lastWarnings.Store("")
 	check(shownFor(t, func() {
 		if changed, err := w.pollOnce(s); !changed || err != nil {
 			t.Error(changed, err)
@@ -120,5 +122,62 @@ func TestUnknownSettingsWarn(t *testing.T) {
 	put(t, file, `{"key": "k", "denyPaths": ["C:\\temp"]}`)
 	if got := shownFor(t, func() { readSettings() }); got != "" {
 		t.Errorf("warns about good settings: %s", got)
+	}
+}
+
+func TestSavingKeepsUnknownSettings(t *testing.T) {
+	file := filepath.Join(tempHome(t), ".geminipc.json")
+	put(t, file, "\ufeff"+`{"key": "k", "newer": {"n": 12345678901234567890, "text": "<&>"}, "denyPath": ["/x"], "": 1,
+		"phone": {"push": "https://ntfy.sh/old", "newerPhone": 1},
+		"own": {"address": "pc.example.com", "newerOwn": true},
+		"computers": {"laptop": {"token": "t", "color": "red"}, "old": {"token": "t", "color": "blue"}},
+		"mcpServers": {"files": {"command": "x", "headrs": {"a": "b"}}}}`)
+	s, err := readSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Key = "changed"
+	s.Phone = &phoneSettings{Push: "https://ntfy.sh/new"}
+	delete(s.Computers, "old")
+	s.Computers["added"] = otherComputer{Token: "t2"}
+	s.DenyPaths = []string{"/y"}
+	for range 2 { // and again from what was saved
+		if err := s.save(); err != nil {
+			t.Fatal(err)
+		}
+		if s, err = readSettings(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, _ := os.ReadFile(file)
+	for _, want := range []string{`"n": 12345678901234567890`, `"denyPath": [`, `"": 1`, `"newerOwn": true`, `"color": "red"`, `"headrs": {`, `"key": "changed"`, "ntfy.sh/new", `"added": {`, `"denyPaths": [`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("no %s in %s", want, data)
+		}
+	}
+	for _, bad := range []string{"blue", "newerPhone", "ntfy.sh/old", `"k"`} {
+		if strings.Contains(string(data), bad) {
+			t.Errorf("%s in %s", bad, data)
+		}
+	}
+	var newer struct{ Newer struct{ Text string } }
+	if err := json.Unmarshal(data, &newer); err != nil || newer.Newer.Text != "<&>" {
+		t.Errorf("%+v %v", newer, err)
+	}
+}
+
+func TestSettingsMessagesHideMisplacedSecrets(t *testing.T) {
+	file := filepath.Join(tempHome(t), ".geminipc.json")
+	secret := newKey()
+	for _, text := range []string{`{"` + secret + `": "key"}`, `{"own": {"` + secret + `": 1}}`, `{"computers": {"` + secret + `": 5}}`, `{"computers": {"` + secret + `": {"token": 5}}}`} {
+		put(t, file, text)
+		var err error
+		got := shownFor(t, func() { _, err = readSettings() })
+		if err != nil {
+			got += err.Error()
+		}
+		if got == "" || strings.Contains(got, secret) {
+			t.Errorf("%s: %s", text, got)
+		}
 	}
 }

@@ -202,7 +202,7 @@ Changes to computers, projects, MCP settings, denied paths, `askInWindow` and `a
 
 Built-in file tools block the geminipc settings file, the Cloudflare configuration folder, and common places in your home folder that hold keys, tokens and browser sessions, such as `~/.ssh`, `~/.aws` and browser profiles. The full list is `sensitivePaths` in [protect.go](protect.go).
 
-Add paths to the `denyPaths` array in `~/.geminipc.json` to block more. To let Gemini use something that is blocked by default, add it to `allowPaths`, for example `"allowPaths": ["~/.ssh/config"]`. `denyPaths` and geminipc's own files stay blocked either way. If you allow one file, the rest of its folder stays hidden, so give Gemini the full path. In this file, write every `\` in a Windows path twice, such as `"C:\\private"`. geminipc shows a warning when it doesn't know a name in the file, for example after a typo.
+Add paths to the `denyPaths` array in `~/.geminipc.json` to block more. To let Gemini use something that is blocked by default, add it to `allowPaths`, for example `"allowPaths": ["~/.ssh/config"]`. `denyPaths` and geminipc's own files stay blocked either way. If you allow one file, the rest of its folder stays hidden, so give Gemini the full path. In this file, write every `\` in a Windows path twice, such as `"C:\\private"`. geminipc shows a warning when it doesn't know a name in the file, for example after a typo, and keeps it when it saves the settings.
 
 Writing and editing through a symlink changes the file it leads to and keeps the link. The rules apply to that file.
 
