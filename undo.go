@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 )
@@ -230,7 +229,7 @@ func (u *undoTape) revert(id int) (string, error) {
 			target.Reverted = true
 			return fmt.Sprintf("put back what was missing in %s and left %d files there as they were. The copy stays in %s (#u%d)", entry.Path, kept, entry.Snapshot, entry.ID), nil
 		}
-		if _, err := os.Lstat(entry.Path); err == nil {
+		if _, err := os.Lstat(entry.Path); !errors.Is(err, fs.ErrNotExist) {
 			return "", fmt.Errorf("cannot restore %s because something already exists there", entry.Path)
 		}
 		if err := os.MkdirAll(filepath.Dir(entry.Path), 0o755); err != nil {
@@ -325,9 +324,11 @@ func trashFile(src string, pol *pathPolicy, undo *undoTape) (msg string, undoID 
 	if err != nil {
 		return "", 0, err
 	}
-	sep := string(filepath.Separator)
-	if canonSrc == canonTrash || strings.HasPrefix(canonSrc, canonTrash+sep) {
+	if within(canonSrc, []string{canonTrash}) {
 		return "", 0, errors.New("refusing to trash the trash folder itself")
+	}
+	if within(canonTrash, []string{canonSrc}) { // copying it into itself would not end
+		return "", 0, errors.New("refusing to trash a folder that has the trash folder inside")
 	}
 	info, err := os.Lstat(abs)
 	if err != nil {
@@ -343,8 +344,8 @@ func trashFile(src string, pol *pathPolicy, undo *undoTape) (msg string, undoID 
 	}
 	id := undo.recordTrash(abs, dst, info.Size(), left != nil)
 	if left != nil {
-		logf("TRASH %s -> %s  (#u%d), but not all of it could be deleted: %v", abs, dst, id, left)
-		return "", id, fmt.Errorf("everything was copied to %s (#u%d), but not all of %s could be deleted, so part of it may be left there. Undo puts back what is missing (%w)", dst, id, abs, left)
+		logf("TRASH %s -> %s  (#u%d), but not all of it was deleted: %v", abs, dst, id, left)
+		return "", id, fmt.Errorf("everything was copied to %s (#u%d), but not all of %s was deleted, so part of it may be left there. Undo puts back what is missing (%w)", dst, id, abs, left)
 	}
 	logf("TRASH %s -> %s  (#u%d)", abs, dst, id)
 	return fmt.Sprintf("Moved to trash: %s (#u%d)", dst, id), id, nil
@@ -375,52 +376,96 @@ var rename = os.Rename
 
 // movePath renames, and copies and deletes only when dst is on another drive. Any other error, such
 // as a folder in use, has to stop it: deleting would stop halfway too. After err nothing has changed.
-// left says why part of src could not be deleted after everything was copied.
+// left says why part of src was not deleted after everything was copied.
 func movePath(src, dst string) (left, err error) {
 	if err := rename(src, dst); !errors.Is(err, errOtherDrive) {
 		return nil, err
 	}
 	// under another name first, so dst is either missing or complete
 	temp := dst + "." + rand.Text()[:8] + ".part"
-	if err = copyEntryRecursive(src, temp); err == nil {
-		err = rename(temp, dst)
+	var copied []copiedEntry
+	if err = copyEntryRecursive(src, temp, &copied); err == nil {
+		// copying can take minutes, and renaming a file would replace one that was created meanwhile
+		if _, err = os.Lstat(dst); errors.Is(err, fs.ErrNotExist) {
+			err = rename(temp, dst)
+		} else if err == nil {
+			err = fmt.Errorf("something was created at %s in the meantime", dst)
+		}
 	}
 	if err != nil {
 		os.RemoveAll(temp)
 		return nil, err
 	}
-	return os.RemoveAll(src), nil
+	return deleteCopied(copied), nil
 }
 
-func copyEntryRecursive(src, dst string) error {
+// copiedEntry is a file, folder or link as it was right before it was copied.
+type copiedEntry struct {
+	path string
+	info os.FileInfo
+}
+
+// deleteCopied deletes what was copied, but nothing that a program created or changed since then,
+// because no copy has that. It returns the first reason why something is left.
+func deleteCopied(entries []copiedEntry) (left error) {
+	for _, e := range entries { // the contents of a folder come before the folder
+		now, err := os.Lstat(e.path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err == nil && (now.Mode() != e.info.Mode() || !now.IsDir() && (now.Size() != e.info.Size() || !now.ModTime().Equal(e.info.ModTime()))) {
+			err = fmt.Errorf("%s was changed while it was copied", e.path)
+		}
+		if err == nil {
+			err = os.Remove(e.path) // refuses a folder that isn't empty
+		}
+		if left == nil {
+			left = err
+		}
+	}
+	return left
+}
+
+func copyEntryRecursive(src, dst string, copied *[]copiedEntry) error {
 	info, err := os.Lstat(src)
 	if err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	switch {
+	case info.Mode()&os.ModeSymlink != 0:
 		target, err := os.Readlink(src)
 		if err != nil {
 			return err
 		}
-		return os.Symlink(target, dst)
-	}
-	if !info.IsDir() {
-		if !info.Mode().IsRegular() { // opening a pipe would wait forever
-			return fmt.Errorf("%s is not a regular file, so it can't be copied to another drive", src)
-		}
-		return copyFileExact(src, dst, info.Mode().Perm())
-	}
-	if err := os.MkdirAll(dst, info.Mode().Perm()); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if err := copyEntryRecursive(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+		if err := copySymlink(target, dst, info); err != nil {
 			return err
 		}
+	case info.IsDir():
+		if err := os.MkdirAll(dst, info.Mode().Perm()); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(src)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if err := copyEntryRecursive(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name()), copied); err != nil {
+				return err
+			}
+		}
+		_ = os.Chtimes(dst, info.ModTime(), info.ModTime())
+	case info.Mode().IsRegular():
+		if err := copyFileExact(src, dst, info.Mode().Perm()); err != nil {
+			return err
+		}
+		// not every drive can keep these, and the contents matter more
+		_ = os.Chtimes(dst, info.ModTime(), info.ModTime())
+		_ = os.Chmod(dst, info.Mode().Perm())
+	default: // opening a pipe would wait forever
+		return fmt.Errorf("%s is not a regular file, so it can't be copied to another drive", src)
+	}
+	if copied != nil {
+		*copied = append(*copied, copiedEntry{src, info})
 	}
 	return nil
 }
@@ -435,7 +480,7 @@ func restoreMissing(src, dst string) (kept int, err error) {
 	to, err := os.Lstat(dst)
 	if errors.Is(err, fs.ErrNotExist) {
 		if !from.IsDir() {
-			return 0, copyEntryRecursive(src, dst)
+			return 0, copyEntryRecursive(src, dst, nil)
 		}
 		if err := os.MkdirAll(dst, from.Mode().Perm()); err != nil {
 			return 0, err

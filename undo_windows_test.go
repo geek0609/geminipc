@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -85,4 +86,10 @@ func TestTrashFromOtherDriveInUse(t *testing.T) {
 	if data, _ := os.ReadFile(filepath.Join(entries[0].Snapshot, "m.txt")); string(data) != "m.txt" {
 		t.Error("the copy is gone, though undo did not use all of it")
 	}
+}
+
+// sameKind tells links to folders from links to files, which mode does not.
+func sameKind(a, b os.FileInfo) bool {
+	attributes := func(info os.FileInfo) uint32 { return info.Sys().(*syscall.Win32FileAttributeData).FileAttributes }
+	return a.Mode() == b.Mode() && (attributes(a)^attributes(b))&windows.FILE_ATTRIBUTE_DIRECTORY == 0
 }

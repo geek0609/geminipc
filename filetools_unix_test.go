@@ -3,6 +3,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -48,3 +49,5 @@ func TestPipesAreNotOpened(t *testing.T) {
 		t.Errorf("%s (home %s)", got, home)
 	}
 }
+
+func sameKind(a, b os.FileInfo) bool { return a.Mode() == b.Mode() }

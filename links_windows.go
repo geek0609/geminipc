@@ -3,12 +3,33 @@ package main
 import (
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 )
 
 const errOtherDrive = windows.ERROR_NOT_SAME_DEVICE // a move between two drives, which only a copy can do
+
+// copySymlink keeps whether a link is for a folder. os.Symlink looks at the target to find out,
+// but a relative target may not be there yet, or never in the trash.
+func copySymlink(target, dst string, info os.FileInfo) error {
+	data, ok := info.Sys().(*syscall.Win32FileAttributeData)
+	if !ok || data.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		return os.Symlink(target, dst)
+	}
+	from, err := windows.UTF16PtrFromString(dst)
+	if err != nil {
+		return err
+	}
+	to, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		return err
+	}
+	const allowUnprivileged = 2 // SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
+	return windows.CreateSymbolicLink(from, to, windows.SYMBOLIC_LINK_FLAG_DIRECTORY|allowUnprivileged)
+}
 
 // evalLinks is filepath.EvalSymlinks, but asks Windows where a path leads. EvalSymlinks does not follow
 // junctions or subst drives, and stops with an error at a symlink that leads through a junction.
