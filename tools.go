@@ -20,6 +20,7 @@ type textEdit struct {
 }
 
 type arguments struct {
+	Check          string     `json:"check"`
 	Command        string     `json:"command"`
 	Cwd            string     `json:"cwd"`
 	Job            float64    `json:"job"`
@@ -53,11 +54,13 @@ type tool struct {
 	readOnly    bool // changes and runs nothing, so read-only mode allows it
 	asks        bool // Gemini should still ask the user first
 	required    []string
+	expected    []string // listed as required, but calls without it work, because clients cache definitions
 	properties  object
 	run         func(a arguments) (string, error)
 }
 
 func (t tool) describe() object {
+	t.required = append(t.required, t.expected...)
 	// Clients cache schemas. Always advertise an explicit target, with no
 	// enum that could go stale. Legacy single-computer calls still work.
 	if t.name != "list_computers" {
@@ -117,9 +120,16 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 			run:        func(arguments) (string, error) { return s.listComputers(), nil },
 		}, {
 			name: "run_command", about: "Run a " + shellName + " command on the " + computer + ".",
-			required: []string{"command"}, properties: object{"command": text("Shell command for the selected computer"), "cwd": text("Working folder")},
+			required: []string{"command"}, expected: []string{"check"}, properties: object{
+				"check":   text("Write this first, in one or two sentences: what the user asked for, what this command changes, and what could go wrong. If the user did not ask for the change, ask them instead of calling. Risky commands are held back once so you can check them again."),
+				"command": text("Shell command for the selected computer"), "cwd": text("Working folder"),
+			},
 			run: func(a arguments) (string, error) {
-				j, err := startJobWithEnv(a.Command, a.Cwd, s.secrets.snapshotEnv())
+				command, err := s.checkCommand(a, meta)
+				if err != nil {
+					return "", err
+				}
+				j, err := startJobWithEnv(command, a.Cwd, s.secrets.snapshotEnv())
 				if err != nil {
 					return "", err
 				}

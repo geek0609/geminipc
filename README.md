@@ -89,6 +89,14 @@ Run `geminipc --idle 30m --for 4h` to stop after 30 minutes without requests or 
 
 Ask Gemini to show recent activity or list jobs. It can search filenames and file contents, read the end of a log, extract text from Word, Excel and PowerPoint files, and download a folder as a ZIP. Long command results can spill into temporary files for the session.
 
+### Checking commands
+
+geminipc tells Gemini to check each command before running it: what you asked for, what the command changes and what could go wrong. The check appears in the geminipc window as `CHECK`.
+
+Commands that look hard to undo are held back the first time, such as deleting files, `git reset --hard`, erasing a disk, or running a script straight from the internet. The window shows `HELD`. Gemini gets the reason and has to send the same command again with a one-time code before it runs. Each computer does this itself, so update your other computers too.
+
+**This catches mistakes, not attacks.** Gemini does the checking, and it can be wrong or tricked. The list of risky commands is `risks` in [check.go](check.go), and scripts or unusual commands can get past it. It doesn't cover imported MCP tools. If you connected Gemini before this was added, reconnect the custom app to get the `CHECK` lines.
+
 ### Recovering files
 
 Use `u` on the computer where the change happened. Writes, edits and uploads record the previous contents for files up to 10 MiB, with a 50 MiB session budget. Undo checks that the current contents still match what geminipc wrote. Snapshots expire when the session ends. Shell commands and imported tools have no undo history.
