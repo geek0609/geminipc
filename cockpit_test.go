@@ -303,9 +303,9 @@ func TestAutoShutdownTimersAndFlags(t *testing.T) {
 		t.Error("timer fired before deadline")
 	}
 
-	idle, total, skip, err := parseRunFlags([]string{"--idle", "30m", "--for", "4h"})
-	if err != nil || skip || idle != 30*time.Minute || total != 4*time.Hour {
-		t.Errorf("parseRunFlags valid = (%v, %v, %v)", idle, total, err)
+	flags, err := parseRunFlags([]string{"--idle", "30m", "--for", "4h"})
+	if err != nil || flags != (runFlags{idleFor: 30 * time.Minute, maxFor: 4 * time.Hour}) {
+		t.Errorf("parseRunFlags valid = (%v, %v)", flags, err)
 	}
 	for _, bad := range [][]string{
 		{"--unknown"},
@@ -314,7 +314,7 @@ func TestAutoShutdownTimersAndFlags(t *testing.T) {
 		{"--idle", "notaduration"},
 		{"extra"},
 	} {
-		if _, _, _, err := parseRunFlags(bad); err == nil {
+		if _, err := parseRunFlags(bad); err == nil {
 			t.Errorf("parseRunFlags(%v) unexpectedly succeeded", bad)
 		}
 	}

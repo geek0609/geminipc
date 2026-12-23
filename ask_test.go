@@ -576,8 +576,8 @@ func TestSkipPermissions(t *testing.T) {
 		args []string
 		want bool
 	}{{nil, false}, {[]string{"--for", "4h"}, false}, {[]string{"--dangerously-skip-permissions", "--for", "4h"}, true}} {
-		if _, _, skip, err := parseRunFlags(step.args); skip != step.want || err != nil {
-			t.Errorf("%v: %v, %v", step.args, skip, err)
+		if flags, err := parseRunFlags(step.args); flags.skipAsk != step.want || err != nil {
+			t.Errorf("%v: %v, %v", step.args, flags, err)
 		}
 	}
 	const warning = "--dangerously-skip-permissions is on"

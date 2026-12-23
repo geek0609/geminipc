@@ -726,6 +726,10 @@ func TestMain(m *testing.M) {
 		fakeMCP()
 		os.Exit(0)
 	}
+	if os.Getenv("GEMINIPC_FAKE_AWAKE") == "1" {
+		fakeAwake()
+		os.Exit(0)
+	}
 	if folder := os.Getenv("GEMINIPC_FAKE_CLOUD"); folder != "" {
 		os.Exit(fakeCloud(folder, os.Args[1:]))
 	}

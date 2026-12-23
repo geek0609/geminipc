@@ -28,6 +28,7 @@ const usage = `Usage:
     --for <dur>     disconnect unconditionally after <dur> (e.g. 4h)
     --dangerously-skip-permissions
                     never wait for a key in this window, even with askInWindow on
+    --keep-awake    don't let this computer go to sleep from being idle (uses battery)
   geminipc login    sign in with Google (or switch accounts)
     --relay <url>   sign in through your own relay, such as https://api.example.com
   geminipc setup    choose how Gemini reaches this computer
@@ -46,17 +47,24 @@ const usage = `Usage:
 
 var version = "dev" // set when a release is built
 
-func parseRunFlags(args []string) (idleFor, maxFor time.Duration, skipAsk bool, err error) {
+// runFlags are the choices for one run. They are never saved, so nothing that changes the settings can set them.
+type runFlags struct {
+	idleFor, maxFor    time.Duration
+	skipAsk, keepAwake bool
+}
+
+func parseRunFlags(args []string) (runFlags, error) {
 	fs := flag.NewFlagSet("geminipc", flag.ContinueOnError)
 	fs.SetOutput(ioDiscard{})
 	idle := fs.Duration("idle", 0, "disconnect after idle duration")
 	total := fs.Duration("for", 0, "disconnect after total duration")
 	skip := fs.Bool("dangerously-skip-permissions", false, "never wait for a key")
+	awake := fs.Bool("keep-awake", false, "don't go to sleep from being idle")
 	if err := fs.Parse(args); err != nil {
-		return 0, 0, false, err
+		return runFlags{}, err
 	}
 	if fs.NArg() > 0 {
-		return 0, 0, false, fmt.Errorf("unexpected argument %q", fs.Arg(0))
+		return runFlags{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	var setIdle, setFor bool
 	fs.Visit(func(f *flag.Flag) {
@@ -68,12 +76,12 @@ func parseRunFlags(args []string) (idleFor, maxFor time.Duration, skipAsk bool, 
 		}
 	})
 	if setIdle && *idle <= 0 {
-		return 0, 0, false, errors.New("--idle must be a positive duration")
+		return runFlags{}, errors.New("--idle must be a positive duration")
 	}
 	if setFor && *total <= 0 {
-		return 0, 0, false, errors.New("--for must be a positive duration")
+		return runFlags{}, errors.New("--for must be a positive duration")
 	}
-	return *idle, *total, *skip, nil
+	return runFlags{idleFor: *idle, maxFor: *total, skipAsk: *skip, keepAwake: *awake}, nil
 }
 
 // parseLogin returns the relay to sign in through, or "" when none was given.
@@ -110,13 +118,13 @@ func shouldShutdownTimer(now, started, lastAct time.Time, maxIdle, maxFor time.D
 func main() {
 	var err error
 	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "-") && os.Args[1] != "-h" && os.Args[1] != "--help" {
-		idleFor, maxFor, skipAsk, ferr := parseRunFlags(os.Args[1:])
+		flags, ferr := parseRunFlags(os.Args[1:])
 		if ferr != nil {
 			fmt.Fprintln(os.Stderr, "Error:", ferr)
 			fmt.Fprintln(os.Stderr, usage)
 			os.Exit(2)
 		}
-		if err = runWithTimers(idleFor, maxFor, skipAsk); err != nil {
+		if err = runWith(flags); err != nil {
 			fmt.Fprintln(os.Stderr, "Error:", err)
 			os.Exit(1)
 		}
@@ -142,7 +150,7 @@ func main() {
 	case "setup":
 		err = setupCmd(os.Args[2:])
 	case "":
-		err = runWithTimers(0, 0, false)
+		err = run()
 	case "login":
 		err = loginCmd(relay)
 	case "logout":
@@ -178,10 +186,10 @@ func main() {
 }
 
 func run() error {
-	return runWithTimers(0, 0, false)
+	return runWith(runFlags{})
 }
 
-func runWithTimers(maxIdle, maxFor time.Duration, skipAsk bool) error {
+func runWith(flags runFlags) error {
 	listener, err := net.Listen("tcp", "127.0.0.1:3006") // also makes sure only one copy runs
 	if err != nil {
 		return fmt.Errorf("geminipc seems to be running in another window (%w)", err)
@@ -204,6 +212,16 @@ func runWithTimers(maxIdle, maxFor time.Duration, skipAsk bool) error {
 	}()
 	defer restoreTerminal()
 	defer stopAll()
+	awakeText := ""
+	var awakeEnded <-chan struct{}
+	awakeStopped := make(chan struct{})
+	if flags.keepAwake {
+		held, err := keepAwake()
+		awakeText, awakeEnded = awakeLines(held, err), held.ended
+		if err == nil {
+			addStopHook(func() { close(awakeStopped); held.stop() })
+		}
+	}
 	mcpMgr := newMCPManager()
 	ready := mcpMgr.startAsync(set.MCPServers)
 	select {
@@ -219,7 +237,8 @@ func runWithTimers(maxIdle, maxFor time.Duration, skipAsk bool) error {
 	serve := func(base string) {
 		served.Do(func() {
 			srv := newServer(base, set.Key)
-			srv.skipAsk = skipAsk
+			srv.skipAsk = flags.skipAsk
+			srv.awakeText = awakeText
 			srv.mode = set.connectionMode()
 			srv.cfgMu.Lock()
 			srv.others = maps.Clone(set.Computers)
@@ -255,18 +274,28 @@ func runWithTimers(maxIdle, maxFor time.Duration, skipAsk bool) error {
 				go checkReachable(base)
 			}
 			writeStdout(srv.welcome(account, showSecret))
+			if awakeEnded != nil {
+				go func() {
+					<-awakeEnded
+					select {
+					case <-awakeStopped:
+					default:
+						logf("--keep-awake stopped working. This computer can go to sleep again. To turn it back on, restart geminipc")
+					}
+				}()
+			}
 			if interactive {
 				if err := srv.cockpit.startInteractive(newRawTerminal()); err != nil {
 					logf("Hotkeys unavailable: %v", err)
 				}
 			}
-			if maxIdle > 0 || maxFor > 0 {
+			if flags.idleFor > 0 || flags.maxFor > 0 {
 				go func() {
 					tick := time.NewTicker(5 * time.Second)
 					defer tick.Stop()
 					for range tick.C {
 						lastAct := time.Unix(0, srv.lastActivity.Load())
-						if done, msg := shouldShutdownTimer(time.Now(), started, lastAct, maxIdle, maxFor, activeJobCount()); done {
+						if done, msg := shouldShutdownTimer(time.Now(), started, lastAct, flags.idleFor, flags.maxFor, activeJobCount()); done {
 							logf("%s", msg)
 							stopAll()
 							os.Exit(0)
@@ -313,6 +342,9 @@ func (s *server) welcome(email string, showSecret bool) string {
 	}
 	if s.skipAsk {
 		fmt.Fprintf(&panel, "\n  %s\n  Commands that delete whole folders or change a disk run without asking you.\n", styled("1;31", "--dangerously-skip-permissions is on."))
+	}
+	if s.awakeText != "" {
+		fmt.Fprintf(&panel, "\n  %s\n", s.awakeText)
 	}
 	if interactive {
 		fmt.Fprintf(&panel, "\n  %s\n", hotkeyLegend)

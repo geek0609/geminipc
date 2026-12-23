@@ -65,7 +65,8 @@ type server struct {
 
 	askInWindow bool
 	phone       *phoneSettings
-	skipAsk     bool // started with --dangerously-skip-permissions; only set before serving
+	skipAsk     bool   // started with --dangerously-skip-permissions; only set before serving
+	awakeText   string // what to say about --keep-awake, or "" without it; only set before serving
 
 	mcpMgr   *mcpManager
 	mcpTools map[string]mcpTool // legacy direct map used by existing tests
