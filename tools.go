@@ -125,7 +125,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				"command": text("Shell command for the selected computer"), "cwd": text("Working folder"),
 			},
 			run: func(a arguments) (string, error) {
-				command, err := s.checkCommand(a, meta)
+				command, wait, err := s.checkCommand(a, meta)
 				if err != nil {
 					return "", err
 				}
@@ -136,7 +136,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				if s.cockpit != nil {
 					s.cockpit.updateTitle()
 				}
-				out, state := j.reportParts()
+				out, state := j.reportWithin(wait)
 				if s.cockpit != nil {
 					s.cockpit.updateTitle()
 				}

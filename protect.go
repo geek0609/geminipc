@@ -474,6 +474,7 @@ func (s *server) configureProtection(set settings) {
 	pol := newPathPolicy(set.DenyPaths, set.AllowPaths)
 	s.cfgMu.Lock()
 	s.policy = pol
+	s.askInWindow = set.AskInWindow
 	s.cfgMu.Unlock()
 	s.syncSecrets(set)
 }

@@ -85,6 +85,7 @@ Run `geminipc --idle 30m --for 4h` to stop after 30 minutes without requests or 
 | `n` | Send a note with the next tool response. |
 | `u` | Choose a file operation to undo on this computer. |
 | `x` | Clear pending secret requests and stop passing saved values to new commands. |
+| `a` / `d` | Allow or refuse the command that the window is [asking about](#ask-me-before-the-riskiest-commands). |
 | `?` | Show the controls. |
 
 Ask Gemini to show recent activity or list jobs. It can search filenames and file contents, read the end of a log, extract text from Word, Excel and PowerPoint files, and download a folder as a ZIP. Long command results can spill into temporary files for the session.
@@ -96,6 +97,16 @@ geminipc tells Gemini to check each command before running it: what you asked fo
 Commands that look hard to undo are held back the first time, such as deleting files, `git reset --hard`, erasing a disk, or running a script straight from the internet. The window shows `HELD`. Gemini gets the reason and has to send the same command again with a one-time code before it runs. Each computer does this itself, so update your other computers too.
 
 **This catches mistakes, not attacks.** Gemini does the checking, and it can be wrong or tricked. The list of risky commands is `risks` in [check.go](check.go), and scripts or unusual commands can get past it. It doesn't cover imported MCP tools. If you connected Gemini before this was added, reconnect the custom app to get the `CHECK` lines.
+
+#### Ask me before the riskiest commands
+
+To make the riskiest commands wait for you, add `"askInWindow": true` to `~/.geminipc.json` on each computer that should ask. It is off by default, and a running geminipc picks it up within a few seconds.
+
+It covers commands that delete whole folders, such as `rm -rf`, and commands that erase or change a disk. After Gemini's own check, the window shows the command and its folder. Press `a` to allow it or `d` to refuse it. If nobody presses a key within a minute of Gemini's request, it doesn't run. Keys pressed in the first second don't count, so that one you were already typing can't allow anything. Other activity appears after you answer.
+
+- **Someone has to be at the computer.** If you use Gemini from your phone and nobody is at the computer, these commands are always refused. The same happens when geminipc isn't running in a terminal.
+- **A command for another computer asks in that computer's window**, if it has the setting.
+- **This is not a lock.** geminipc recognizes these commands by their text, so scripts, programs and unusual commands can delete folders without asking. A command could also turn the setting off in `~/.geminipc.json`. The window shows a line when that happens. File tools and imported MCP tools never ask.
 
 ### Recovering files
 
@@ -138,7 +149,7 @@ Local processes and Streamable HTTP servers are supported. Use HTTPS for remote 
 
 For large tool collections, set `"mcpMode": "search"` in `~/.geminipc.json` to expose `find_mcp_tools` and `call_mcp_tool`. Imported tools are blocked in read-only mode unless you explicitly list their original names in that server's `readOnlyTools` array. Only allow tools you trust.
 
-Changes to computers, projects, MCP settings and denied paths reload about every two seconds. Invalid JSON keeps the previous settings active. Gemini may need a reconnect to see newly advertised tools.
+Changes to computers, projects, MCP settings, denied paths and `askInWindow` reload about every two seconds. Invalid JSON keeps the previous settings active. Gemini may need a reconnect to see newly advertised tools.
 
 ## Safety
 

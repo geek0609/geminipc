@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -36,6 +37,9 @@ type callMeta struct {
 	status    string
 	summary   string
 	computer  string
+
+	ctx   context.Context // ends when the request does
+	began time.Time       // when the request came in
 }
 
 type server struct {
@@ -47,6 +51,8 @@ type server struct {
 	projects map[string]string        // saved project folders by name
 	policy   *pathPolicy
 	mcpMode  string // "" / "direct" or "search"
+
+	askInWindow bool
 
 	mcpMgr   *mcpManager
 	mcpTools map[string]mcpTool // legacy direct map used by existing tests
@@ -117,6 +123,12 @@ func (s *server) currentMCPMode() string {
 	return s.mcpMode
 }
 
+func (s *server) asksInWindow() bool {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.askInWindow
+}
+
 func (s *server) touchActivity() {
 	s.lastActivity.Store(time.Now().UnixNano())
 }
@@ -167,11 +179,15 @@ type request struct {
 		Name            string          `json:"name"`
 		Arguments       json.RawMessage `json:"arguments"`
 	} `json:"params"`
+
+	ctx   context.Context
+	began time.Time
 }
 
 type object = map[string]any
 
 func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
+	began := time.Now()
 	if !s.signedIn(r) {
 		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+s.base+`/.well-known/oauth-protected-resource/mcp", scope="mcp"`)
 		reply(w, 401, object{"error": "invalid_token"})
@@ -202,6 +218,7 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 		if m.ID == nil {
 			continue // a notification
 		}
+		m.ctx, m.began = r.Context(), began
 		answer := object{"jsonrpc": "2.0", "id": m.ID}
 		if result := s.answer(m); result != nil {
 			answer["result"] = result
@@ -298,7 +315,7 @@ func (s *server) answer(m request) any {
 		if s.cockpit != nil && s.cockpit.readOnly.Load() && !s.isToolReadOnly(m.Params.Name) {
 			return object{"content": []object{{"type": "text", "text": "Error: " + errReadOnlyMsg}}, "isError": true}
 		}
-		meta := &callMeta{computer: "main"}
+		meta := &callMeta{computer: "main", ctx: m.ctx, began: m.began}
 		text, err := s.callWithMeta(m.Params.Name, m.Params.Arguments, meta)
 		if err != nil {
 			text = "Error: " + err.Error()

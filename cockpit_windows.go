@@ -50,6 +50,8 @@ func (t *windowsRawTerminal) exitRaw() error {
 	return err
 }
 
+func (t *windowsRawTerminal) flushKeys() error { return windows.FlushConsoleInputBuffer(windows.Stdin) }
+
 func (t *windowsRawTerminal) readKey() (byte, error) {
 	var buf [1]byte
 	_, err := os.Stdin.Read(buf[:])

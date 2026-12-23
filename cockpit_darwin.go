@@ -55,6 +55,10 @@ func (t *unixRawTerminal) exitRaw() error {
 	return err
 }
 
+func (t *unixRawTerminal) flushKeys() error {
+	return unix.IoctlSetPointerInt(t.fd, unix.TIOCFLUSH, unix.TCIFLUSH)
+}
+
 func (t *unixRawTerminal) readKey() (byte, error) {
 	var buf [1]byte
 	_, err := os.Stdin.Read(buf[:])

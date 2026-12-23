@@ -299,12 +299,14 @@ func (j *job) drainOutput() string {
 }
 
 // reportParts waits for the command and returns its raw (unshortened) output and state tag.
-func (j *job) reportParts() (out, state string) {
+func (j *job) reportParts() (out, state string) { return j.reportWithin(maxWait) }
+
+func (j *job) reportWithin(wait time.Duration) (out, state string) {
 	select {
 	case <-j.done:
 		state = j.end
 		j.remove()
-	case <-time.After(maxWait):
+	case <-time.After(wait):
 		state = fmt.Sprintf("still running as job %d", j.id)
 	}
 	return j.drainOutput(), state

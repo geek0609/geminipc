@@ -2,12 +2,14 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const (
@@ -19,11 +21,13 @@ type rawTerminal interface {
 	enterRaw() error
 	exitRaw() error
 	readKey() (byte, error)
+	flushKeys() error // drops keys that were typed but not read yet
 }
 
 type cockpitState struct {
 	paused   atomic.Bool
 	readOnly atomic.Bool
+	closing  atomic.Bool
 
 	noteMu      sync.Mutex
 	pendingNote string
@@ -32,6 +36,12 @@ type cockpitState struct {
 	logMu    sync.Mutex // serializes stdout writes and prompt buffering
 	bufLogs  []string
 	inPrompt bool
+
+	// also guarded by logMu
+	keys      bool        // someone can press keys
+	questions []*question // oldest first
+	shown     *question   // the one on the screen, which a and d answer
+	lastKey   time.Time
 
 	term    rawTerminal
 	undo    *undoTape
@@ -70,7 +80,7 @@ func newCockpitState(undo *undoTape) *cockpitState {
 func (c *cockpitState) logLine(formatted string) {
 	c.logMu.Lock()
 	defer c.logMu.Unlock()
-	if c.inPrompt {
+	if c.inPrompt || c.shown != nil {
 		c.bufLogs = append(c.bufLogs, formatted)
 		return
 	}
@@ -80,6 +90,7 @@ func (c *cockpitState) logLine(formatted string) {
 func (c *cockpitState) beginPrompt() {
 	c.logMu.Lock()
 	c.inPrompt = true
+	c.shown = nil // shown again after the prompt
 	c.logMu.Unlock()
 	if c.term != nil {
 		_ = c.term.exitRaw()
@@ -87,17 +98,13 @@ func (c *cockpitState) beginPrompt() {
 }
 
 func (c *cockpitState) endPrompt() {
-	c.logMu.Lock()
-	c.inPrompt = false
-	buffered := c.bufLogs
-	c.bufLogs = nil
-	for _, line := range buffered {
-		writeStdout(line)
-	}
-	c.logMu.Unlock()
 	if c.term != nil {
 		_ = c.term.enterRaw()
 	}
+	c.logMu.Lock()
+	c.inPrompt = false
+	c.showQuestion()
+	c.logMu.Unlock()
 }
 
 func (c *cockpitState) setNote(note string) bool {
@@ -123,6 +130,12 @@ func (c *cockpitState) takeNote() string {
 func (c *cockpitState) statusTitle() string {
 	if c.paused.Load() {
 		return "geminipc • PAUSED"
+	}
+	c.logMu.Lock()
+	asking := len(c.questions) > 0
+	c.logMu.Unlock()
+	if asking {
+		return "geminipc • ALLOW COMMAND?"
 	}
 	if c.readOnly.Load() {
 		return "geminipc • READ-ONLY"
@@ -150,14 +163,22 @@ func (c *cockpitState) startInteractive(term rawTerminal) error {
 	c.term = term
 	activeCockpit.Store(c)
 	setRestoreTerminal(func() {
+		c.closing.Store(true)
 		activeCockpit.Store(nil)
 		_ = term.exitRaw()
 	})
+	c.logMu.Lock()
+	c.keys = true
+	c.logMu.Unlock()
 	c.updateTitle()
 	go func() {
 		for {
 			b, err := term.readKey()
 			if err != nil {
+				c.logMu.Lock()
+				c.keys = false
+				c.logMu.Unlock()
+				c.refuseQuestions(errAskNoKeys)
 				return
 			}
 			c.handleKey(b, bufio.NewReader(os.Stdin))
@@ -173,10 +194,17 @@ func (c *cockpitState) readPromptLine(prompt string, r *bufio.Reader) string {
 }
 
 func (c *cockpitState) handleKey(b byte, r *bufio.Reader) {
+	if c.answerKey(b) {
+		return
+	}
+	defer c.refreshQuestion()
 	switch b {
 	case 'p', 'P':
 		paused := !c.paused.Load()
 		c.paused.Store(paused)
+		if paused {
+			c.refuseQuestions(errors.New(errPausedMsg))
+		}
 		c.updateTitle()
 		if paused {
 			logf("PAUSED — incoming calls refused until resumed (press p)")
@@ -186,6 +214,9 @@ func (c *cockpitState) handleKey(b byte, r *bufio.Reader) {
 	case 'r', 'R':
 		ro := !c.readOnly.Load()
 		c.readOnly.Store(ro)
+		if ro {
+			c.refuseQuestions(errors.New(errReadOnlyMsg))
+		}
 		c.updateTitle()
 		if ro {
 			logf("READ-ONLY ON — destructive tools and uploads blocked (press r)")

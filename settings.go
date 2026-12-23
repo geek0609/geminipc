@@ -26,6 +26,8 @@ type settings struct {
 	MCPMode    string                   `json:"mcpMode,omitempty"`    // "" / "direct" or "search"
 	DenyPaths  []string                 `json:"denyPaths,omitempty"`  // extra paths Gemini cannot read, write, list, or link
 	AllowPaths []string                 `json:"allowPaths,omitempty"` // exceptions to the sensitive paths that are blocked by default
+
+	AskInWindow bool `json:"askInWindow,omitempty"` // the riskiest commands wait for a key in the window
 }
 
 func homeFile(name ...string) string {

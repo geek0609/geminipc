@@ -93,3 +93,12 @@ func terminalCapabilities() (interactive, ansi bool) {
 	interactive = windows.GetConsoleMode(windows.Stdout, &mode) == nil
 	return interactive, interactive && mode&windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0
 }
+
+// terminalWidth is 0 when it is not known.
+func terminalWidth() int {
+	var info windows.ConsoleScreenBufferInfo
+	if windows.GetConsoleScreenBufferInfo(windows.Stdout, &info) != nil {
+		return 0
+	}
+	return int(info.Window.Right-info.Window.Left) + 1
+}

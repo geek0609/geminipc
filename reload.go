@@ -139,6 +139,8 @@ func (s *server) applyReloadedSettings(next settings) {
 	s.projects = maps.Clone(next.Projects)
 	s.policy = newPol
 	s.mcpMode = strings.TrimSpace(next.MCPMode)
+	askChanged := s.askInWindow != next.AskInWindow
+	s.askInWindow = next.AskInWindow
 	s.cfgMu.Unlock()
 
 	if len(compAdded) > 0 {
@@ -152,6 +154,11 @@ func (s *server) applyReloadedSettings(next settings) {
 	}
 	if len(projRemoved) > 0 {
 		logf("Reloaded projects removed: %s", strings.Join(projRemoved, ", "))
+	}
+	if askChanged && next.AskInWindow {
+		logf("askInWindow is on: commands that delete whole folders or change a disk wait for a key in this window")
+	} else if askChanged {
+		logf("askInWindow is OFF: no command waits for a key in this window anymore")
 	}
 	if keyChanged {
 		logf("Client secret rotated (existing Gemini sessions disconnected)")

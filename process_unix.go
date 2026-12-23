@@ -63,3 +63,12 @@ func terminalCapabilities() (interactive, ansi bool) {
 	_, err := unix.IoctlGetWinsize(int(os.Stdout.Fd()), unix.TIOCGWINSZ)
 	return err == nil, err == nil
 }
+
+// terminalWidth is 0 when it is not known.
+func terminalWidth() int {
+	size, err := unix.IoctlGetWinsize(int(os.Stdout.Fd()), unix.TIOCGWINSZ)
+	if err != nil {
+		return 0
+	}
+	return int(size.Col)
+}
