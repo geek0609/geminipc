@@ -294,7 +294,7 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, answers[0])
 	}
 	if r.Context().Err() != nil {
-		for _, putBack := range lost {
+		for _, putBack := range slices.Backward(lost) { // the newest output first, because each goes in front
 			putBack()
 		}
 	}
