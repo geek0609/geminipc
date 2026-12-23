@@ -8,6 +8,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const errOtherDrive = windows.ERROR_NOT_SAME_DEVICE // a move between two drives, which only a copy can do
+
 // evalLinks is filepath.EvalSymlinks, but asks Windows where a path leads. EvalSymlinks does not follow
 // junctions or subst drives, and stops with an error at a symlink that leads through a junction.
 // When it cannot tell, it says fs.ErrNotExist, so the caller goes on with the parent folder.

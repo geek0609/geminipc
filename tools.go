@@ -336,13 +336,10 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 			required: []string{"path"}, properties: object{"path": path},
 			run: func(a arguments) (string, error) {
 				msg, undoID, err := trashFile(a.Path, pol, s.undo)
-				if err != nil {
-					return "", err
-				}
 				if meta != nil {
-					meta.undoID = undoID
+					meta.undoID = undoID // also with an error, when only part could be deleted
 				}
-				return msg, nil
+				return msg, err
 			},
 		}, {
 			name: "recent_activity", about: "Show the last 25 actions performed in this geminipc session and any open jobs.", readOnly: true,

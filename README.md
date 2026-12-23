@@ -159,7 +159,7 @@ What the window shows is also saved in `~/.geminipc.log`, so you can see later w
 
 Use `u` on the computer where the change happened. Writes, edits and uploads record the previous contents for files up to 10 MiB, with a 50 MiB session budget. Undo checks that the current contents still match what geminipc wrote. Snapshots expire when the session ends. Shell commands and imported tools have no undo history.
 
-The `trash_file` tool moves items into `~/.geminipc-trash`. They stay there after exit, so you can recover them manually or delete them to free space.
+The `trash_file` tool moves items into `~/.geminipc-trash`. They stay there after exit, so you can recover them manually or delete them to free space. A folder that a program is using stays where it is. Things on another drive are copied and then deleted. If part of the original can't be deleted, undo puts back what is missing and changes nothing that is still there.
 
 ### Providing a temporary secret
 
