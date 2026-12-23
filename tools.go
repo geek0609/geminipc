@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -480,7 +481,11 @@ func (s *server) callWithMeta(name string, input json.RawMessage, meta *callMeta
 		if _, ok := others[a.Computer]; !ok {
 			return "", fmt.Errorf("there is no computer named %s. Use one of: %s", a.Computer, strings.Join(s.names(), ", "))
 		}
-		return s.forward(name, a, given)
+		ctx := context.Background()
+		if meta != nil && meta.ctx != nil {
+			ctx = meta.ctx
+		}
+		return s.forward(ctx, name, a, given)
 	}
 	for _, t := range s.toolsWithMeta(meta) {
 		if t.name != name {

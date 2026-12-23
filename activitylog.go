@@ -30,6 +30,12 @@ type fileLog struct {
 	size int64
 }
 
+func (l *fileLog) isOn() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.on
+}
+
 func (l *fileLog) set(on bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -54,6 +60,10 @@ func (l *fileLog) write(now time.Time, text string) {
 		return
 	}
 	line := now.Format("2006-01-02 15:04:05") + "  " + strings.ReplaceAll(text, "\n", "\n                     ") + "\n"
+	if int64(len(line)) > l.max { // a command can be megabytes long
+		const cut = "\n                     [cut]\n"
+		line = utf8Prefix(line, int(l.max)-len(cut)) + cut
+	}
 	if l.file != nil && l.size+int64(len(line)) > l.max {
 		l.close()
 		_ = os.Rename(l.path, l.path+".1")

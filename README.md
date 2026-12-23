@@ -107,26 +107,29 @@ Commands that delete whole folders, such as `rm -rf`, and commands that erase or
 |---|---|
 | `a` | Allow it once |
 | `d` | Refuse it |
-| `f` | Allow it, and other simple deletes inside the same folder until geminipc closes. Not offered for your home folder or a whole drive. Press `f` again later to take it back |
+| `f` | Allow it, and other simple deletes inside the same folder until geminipc closes. Press `f` again later to take it back |
+
+The window offers `f` only when the command does nothing except delete files or folders inside its own folder. It never offers `f` in your home folder or at the top of a drive.
 
 If nobody answers within a minute of Gemini's request, it doesn't run. Keys pressed in the first second don't count, so that one you were already typing can't allow anything. Other activity appears after you answer.
 
 - **To answer from your phone**, press `m` in the geminipc window and follow the steps. See [below](#answer-from-your-phone). Without a phone, these commands are refused when nobody is at the computer or geminipc isn't running in a terminal.
 - **To turn this off**, add `"askInWindow": false` to `~/.geminipc.json`. To turn it off for one session, start geminipc with `--dangerously-skip-permissions`, which also skips the questions for MCP servers and shows a warning. A tricked Gemini could then delete your files. Gemini's own check stays on.
 - **A command for another computer asks on that computer**, with its own settings.
-- **This is not a lock.** geminipc recognizes these commands by their text, so scripts, programs and unusual commands can delete folders without asking. A command could also change `~/.geminipc.json`. The window shows a line when a question setting or the phone changes there. File tools never ask.
+- **This is not a lock.** geminipc recognizes these commands by their text, so scripts, programs and unusual commands can delete folders without asking. They can also get around the questions: change `~/.geminipc.json` to turn them off or to let another phone answer, read a pairing code in the window, or press keys in it. The window shows a line when `askInWindow` or the phone changes in the settings. For an MCP server it only shows that the server started again. File tools never ask.
 
 #### Answer from your phone
 
 geminipc sends the notification through [ntfy](https://ntfy.sh), a free app, or through your own ntfy server. You answer on a page that comes from your computer.
 
-- The ntfy server can see that a question is waiting and its link, but not the command. The link only works in the browser that you paired with the code from the geminipc window, so neither the ntfy server nor Gemini can answer.
-- If you answer after Gemini stopped waiting, you have 10 minutes. Then tell Gemini to try again. It can do exactly that one thing, once, within 5 minutes.
-- Press `m` again to pair another phone or turn it off. Do that if you lose the phone.
+- The ntfy server can see that a question is waiting and its link, but not the command. The link is not enough to answer. It only works in the browser that you paired with the code from the geminipc window.
+- Anyone who learns the topic can send you fake notifications. **Before you enter the pairing code, check that the page has the address shown in the geminipc window.** Never enter the code anywhere else.
+- If Gemini has stopped waiting, you can still answer for 10 minutes. After you allow something, tell Gemini to try again within 5 minutes. It can do exactly that one thing, once.
+- Press `m` again to pair another phone or turn it off. If you lose the phone, turn it off right away, because it can answer until a new one is paired. `geminipc reset` doesn't turn it off.
 
 #### Ask before MCP tools
 
-To be asked before each call to an MCP server's tools, add `"askInWindow": true` to that server in `~/.geminipc.json`. Tools in its `readOnlyTools` don't ask.
+To be asked before each call to an MCP server's tools, add `"askInWindow": true` to that server in `~/.geminipc.json`. Tools in its `readOnlyTools` don't ask. This is separate from the setting for commands, so turning one off leaves the other on.
 
 ### Activity log
 
@@ -201,7 +204,7 @@ Add paths to the `denyPaths` array in `~/.geminipc.json` to block more. To let G
 2. Delete these files:
    - **Windows:** `geminipc.exe` and `cloudflared.exe` in `%LOCALAPPDATA%\Microsoft\WindowsApps`
    - **macOS and Linux:** `geminipc` and `cloudflared` in `~/.local/bin`
-   - `.geminipc.json` in your user folder
+   - `.geminipc.json`, `.geminipc.log` and `.geminipc.log.1` in your user folder
 
 ## Build it yourself
 

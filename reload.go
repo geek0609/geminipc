@@ -174,12 +174,11 @@ func (s *server) applyReloadedSettings(next settings) {
 		}
 	}
 	if l := activityFile.Load(); l != nil {
-		if on := onByDefault(next.ActivityLog); !on {
+		on := onByDefault(next.ActivityLog)
+		if !on && l.isOn() {
 			logf("The activity log is off")
-			l.set(false)
-		} else {
-			l.set(true)
 		}
+		l.set(on)
 	}
 	if keyChanged {
 		logf("Client secret rotated (existing Gemini sessions disconnected)")

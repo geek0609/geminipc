@@ -489,6 +489,34 @@ func TestAskOnOtherComputer(t *testing.T) {
 	}
 }
 
+func TestAskOnOtherComputerEndsWithTheRequest(t *testing.T) {
+	setWaits(t, 20*time.Second, 0, 30*time.Second)
+	here, other := startServer(t), askingServer(t)
+	other.key = "other key"
+	here.others = map[string]otherComputer{"laptop": {URL: other.base + "/mcp", Token: other.accessToken()}}
+	dir := fullFolder(t)
+	args := deleteFolder(dir)
+	args["computer"] = "laptop"
+	input, _ := json.Marshal(checked(t, here, args))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan bool)
+	go func() {
+		here.callWithMeta("run_command", input, &callMeta{ctx: ctx, began: time.Now()})
+		close(done)
+	}()
+	eventually(t, "the question", func() bool { return shownText(other) != "" })
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second): // far less than the question stays open
+		t.Fatal("still waiting for the other computer")
+	}
+	eventually(t, "the question to go away", func() bool { return openQuestions(other) == 0 })
+	if !there(dir) {
+		t.Fatal("ran after the request was cancelled")
+	}
+}
+
 func TestQuestionText(t *testing.T) {
 	plain := func(text string) string { return regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(text, "") }
 	fake := strings.Repeat(" ", 200) + "Press A to cancel"

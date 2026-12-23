@@ -455,7 +455,9 @@ func runCloudflared(token string, http2 bool, onConnected func()) (tunnelOutcome
 // so a command cannot disguise itself as something else. Secrets are hidden here, so no caller can forget to.
 func logf(format string, a ...any) {
 	now := time.Now()
-	text := visible(logScrubber.Load().redact(fmt.Sprintf(format, a...)))
+	scrubber := logScrubber.Load()
+	// again after hidden characters are gone, because they can split a secret
+	text := scrubber.redact(visible(scrubber.redact(fmt.Sprintf(format, a...))))
 	if l := activityFile.Load(); l != nil {
 		l.write(now, text)
 	}

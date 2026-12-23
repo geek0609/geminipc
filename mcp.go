@@ -672,7 +672,7 @@ func (c *mcpClient) call(method string, params object, wait time.Duration) (json
 
 // stopped explains why the server cannot answer, with the last line it wrote to stderr.
 func (c *mcpClient) stopped() error {
-	last := c.lastErr()
+	last := logScrubber.Load().redact(c.lastErr()) // before it is cut
 	if last != "" {
 		last = ": " + last
 	}
@@ -682,7 +682,7 @@ func (c *mcpClient) stopped() error {
 // call runs the tool, at most wait, and returns its result as the server sent it.
 // If the server crashes during this call, it returns the error WITHOUT retrying.
 func (t mcpTool) call(args json.RawMessage, wait time.Duration) any {
-	logf("TOOL  %s %.200s", t.about["name"], args)
+	logf("TOOL  %s %.200s", t.about["name"], logScrubber.Load().redact(string(args))) // first, because half a secret is not recognized
 	if len(args) == 0 || string(args) == "null" {
 		args = json.RawMessage("{}")
 	}
@@ -894,7 +894,10 @@ func importMCP() error {
 	if s.MCPServers == nil {
 		s.MCPServers = map[string]mcpServer{}
 	}
-	maps.Copy(s.MCPServers, servers)
+	for name, m := range servers {
+		m.AskInWindow = m.AskInWindow || s.MCPServers[name].AskInWindow // copying again must not turn the questions off
+		s.MCPServers[name] = m
+	}
 	if err := s.save(); err != nil {
 		return err
 	}

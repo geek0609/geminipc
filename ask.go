@@ -114,16 +114,20 @@ func (s *server) askUser(kind askKind, command, cwd string, meta *callMeta) (tim
 		err = s.cockpit.stillAllowed(ctx, began)
 	}
 	if err != nil {
-		status := "not run"
+		status, tool := "not run", ""
+		if kind == askTool { // a command was already shown when it was held
+			tool, _, _ = strings.Cut(command, " ")
+			tool = "  " + tool
+		}
 		switch {
 		case errors.Is(err, errAskRefused):
 			status = "refused by the user"
-			logf("REFUSED by you")
+			logf("REFUSED by you%s", tool)
 		case errors.Is(err, errAskNoAnswer), errors.Is(err, errAskLate):
 			status = "no answer"
-			logf("NOT RUN, because nobody answered in time")
+			logf("NOT RUN, because nobody answered in time%s", tool)
 		default:
-			logf("NOT RUN  %v", err)
+			logf("NOT RUN  %v%s", err, tool)
 		}
 		if meta != nil {
 			meta.status = status

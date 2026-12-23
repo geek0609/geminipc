@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,9 +45,9 @@ func checkURL(address string) error {
 }
 
 // ask sends one JSON-RPC request to another computer and reads the result into result.
-func ask(name string, c otherComputer, method string, params object, result any) error {
+func ask(ctx context.Context, name string, c otherComputer, method string, params object, result any) error {
 	body, _ := json.Marshal(object{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-	req, err := http.NewRequest("POST", c.URL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", c.URL, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -72,7 +73,8 @@ func ask(name string, c otherComputer, method string, params object, result any)
 var stillRunning = regexp.MustCompile(`\[still running as job (\d+)\]$`)
 
 // forward runs a tool on another computer, which logs the details in its own window.
-func (s *server) forward(tool string, a arguments, given map[string]json.RawMessage) (string, error) {
+// It ends with Gemini's request, so that a question there does not stay open for nothing.
+func (s *server) forward(ctx context.Context, tool string, a arguments, given map[string]json.RawMessage) (string, error) {
 	name := a.Computer
 	// main makes the other computer run it itself, even when it has its own list
 	given["computer"] = json.RawMessage(`"main"`)
@@ -94,7 +96,7 @@ func (s *server) forward(tool string, a arguments, given map[string]json.RawMess
 		IsError bool
 	}
 	others := s.snapshotOthers()
-	if err := ask(name, others[name], "tools/call", object{"name": tool, "arguments": json.RawMessage(args)}, &result); err != nil {
+	if err := ask(ctx, name, others[name], "tools/call", object{"name": tool, "arguments": json.RawMessage(args)}, &result); err != nil {
 		return "", err
 	}
 	text := ""
@@ -209,7 +211,7 @@ func checkComputer(name string, c otherComputer) (string, error) {
 	var list struct {
 		Tools []struct{ Name, Description string }
 	}
-	if err := ask(name, c, "tools/list", object{}, &list); err != nil {
+	if err := ask(context.Background(), name, c, "tools/list", object{}, &list); err != nil {
 		return "", err
 	}
 	for _, t := range list.Tools {

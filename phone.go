@@ -19,7 +19,7 @@ import (
 
 // A paired phone can answer questions too. The notification goes to the phone through ntfy and not
 // through the chat, and its link is not enough to answer: the page also needs the cookie that the phone
-// got when it was paired with a code from this window. So neither Gemini nor ntfy can answer.
+// got when it was paired with a code from this window. So what Gemini and ntfy get to see is not enough to answer.
 
 //go:embed phone.html
 var phoneHTML string
@@ -105,6 +105,7 @@ func (s *server) savePhone(phone *phoneSettings) error {
 	s.cfgMu.Lock()
 	s.phone = phone
 	s.cfgMu.Unlock()
+	s.cockpit.dropLate() // what the phone before it allowed no longer counts
 	return nil
 }
 
@@ -119,11 +120,13 @@ func (s *server) setupPhone(r *bufio.Reader) {
 	if s.currentPhone() != nil {
 		switch strings.ToLower(c.readPromptLine("\n  Your phone can answer questions. Type off to stop that, new to pair again, or press Enter to keep it: ", r)) {
 		case "off":
+			s.phoneMu.Lock()
+			s.pairing = nil // a code that is still open could turn it on again
+			s.phoneMu.Unlock()
 			if err := s.savePhone(nil); err != nil {
 				say("  Could not save: " + err.Error())
 				return
 			}
-			c.dropLate()
 			say("  Your phone can no longer answer.")
 			return
 		case "new":
@@ -162,7 +165,9 @@ func (s *server) setupPhone(r *bufio.Reader) {
 		say("  Could not send the notification: " + err.Error())
 		return
 	}
-	say("\n  3. Tap the notification on your phone and enter this code within 10 minutes:\n\n       " + p.code[:4] + "-" + p.code[4:] + "\n")
+	// whoever knows the topic can send a notification that opens a copy of the page and pass the code on
+	say("\n  3. Tap the notification on your phone. Check that the page's address starts with\n\n       " + s.base + "/\n\n" +
+		"     and then enter this code there within 10 minutes. Never enter it anywhere else:\n\n       " + p.code[:4] + "-" + p.code[4:] + "\n")
 }
 
 type phoneView struct {
@@ -188,42 +193,52 @@ func setPhoneCookie(w http.ResponseWriter, value string) {
 
 // The link opens the form for the code in the window. The code is what proves that it is the user's phone.
 func (s *server) pairPhone(w http.ResponseWriter, r *http.Request) {
-	gone := phoneView{Title: "Link expired", Message: "Press m in the geminipc window to start again."}
-	s.phoneMu.Lock()
-	defer s.phoneMu.Unlock()
-	p := s.pairing
-	if p == nil || !same(r.PathValue("id"), p.id) || time.Now().After(p.until) {
-		showPhonePage(w, 403, gone)
+	code := ""
+	if r.Method == "POST" {
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+		code = strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(r.PostFormValue("code")))
+	}
+	// Only checkPairing takes phoneMu. Holding it while a slow client sends or receives would block the m key.
+	push, status, view := s.checkPairing(r.PathValue("id"), r.Method == "POST", code)
+	if push == "" {
+		showPhonePage(w, status, view)
 		return
 	}
-	form := phoneView{Title: "Pair this phone", Pair: true, Computer: computer}
-	if r.Method != "POST" {
-		showPhonePage(w, 200, form)
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
-	code := strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(r.PostFormValue("code")))
-	if !same(code, p.code) {
-		if p.tries++; p.tries >= pairTries {
-			s.pairing = nil
-			showPhonePage(w, 403, gone)
-			return
-		}
-		form.Message = "That is not the code in the geminipc window. Try again."
-		showPhonePage(w, 403, form)
-		return
-	}
-	s.pairing = nil
 	token := rand.Text() + rand.Text()
-	if err := s.savePhone(&phoneSettings{Push: p.push, Key: hashOf(token)}); err != nil {
+	if err := s.savePhone(&phoneSettings{Push: push, Key: hashOf(token)}); err != nil {
 		logf("Could not save the phone: %v", err)
 		showPhonePage(w, 500, phoneView{Title: "Could not save", Message: "See the geminipc window on your computer."})
 		return
 	}
-	s.scrubber.addDynamic(p.push)
+	s.scrubber.addDynamic(push)
 	logf("A phone was paired. It can now answer questions. Press m to change that")
 	setPhoneCookie(w, token)
 	showPhonePage(w, 200, phoneView{Title: "Paired", Message: "You get a notification when Gemini needs your answer. You can close this page."})
+}
+
+// checkPairing returns where to send notifications when the code is right, or else the page to show.
+func (s *server) checkPairing(id string, sent bool, code string) (push string, status int, view phoneView) {
+	gone := phoneView{Title: "Link expired", Message: "Press m in the geminipc window to start again."}
+	s.phoneMu.Lock()
+	defer s.phoneMu.Unlock()
+	p := s.pairing
+	if p == nil || !same(id, p.id) || time.Now().After(p.until) {
+		return "", 403, gone
+	}
+	form := phoneView{Title: "Pair this phone", Pair: true, Computer: computer}
+	if !sent {
+		return "", 200, form
+	}
+	if !same(code, p.code) {
+		if p.tries++; p.tries >= pairTries {
+			s.pairing = nil
+			return "", 403, gone
+		}
+		form.Message = "That is not the code in the geminipc window. Try again."
+		return "", 403, form
+	}
+	s.pairing = nil
+	return p.push, 0, phoneView{}
 }
 
 // pairedPhone returns the phone's cookie, or "" for anyone else.

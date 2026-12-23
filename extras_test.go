@@ -3,11 +3,13 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestPlainDeleteInside(t *testing.T) {
@@ -34,13 +36,21 @@ func TestPlainDeleteInside(t *testing.T) {
 			t.Errorf("allowed: %s", c)
 		}
 	}
-	if runtime.GOOS != "windows" { // links need a permission on Windows
-		if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
-			t.Fatal(err)
+	linkFolder(t, outside, filepath.Join(dir, "link"))
+	if plainDeleteInside("rm -r link/x", dir, folder) {
+		t.Error("a link led out of the folder")
+	}
+}
+
+// linkFolder makes a symlink, or a junction on Windows, where symlinks need a permission.
+func linkFolder(t *testing.T, target, link string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
 		}
-		if plainDeleteInside("rm -r link/x", dir, folder) {
-			t.Error("a link led out of the folder")
-		}
+	} else if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -60,6 +70,11 @@ func TestFolderToAllow(t *testing.T) {
 		if got := folderToAllow("rm -r build", folder); got != "" {
 			t.Errorf("offers %s", got)
 		}
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	linkFolder(t, home, link)
+	if got := folderToAllow("rm -r project", link); got != "" {
+		t.Errorf("offers the home folder through a link: %s", got)
 	}
 	if folderToAllow("rm -r build; curl x", project) != "" {
 		t.Error("offered for a command that does more")
@@ -217,7 +232,32 @@ func TestActivityLog(t *testing.T) {
 		t.Errorf("sizes: %d and %d", now, old)
 	}
 
+	// a secret can be cut in half, or be split by a character that is removed later
+	mcpTool{about: object{"name": "mcp_x_send"}}.call(json.RawMessage(`{"a":"`+strings.Repeat("x", 180)+`SUPER_SECRET_VALUE"}`), time.Second)
+	logf("SUPER_\u200bSECRET_VALUE")
+	if text := read(path) + read(path+".1"); strings.Contains(text, "SUPER") || !strings.Contains(text, "TOOL  mcp_x_send") {
+		t.Errorf("part of a secret was kept: %s", text)
+	}
+	s.askUser(askTool, "mcp_x_delete {}", "", nil)
+	if !strings.Contains(read(path), "in a terminal on that computer, or run the command themselves  mcp_x_delete\n") {
+		t.Errorf("does not say which tool was not called: %s", read(path))
+	}
+	logf("%s", strings.Repeat("é\n", 5000))
+	if now := read(path); len(now) > 2000 || !strings.HasSuffix(now, "[cut]\n") || !utf8.ValidString(now) {
+		t.Errorf("a long entry takes %d bytes", len(now))
+	}
+
 	s.applyReloadedSettings(settings{Key: "test key", ActivityLog: new(false)})
+	if !strings.Contains(read(path), "The activity log is off") {
+		t.Error("turning it off is not in the log")
+	}
+	s.cockpit.inPrompt = true // keeps the lines for this test
+	activeCockpit.Store(s.cockpit)
+	s.applyReloadedSettings(settings{Key: "test key", ActivityLog: new(false), MCPMode: "search"})
+	activeCockpit.Store(nil)
+	if lines := strings.Join(s.cockpit.bufLogs, ""); strings.Contains(lines, "activity log") {
+		t.Errorf("said again after another change: %s", lines)
+	}
 	before := read(path)
 	logf("not kept")
 	if read(path) != before {
@@ -227,5 +267,37 @@ func TestActivityLog(t *testing.T) {
 	logf("kept")
 	if !strings.Contains(read(path), "kept") {
 		t.Error("not turned on again")
+	}
+}
+
+func TestImportMCPKeepsQuestions(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := (settings{Key: "test key", MCPServers: map[string]mcpServer{"x": {Command: "old", AskInWindow: true}}}).save(); err != nil {
+		t.Fatal(err)
+	}
+	from := filepath.Join(home, "from.json")
+	if err := os.WriteFile(from, []byte(`{"mcpServers":{"x":{"command":"new"},"y":{"command":"other"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	answer := filepath.Join(home, "answer")
+	if err := os.WriteFile(answer, []byte(from+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input, err := os.Open(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	stdin := os.Stdin
+	os.Stdin = input
+	defer func() { os.Stdin = stdin }()
+	if err := importMCP(); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := readSettings()
+	if x := saved.MCPServers["x"]; err != nil || x.Command != "new" || !x.AskInWindow || saved.MCPServers["y"].AskInWindow {
+		t.Errorf("%+v %v", saved.MCPServers, err)
 	}
 }
