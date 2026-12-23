@@ -122,7 +122,33 @@ func resolveSymlinks(clean string) string {
 	}
 }
 
-// canonicalPath expands ~, resolves relative paths and symlinks (even for non-existent
+// resolveJunctions follows Windows junctions, which filepath.EvalSymlinks leaves as they are.
+// Every Windows has some, such as C:\Documents and Settings, which is another name for C:\Users.
+func resolveJunctions(path string) (string, error) {
+	for range maxSymlinkHops {
+		next := path
+		for link := path; ; link = filepath.Dir(link) {
+			if info, err := os.Lstat(link); err == nil && info.Mode()&os.ModeIrregular != 0 {
+				target, err := os.Readlink(link)
+				if err == nil {
+					next = resolveSymlinks(filepath.Join(target, strings.TrimPrefix(path, link)))
+				} else if !errors.Is(err, fs.ErrNotExist) { // which means it is something else, such as a cloud file
+					return "", err
+				}
+				if next != path {
+					break
+				}
+			}
+			if filepath.Dir(link) == link {
+				return path, nil
+			}
+		}
+		path = next
+	}
+	return "", errors.New("too many links in the path")
+}
+
+// canonicalPath expands ~, resolves relative paths, symlinks and junctions (even for non-existent
 // targets), strips Windows extended-length prefixes, and lowercases on case-insensitive OSes.
 func canonicalPath(p string) (string, error) {
 	if p == "" {
@@ -138,6 +164,11 @@ func canonicalPath(p string) (string, error) {
 		return "", errPathBlocked
 	}
 	resolved := resolveSymlinks(clean)
+	if runtime.GOOS == "windows" {
+		if resolved, err = resolveJunctions(resolved); err != nil {
+			return "", err
+		}
+	}
 	return normalizeCaseForFS(filepath.Clean(resolved)), nil
 }
 

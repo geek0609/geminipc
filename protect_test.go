@@ -341,3 +341,43 @@ func TestMCPStructuredRedaction(t *testing.T) {
 		t.Errorf("structured result: %s", got)
 	}
 }
+
+func TestJunctionsDoNotHideBlockedFiles(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows has junctions")
+	}
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	settingsFile := filepath.Join(home, ".geminipc.json")
+	if err := os.WriteFile(settingsFile, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	links := t.TempDir()
+	one, two := filepath.Join(links, "one"), filepath.Join(links, "two")
+	linkFolder(t, home, one)
+	linkFolder(t, one, two) // a junction to a junction
+	s := startServer(t)
+	for _, path := range []string{filepath.Join(one, ".geminipc.json"), filepath.Join(two, ".geminipc.json"), filepath.Join(two, ".ssh", "new", "key")} {
+		if text := callTool(t, s, "write_file", object{"path": path, "content": "x"}); text != "Error: "+errPathBlocked.Error() {
+			t.Errorf("%s: %s", path, text)
+		}
+	}
+	if data, _ := os.ReadFile(settingsFile); string(data) != "{}" {
+		t.Error("the settings were replaced")
+	}
+	if got, err := canonicalPath(`C:\Documents and Settings\x\y`); err != nil || got != `c:\users\x\y` {
+		t.Errorf("%s %v", got, err)
+	}
+	// other files behind a junction still work
+	if text := callTool(t, s, "write_file", object{"path": filepath.Join(two, "a.txt"), "content": "x"}); text != "Saved" || !there(filepath.Join(home, "a.txt")) {
+		t.Error(text)
+	}
+	loop := filepath.Join(links, "loop")
+	if err := os.Mkdir(loop, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkFolder(t, loop, filepath.Join(loop, "again"))
+	if got, err := canonicalPath(filepath.Join(loop, "again", "again", "x")); err != nil || !strings.HasSuffix(got, `\loop\x`) {
+		t.Errorf("%s %v", got, err)
+	}
+}
