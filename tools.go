@@ -272,6 +272,9 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 					logf("LINK to download (zip)  %s", a.Path)
 					return s.newLinkWithKind(a.Path, "GET", "zip"), nil
 				}
+				if !ordinaryFile(info) {
+					return "", errNotOrdinary
+				}
 				logf("LINK to download  %s", a.Path)
 				return s.newLink(a.Path, "GET"), nil
 			},

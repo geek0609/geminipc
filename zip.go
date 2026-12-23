@@ -44,34 +44,30 @@ func (z *folderZip) skip(name, why string) {
 	z.leftOut = append(z.leftOut, strings.ReplaceAll(visible(name), "\n", " ")+": "+why)
 }
 
-// allows checks where a path really leads.
-func (z *folderZip) allows(path, name string) bool {
+var errLeadsOut = errors.New("a link that leads out of this folder")
+
+// check looks at where a path really leads.
+func (z *folderZip) check(path string) error {
 	target, err := canonicalPath(path)
 	if err != nil || unusualPath(target) || z.policy.matches(target) {
-		z.blocked++
-		return false
+		return errPathBlocked
 	}
 	if !within(target, []string{z.root}) {
-		z.skip(name, "a link that leads out of this folder")
-		return false
+		return errLeadsOut
 	}
-	return true
+	return nil
 }
 
-// allowsOpened checks the file that was really opened, because the path may have led elsewhere for just that moment.
-func (z *folderZip) allowsOpened(src *os.File, info os.FileInfo, f zipFile) bool {
-	path, err := openedPath(src)
-	if err != nil { // not every drive can tell. Then only the path that was opened can be checked again
-		path = f.path
+// leave notes why a file is not in the ZIP.
+func (z *folderZip) leave(name string, err error) {
+	switch {
+	case errors.Is(err, errPathBlocked):
+		z.blocked++
+	case errors.Is(err, errLeadsOut), errors.Is(err, errNotOrdinary), errors.Is(err, errMoved):
+		z.skip(name, err.Error())
+	default:
+		z.skip(name, "it could not be read")
 	}
-	if !z.allows(path, f.name) {
-		return false
-	}
-	if now, err := os.Stat(path); err != nil || !os.SameFile(now, info) {
-		z.skip(f.name, "it was moved or replaced during the download")
-		return false
-	}
-	return true
 }
 
 // add finds the files of a folder. prefix is the folder's name in the ZIP, with a / at the end.
@@ -82,7 +78,8 @@ func (z *folderZip) add(folder, prefix string) error {
 	}
 	for _, e := range entries {
 		path, name := filepath.Join(folder, e.Name()), prefix+e.Name()
-		if !z.allows(path, name) {
+		if err := z.check(path); err != nil {
+			z.leave(name, err)
 			continue
 		}
 		if escapesOnWindows(name) {
@@ -92,7 +89,7 @@ func (z *folderZip) add(folder, prefix string) error {
 		info, err := os.Stat(path)
 		switch {
 		case err != nil:
-			z.skip(name, "it could not be read")
+			z.leave(name, err)
 		case info.IsDir() && !e.IsDir(): // following it could go in circles
 			z.skip(name, "a link to a folder. What it leads to is inside this folder and handled there")
 		case info.IsDir():
@@ -100,7 +97,7 @@ func (z *folderZip) add(folder, prefix string) error {
 				return err
 			}
 		case !ordinaryFile(info):
-			z.skip(name, "not an ordinary file")
+			z.leave(name, errNotOrdinary)
 		default:
 			z.files = append(z.files, zipFile{path, name})
 			if z.size += info.Size(); len(z.files) > maxZipFiles || z.size > maxZipBytes {
@@ -110,9 +107,6 @@ func (z *folderZip) add(folder, prefix string) error {
 	}
 	return nil
 }
-
-// ordinaryFile refuses pipes and devices, which may never end. Windows has irregular files that are fine, such as OneDrive's.
-func ordinaryFile(info os.FileInfo) bool { return info.Mode()&os.ModeType&^os.ModeIrregular == 0 }
 
 // escapesOnWindows finds names such as ..\..\x and C:x. Elsewhere they are plain file names, but
 // some programs would unzip them outside the chosen folder on Windows.
@@ -141,23 +135,12 @@ func (z *folderZip) write(w io.Writer, scrubber *secretScrubber) error {
 
 // copy returns only errors of the ZIP itself. One bad file must not cost the user the rest.
 func (z *folderZip) copy(zw *zip.Writer, f zipFile) error {
-	if !z.allows(f.path, f.name) { // again, because a link may have changed since
-		return nil
-	}
-	src, err := os.OpenFile(f.path, os.O_RDONLY|openNoWait, 0)
+	src, info, err := openChecked(f.path, z.check) // again, because a link may have changed since
 	if err != nil {
-		z.skip(f.name, "it could not be read")
+		z.leave(f.name, err)
 		return nil
 	}
 	defer src.Close()
-	info, err := src.Stat()
-	if err != nil || !ordinaryFile(info) {
-		z.skip(f.name, "it could not be read")
-		return nil
-	}
-	if !z.allowsOpened(src, info, f) {
-		return nil
-	}
 	header, err := zip.FileInfoHeader(info)
 	if err != nil {
 		z.skip(f.name, "it could not be read")

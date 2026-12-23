@@ -670,25 +670,25 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, errPausedMsg, http.StatusServiceUnavailable)
 		return
 	}
-	if err := s.currentPolicy().checkPath(l.Path); err != nil {
-		http.Error(w, err.Error(), 403)
-		return
-	}
+	policy := s.currentPolicy().matcher()
 	if l.Kind == "zip" {
+		if err := policy.check(l.Path); err != nil {
+			http.Error(w, err.Error(), 403)
+			return
+		}
 		s.serveZip(w, l.Path)
 		return
 	}
-	file, err := os.Open(l.Path)
+	file, info, err := openChecked(l.Path, policy.check)
 	if err != nil {
-		http.Error(w, err.Error(), 404)
+		status := 404
+		if errors.Is(err, errPathBlocked) {
+			status = 403
+		}
+		http.Error(w, "This file can't be downloaded: "+err.Error(), status)
 		return
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		http.Error(w, err.Error(), 500)
-		return
-	}
 	logf("SEND  %s (%d bytes)", l.Path, info.Size())
 	asDownload(w, filepath.Base(l.Path))
 	w.Header().Set("Content-Type", "application/octet-stream")

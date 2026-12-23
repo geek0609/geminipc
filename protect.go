@@ -311,6 +311,13 @@ func (m pathMatcher) matches(target string) bool {
 	return false
 }
 
+func (m pathMatcher) check(path string) error {
+	if m.isDenied(path) {
+		return errPathBlocked
+	}
+	return nil
+}
+
 func (m pathMatcher) isDenied(path string) bool {
 	target, err := canonicalPath(path)
 	if err != nil || unusualPath(target) { // a link can lead to an unusual path
@@ -343,10 +350,59 @@ func (p *pathPolicy) isDenied(path string) bool {
 }
 
 func (p *pathPolicy) checkPath(path string) error {
-	if p.isDenied(path) {
-		return errPathBlocked
+	return p.matcher().check(path)
+}
+
+var (
+	errNotOrdinary = errors.New("not an ordinary file")
+	errMoved       = errors.New("it was moved or replaced while it was opened")
+)
+
+// ordinaryFile refuses pipes and devices, which may never end. Windows has irregular files that are fine, such as OneDrive's.
+func ordinaryFile(info os.FileInfo) bool { return info.Mode()&os.ModeType&^os.ModeIrregular == 0 }
+
+// openChecked opens a file for reading if check allows the path, and also where the opened file really is.
+func openChecked(path string, check func(path string) error) (*os.File, os.FileInfo, error) {
+	if err := check(path); err != nil {
+		return nil, nil, err
 	}
-	return nil
+	// opening a device can already do something
+	if info, err := os.Stat(path); err != nil {
+		return nil, nil, err
+	} else if !ordinaryFile(info) {
+		return nil, nil, errNotOrdinary
+	}
+	file, err := os.OpenFile(path, os.O_RDONLY|openNoWait, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := checkOpened(file, path, check)
+	if err != nil {
+		file.Close()
+		return nil, nil, err
+	}
+	return file, info, nil
+}
+
+// checkOpened checks the file that was really opened, because the path may have led elsewhere for just that moment.
+func checkOpened(file *os.File, path string, check func(path string) error) (os.FileInfo, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !ordinaryFile(info) {
+		return nil, errNotOrdinary
+	}
+	if real, err := openedPath(file); err == nil { // not every drive can tell. Then only the path that was opened can be checked again
+		path = real
+	}
+	if err := check(path); err != nil {
+		return nil, err
+	}
+	if now, err := os.Stat(path); err != nil || !os.SameFile(now, info) {
+		return nil, errMoved
+	}
+	return info, nil
 }
 
 // secretScrubber redacts known static and ephemeral secrets from tool outputs.

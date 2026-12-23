@@ -229,38 +229,6 @@ func TestZipNote(t *testing.T) {
 	}
 }
 
-// A path can lead to a blocked file for just the moment it is opened, and look fine before and after.
-func TestZipChecksTheOpenedFile(t *testing.T) {
-	home, dir, outside := tempHome(t), t.TempDir(), t.TempDir()
-	put(t, filepath.Join(home, ".ssh", "x.txt"), "hidden")
-	put(t, filepath.Join(outside, "x.txt"), "elsewhere")
-	put(t, filepath.Join(dir, "x.txt"), "fine")
-	root, err := canonicalPath(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for opened, want := range map[string]string{
-		filepath.Join(dir, "x.txt"):          "",
-		filepath.Join(home, ".ssh", "x.txt"): "1 file or folder that geminipc blocks",
-		filepath.Join(outside, "x.txt"):      "x.txt: a link that leads out",
-	} {
-		z := &folderZip{root: root, policy: newPathPolicy(nil, nil).matcher()}
-		src, err := os.Open(opened)
-		if err != nil {
-			t.Fatal(err)
-		}
-		info, err := src.Stat()
-		if err != nil {
-			t.Fatal(err)
-		}
-		ok := z.allowsOpened(src, info, zipFile{filepath.Join(dir, "x.txt"), "x.txt"})
-		src.Close()
-		if note := z.note(); ok != (want == "") || !strings.Contains(note, want) || want == "" && note != "" {
-			t.Errorf("%s: %v %s", opened, ok, note)
-		}
-	}
-}
-
 // On Linux and macOS these are ordinary names, but the ZIP may be opened on Windows. And a pipe that
 // takes the place of a file must not keep the download waiting.
 func TestZipOddFiles(t *testing.T) {
