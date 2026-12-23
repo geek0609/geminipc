@@ -353,12 +353,196 @@ func TestAskOnPhoneWithoutTerminal(t *testing.T) {
 	}
 }
 
-func TestPhoneIsRemovedByReload(t *testing.T) {
+// logged collects what logf writes from now on.
+func logged(t *testing.T) func() string {
+	t.Helper()
+	l := &fileLog{path: filepath.Join(t.TempDir(), "log"), max: 1 << 20, on: true}
+	activityFile.Store(l)
+	t.Cleanup(func() { activityFile.Store(nil); l.set(false) })
+	return func() string { data, _ := os.ReadFile(l.path); return string(data) }
+}
+
+func TestPhoneFromOutsideWaitsForRestart(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	s, cookie, _ := withPhone(t)
-	s.applyReloadedSettings(settings{Key: "test key"})
-	if status, page, _ := browse(t, s.base+"/link/approve/x", cookie, nil); status != 403 || !strings.Contains(page, "Not paired") {
-		t.Errorf("%d", status)
+	mine := s.currentPhone()
+	log := logged(t)
+	w := newConfigWatcher(homeFile(".geminipc.json"), time.Hour)
+	projects := 0
+	write := func(phone *phoneSettings) {
+		t.Helper()
+		projects++ // so that each file is another size
+		set := settings{Key: "test key", Phone: phone, Projects: map[string]string{strings.Repeat("x", projects): "/x"}}
+		if err := set.save(); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := w.pollOnce(s); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
 	}
+	can := func(cookie string) bool {
+		status, _, _ := browse(t, s.base+"/link/approve/x", cookie, nil)
+		return status != 403
+	}
+	const line = "ignored until geminipc starts again"
+	theirs := &phoneSettings{Push: "https://ntfy.example.com/theirs", Key: hashOf("their cookie")}
+
+	write(mine)
+	if text := log(); strings.Contains(text, "phone") {
+		t.Errorf("the same phone: %s", text)
+	}
+	write(theirs)
+	write(theirs) // another setting changed
+	if can("their cookie") || !can(cookie) || strings.Count(log(), line) != 1 {
+		t.Errorf("a changed phone counts: %s", log())
+	}
+	if text := s.scrubber.redact(mine.Push + " " + theirs.Push); strings.Contains(text, "topic") || strings.Contains(text, "theirs") {
+		t.Error("shows a topic: " + text)
+	}
+	s.cockpit.grants = map[string]time.Time{"key": time.Now().Add(time.Hour)}
+	write(nil)
+	if can(cookie) || s.cockpit.hasGrant("key") || !strings.Contains(log(), "removed from the settings") {
+		t.Errorf("a removed phone still counts: %s", log())
+	}
+	write(theirs)
+	if can("their cookie") || strings.Count(log(), line) != 2 {
+		t.Errorf("an added phone counts: %s", log())
+	}
+
+	// after a restart it counts, and that is shown
+	if strings.Contains(s.welcome("", false), "Can answer questions") {
+		t.Error("shows a phone that can't answer")
+	}
+	set, err := readSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.configureProtection(set)
+	if !can("their cookie") || !strings.Contains(s.welcome("", false), "Can answer questions") {
+		t.Error("a start does not use or show the phone")
+	}
+}
+
+// What the m key saves is never a change from outside, also when the watcher looks at that moment.
+func TestSavedPhoneIsNotFromOutside(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	s := askingServer(t)
+	if err := (settings{Key: "test key"}).save(); err != nil {
+		t.Fatal(err)
+	}
+	log := logged(t)
+	w := newConfigWatcher(homeFile(".geminipc.json"), time.Hour)
+	phone := &phoneSettings{Push: "https://ntfy.example.com/mine", Key: "key"}
+
+	// the watcher looks between the two steps of savePhone
+	s.phoneFileMu.Lock()
+	if err := (settings{Key: "test key", Phone: phone}).save(); err != nil {
+		t.Fatal(err)
+	}
+	looked := make(chan bool)
+	go func() { w.pollOnce(s); close(looked) }()
+	time.Sleep(200 * time.Millisecond)
+	s.setPhone(phone)
+	s.phoneFileMu.Unlock()
+	<-looked
+
+	// savePhone starts while the watcher is between reading and applying
+	s.phoneFileMu.Lock()
+	saved := make(chan error)
+	go func() { saved <- s.savePhone(nil) }()
+	time.Sleep(200 * time.Millisecond)
+	if set, err := readSettings(); err != nil || set.Phone == nil {
+		t.Errorf("saved while the watcher was busy: %v", err)
+	}
+	s.phoneFileMu.Unlock()
+	if err := <-saved; err != nil {
+		t.Fatal(err)
+	}
+	w.pollOnce(s)
+	if text := log(); s.currentPhone() != nil || strings.Contains(text, "phone") {
+		t.Errorf("taken for a change from outside: %s", text)
+	}
+}
+
+func TestComputerNameOnlyForThePhone(t *testing.T) {
+	setWaits(t, 20*time.Second, 0, 30*time.Second)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	name := computerName()
+	if host, _ := os.Hostname(); host == "" || !strings.Contains(name, host) {
+		t.Fatalf("name = %q", name)
+	}
+	s, cookie, sent := withPhone(t)
+	got := askToRun(t, s, deleteFolder(fullFolder(t)))
+	p := nextPush(t, sent)
+	_, page, _ := browse(t, p.link, cookie, nil)
+	_, other, _ := browse(t, p.link, "", nil)
+	if !strings.Contains(page, "on your "+name+".") || strings.Contains(p.text+other, name) {
+		t.Errorf("approval: %+v %s", p, page)
+	}
+	press(s, "d")
+	<-got
+
+	s.setupPhone(bufio.NewReader(strings.NewReader("new\n" + strings.TrimSuffix(s.phone.Push, "/topic") + "\n\n")))
+	p = nextPush(t, sent)
+	_, form, _ := browse(t, p.link, "", nil)
+	_, paired, _ := browse(t, p.link, "", url.Values{"code": {s.pairing.code}})
+	if !strings.Contains(paired, "answer for your "+name+".") || strings.Contains(p.text+form, name) {
+		t.Errorf("pairing: %+v %s %s", p, form, paired)
+	}
+}
+
+func TestShowsWhoAnswered(t *testing.T) {
+	setWaits(t, 20*time.Second, 0, 30*time.Second)
+	s, cookie, sent := withPhone(t)
+	log := logged(t)
+	expect := func(what, line, entry string) {
+		t.Helper()
+		last := strings.SplitN(s.ledger.format(1), "\n", 2)[0]
+		if !strings.Contains(log(), line) || !strings.Contains(last, entry) {
+			t.Errorf("%s: %s\n%s", what, last, log())
+		}
+	}
+	for _, step := range []struct{ phone, key, line, entry string }{
+		{"", "a", "ALLOWED in this window", "(exit code 0, allowed in the window)"},
+		{"", "d", "REFUSED in this window", "(refused by the user in the window)"},
+		{"allow", "", "ALLOWED on your phone\n", "(exit code 0, allowed on the phone)"},
+		{"refuse", "", "REFUSED on your phone\n", "(refused by the user on the phone)"},
+	} {
+		got := askToRun(t, s, deleteFolder(fullFolder(t)))
+		link := nextPush(t, sent).link
+		if step.phone != "" {
+			answerOnPhone(t, link, cookie, step.phone)
+		} else {
+			press(s, step.key)
+		}
+		<-got
+		expect(step.phone+step.key, step.line, step.entry)
+	}
+
+	s.mcpTools = map[string]mcpTool{"mcp_x_send": {serverName: "x", name: "send", asks: true, about: object{"name": "mcp_x_send"}}}
+	got := make(chan string, 1)
+	go func() { got <- callTool(t, s, "mcp_x_send", object{}) }()
+	answerOnPhone(t, nextPush(t, sent).link, cookie, "refuse")
+	<-got
+	expect("MCP", "REFUSED on your phone  mcp_x_send", "(refused by the user on the phone)")
+
+	askWait = 300 * time.Millisecond
+	dir := fullFolder(t)
+	for _, step := range []struct{ answer, line string }{{"refuse", "REFUSED"}, {"allow", "ALLOWED"}} {
+		callTool(t, s, "run_command", checked(t, s, deleteFolder(dir)))
+		answerOnPhone(t, nextPush(t, sent).link, cookie, step.answer)
+		if !strings.Contains(log(), step.line+" on your phone, after Gemini stopped waiting") {
+			t.Error(log())
+		}
+	}
+	callTool(t, s, "run_command", deleteFolder(dir))
+	expect("late", "ALLOWED on your phone earlier", "(exit code 0, allowed on the phone earlier)")
 }
 
 func TestPhonePageEscapes(t *testing.T) {

@@ -76,7 +76,7 @@ func (w *configWatcher) pollOnce(s *server) (bool, error) {
 	if w.seeded && info.ModTime().Equal(w.lastMod) && info.Size() == w.lastSize {
 		return false, nil
 	}
-	data, err := os.ReadFile(w.path)
+	data, err := w.readFile(s)
 	if err != nil {
 		if !w.hasBad || !info.ModTime().Equal(w.badMod) || info.Size() != w.badSize {
 			logf("Config reload skipped: could not read %s (%v); keeping previous settings", w.path, err)
@@ -106,6 +106,29 @@ func (w *configWatcher) pollOnce(s *server) (bool, error) {
 
 	s.applyReloadedSettings(next)
 	return true, nil
+}
+
+// readFile also applies the phone, in one step with reading it, so that it can't undo what the m key saves at that moment.
+func (w *configWatcher) readFile(s *server) ([]byte, error) {
+	s.phoneFileMu.Lock()
+	data, err := os.ReadFile(w.path)
+	var next settings
+	removed, ignored := false, false
+	if err == nil && json.Unmarshal(data, &next) == nil {
+		removed, ignored = s.reloadPhone(next.Phone)
+	}
+	s.phoneFileMu.Unlock()
+	if removed {
+		s.cockpit.dropLate()
+		logf("The phone was removed from the settings. It can no longer answer questions")
+	}
+	if ignored {
+		if phone := s.currentPhone(); phone != nil {
+			s.scrubber.addDynamic(phone.Push) // still in use, but no longer in the settings
+		}
+		logf("The phone in %s was changed outside this window. The change is ignored until geminipc starts again. If you did not do that, delete \"phone\" from that file now", w.path)
+	}
+	return data, err
 }
 
 func diffMapKeys[V any](oldMap, newMap map[string]V) (added, removed []string) {
@@ -142,8 +165,6 @@ func (s *server) applyReloadedSettings(next settings) {
 	asks := onByDefault(next.AskInWindow)
 	askChanged := s.askInWindow != asks
 	s.askInWindow = asks
-	phoneChanged := (s.phone == nil) != (next.Phone == nil) || s.phone != nil && *s.phone != *next.Phone
-	s.phone = next.Phone
 	s.cfgMu.Unlock()
 
 	if len(compAdded) > 0 {
@@ -164,14 +185,6 @@ func (s *server) applyReloadedSettings(next settings) {
 		logf("askInWindow is on: commands that delete whole folders or change a disk wait for a key in this window")
 	} else if askChanged {
 		logf("askInWindow is OFF: no command waits for a key in this window anymore")
-	}
-	if phoneChanged {
-		s.cockpit.dropLate()
-		if next.Phone != nil {
-			logf("The settings now name another phone that can answer questions. If you did not do that, press m and turn it off")
-		} else {
-			logf("No phone can answer questions anymore")
-		}
 	}
 	if l := activityFile.Load(); l != nil {
 		on := onByDefault(next.ActivityLog)

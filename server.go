@@ -37,6 +37,7 @@ type callMeta struct {
 	status    string
 	summary   string
 	computer  string
+	answer    string // how the user allowed it, when it was asked
 
 	ctx   context.Context // ends when the request does
 	began time.Time       // when the request came in
@@ -67,7 +68,9 @@ type server struct {
 	secrets      *secretStore
 	holds        commandHolds
 	phoneMu      sync.Mutex
-	pairing      *pairing // guarded by phoneMu
+	pairing      *pairing       // guarded by phoneMu
+	phoneFileMu  sync.Mutex     // held while the phone in the settings file and the one in use are compared or changed together
+	ignoredPhone *phoneSettings // from the settings file, guarded by phoneFileMu
 	lastActivity atomic.Int64
 
 	mu    sync.Mutex
@@ -345,6 +348,9 @@ func (s *server) answer(m request) any {
 					status = "ok"
 				}
 			}
+			if meta.answer != "" {
+				status += ", " + meta.answer
+			}
 			s.ledger.record(activityEntry{
 				Computer:  meta.computer,
 				Tool:      m.Params.Name,
@@ -363,7 +369,7 @@ func (s *server) invokeMCPTool(m request, t mcpTool, toolName string, rawArgs js
 	if s.cockpit != nil && s.cockpit.readOnly.Load() && !mcpToolIsReadOnly(t.about) {
 		return object{"content": []object{{"type": "text", "text": "Error: " + errReadOnlyMsg}}, "isError": true}
 	}
-	wait, status := maxWait, ""
+	wait, status, answer := maxWait, "", ""
 	var res any
 	if t.asks && !s.skipAsk {
 		meta := &callMeta{ctx: m.ctx, began: m.began}
@@ -372,6 +378,7 @@ func (s *server) invokeMCPTool(m request, t mcpTool, toolName string, rawArgs js
 			status = meta.status
 			res = object{"content": []object{{"type": "text", "text": "Error: " + err.Error()}}, "isError": true}
 		}
+		answer = meta.answer
 	}
 	if res == nil {
 		res = s.finishMCPResult(t.call(rawArgs, wait))
@@ -387,6 +394,9 @@ func (s *server) invokeMCPTool(m request, t mcpTool, toolName string, rawArgs js
 		if mcpResultIsError(res) {
 			status = "error"
 		}
+	}
+	if answer != "" {
+		status += ", " + answer
 	}
 	if s.ledger != nil {
 		s.ledger.record(activityEntry{

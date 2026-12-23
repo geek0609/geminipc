@@ -31,7 +31,7 @@ const (
 const maxAskLines = 200 // more than anyone can check in the time there is
 
 var (
-	errAskRefused = errors.New("not run, because the user refused this command in the geminipc window. " +
+	errAskRefused = errors.New("not run, because the user refused it. " +
 		"Do not send it again, and do not try to get the same result in another way, such as a different command, a script or smaller steps. " +
 		"Tell the user that it was refused and ask what they want instead")
 	errAskNoAnswer = errors.New("not run, because nobody allowed it in the geminipc window in time. " +
@@ -60,11 +60,12 @@ type question struct {
 	command, cwd string          // redacted, for the page on the phone
 	phone        func(id string) // tells the phone; nil without one
 
-	text   string
-	folder string // F allows deletes in it for this session; "" when that is not offered
-	warned bool
-	until  time.Time  // when the phone may no longer answer it
-	done   chan error // gets one answer, nil when the command may run
+	text    string
+	folder  string // F allows deletes in it for this session; "" when that is not offered
+	warned  bool
+	byPhone bool       // who answered, set before done
+	until   time.Time  // when the phone may no longer answer it
+	done    chan error // gets one answer, nil when the command may run
 }
 
 // questionKey is the same only for exactly the same thing in the same folder.
@@ -93,19 +94,26 @@ func (s *server) askUser(kind askKind, command, cwd string, meta *callMeta) (tim
 		offer = folderToAllow(command, folder)
 	}
 	text, err := questionText(kind, s.scrubber.redact(command), s.scrubber.redact(folder), offer != "", terminalWidth())
-	how := "ALLOWED by you"
+	how, answer := "", "" // for the window and for the recent activity
 	key := questionKey(kind, command, cwd)
 	if err == nil {
 		if s.cockpit.takeGrant(key) {
-			how = "ALLOWED on your phone earlier"
+			how, answer = "ALLOWED on your phone earlier", "allowed on the phone earlier"
 		} else if kind == askCommand && s.cockpit.folderAllowed(command, folder) {
-			how = "ALLOWED, because you allowed deletes in this folder. Press f to ask again"
+			how, answer = "ALLOWED, because you allowed deletes in this folder. Press f to ask again", "allowed for this folder in the window"
 		} else {
 			q := &question{id: rand.Text(), key: key, kind: kind, command: s.scrubber.redact(command), cwd: s.scrubber.redact(folder), text: text, folder: offer}
 			if s.currentPhone() != nil {
 				q.phone = s.tellPhone
 			}
 			err = s.cockpit.ask(ctx, q, began)
+			how, answer = "ALLOWED in this window", "allowed in the window"
+			if q.byPhone {
+				how, answer = "ALLOWED on your phone", "allowed on the phone"
+			}
+			if errors.Is(err, errAskRefused) {
+				how, answer = strings.Replace(how, "ALLOWED", "REFUSED", 1), strings.Replace(answer, "allowed", "refused by the user", 1)
+			}
 		}
 	}
 	if err == nil {
@@ -121,8 +129,8 @@ func (s *server) askUser(kind askKind, command, cwd string, meta *callMeta) (tim
 		}
 		switch {
 		case errors.Is(err, errAskRefused):
-			status = "refused by the user"
-			logf("REFUSED by you%s", tool)
+			status = answer
+			logf("%s%s", how, tool)
 		case errors.Is(err, errAskNoAnswer), errors.Is(err, errAskLate):
 			status = "no answer"
 			logf("NOT RUN, because nobody answered in time%s", tool)
@@ -133,6 +141,9 @@ func (s *server) askUser(kind askKind, command, cwd string, meta *callMeta) (tim
 			meta.status = status
 		}
 		return 0, err
+	}
+	if meta != nil {
+		meta.answer = answer
 	}
 	return max(maxWait-time.Since(began), 0), nil
 }
@@ -393,6 +404,7 @@ func (c *cockpitState) answerFromPhone(id string, allow bool) (found, late bool)
 		if !allow {
 			answer = errAskRefused
 		}
+		q.byPhone = true
 		return c.settle(q, answer), false
 	}
 	delete(c.late, id)

@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -94,19 +95,53 @@ func (s *server) tellPhone(id string) {
 
 // savePhone reads the settings again first, so it can't undo changes made since the start.
 func (s *server) savePhone(phone *phoneSettings) error {
-	set, err := readSettings()
-	if err != nil {
+	save := func() error {
+		s.phoneFileMu.Lock() // or the settings watcher could take this for a change from outside
+		defer s.phoneFileMu.Unlock()
+		set, err := readSettings()
+		if err != nil {
+			return err
+		}
+		set.Phone = phone
+		if err := set.save(); err != nil {
+			return err
+		}
+		s.setPhone(phone)
+		s.ignoredPhone = nil
+		return nil
+	}
+	if err := save(); err != nil {
 		return err
 	}
-	set.Phone = phone
-	if err := set.save(); err != nil {
-		return err
-	}
+	s.cockpit.dropLate() // what the phone before it allowed no longer counts
+	return nil
+}
+
+func (s *server) setPhone(phone *phoneSettings) {
 	s.cfgMu.Lock()
 	s.phone = phone
 	s.cfgMu.Unlock()
-	s.cockpit.dropLate() // what the phone before it allowed no longer counts
-	return nil
+}
+
+// reloadPhone compares the phone in the settings file with the one in use. A command from Gemini can change
+// the file, so while geminipc runs only the m key adds a phone. Removing one is always safe.
+// The caller holds phoneFileMu.
+func (s *server) reloadPhone(next *phoneSettings) (removed, ignored bool) {
+	now := s.currentPhone()
+	switch {
+	case next == nil:
+		s.ignoredPhone = nil
+		if now != nil {
+			s.setPhone(nil)
+			return true, false
+		}
+	case now != nil && *now == *next:
+		s.ignoredPhone = nil
+	case s.ignoredPhone == nil || *s.ignoredPhone != *next: // said once
+		s.ignoredPhone = next
+		return false, true
+	}
+	return false, false
 }
 
 // setupPhone runs in the window, after the m key.
@@ -170,6 +205,16 @@ func (s *server) setupPhone(r *bufio.Reader) {
 		"     and then enter this code there within 10 minutes. Never enter it anywhere else:\n\n       " + p.code[:4] + "-" + p.code[4:] + "\n")
 }
 
+// computerName tells the user's computers apart. Only the paired phone may see it: the ntfy server
+// knows the pairing link, so the page that asks for the code does not have it.
+func computerName() string {
+	host, _ := os.Hostname()
+	if host = visible(host); host == "" {
+		return computer
+	}
+	return computer + " " + host
+}
+
 type phoneView struct {
 	Title, Message           string
 	Pair                     bool
@@ -213,7 +258,7 @@ func (s *server) pairPhone(w http.ResponseWriter, r *http.Request) {
 	s.scrubber.addDynamic(push)
 	logf("A phone was paired. It can now answer questions. Press m to change that")
 	setPhoneCookie(w, token)
-	showPhonePage(w, 200, phoneView{Title: "Paired", Message: "You get a notification when Gemini needs your answer. You can close this page."})
+	showPhonePage(w, 200, phoneView{Title: "Paired", Message: "This phone can now answer for your " + computerName() + ". You get a notification when Gemini needs your answer. You can close this page."})
 }
 
 // checkPairing returns where to send notifications when the code is right, or else the page to show.
@@ -269,7 +314,7 @@ func (s *server) approvePage(w http.ResponseWriter, r *http.Request) {
 			showPhonePage(w, 404, gone)
 			return
 		}
-		showPhonePage(w, 200, phoneView{Title: q.kind.title, ID: id, CSRF: csrf, Computer: computer, Note: q.kind.note, What: q.kind.what, Body: spellOut(q.command), Folder: spellOut(q.cwd)})
+		showPhonePage(w, 200, phoneView{Title: q.kind.title, ID: id, CSRF: csrf, Computer: computerName(), Note: q.kind.note, What: q.kind.what, Body: spellOut(q.command), Folder: spellOut(q.cwd)})
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
@@ -278,7 +323,15 @@ func (s *server) approvePage(w http.ResponseWriter, r *http.Request) {
 		showPhonePage(w, 403, phoneView{Title: "Not answered", Message: "Open the notification again."})
 		return
 	}
+	q := s.cockpit.questionFor(id)
 	found, late := s.cockpit.answerFromPhone(id, answer == "allow")
+	if late && q != nil { // nothing is waiting that would log it
+		said := "REFUSED"
+		if answer == "allow" {
+			said = "ALLOWED"
+		}
+		logf("%s on your phone, after Gemini stopped waiting\n%s", said, truncateRunes(q.command, maxCheck))
+	}
 	switch {
 	case !found:
 		showPhonePage(w, 404, gone)

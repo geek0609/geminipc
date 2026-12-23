@@ -246,6 +246,13 @@ func (s *server) welcome(email string, showSecret bool) string {
 	}
 	field("Projects", strings.Join(slices.Sorted(maps.Keys(s.snapshotProjects())), ", "))
 	field("MCP servers", s.mcpLine())
+	if s.currentPhone() != nil {
+		off := "press m and type off"
+		if !interactive {
+			off = "delete \"phone\" from ~/.geminipc.json"
+		}
+		field("Phone", "Can answer questions. If you did not pair one, "+off)
+	}
 	if showSecret {
 		fmt.Fprintf(&panel, "\n  %s\n  Gemini > Settings > Connected Apps > Custom apps\n\n", accent("Connect Gemini"))
 	}

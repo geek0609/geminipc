@@ -177,7 +177,7 @@ func TestAskAllow(t *testing.T) {
 	if openQuestions(s) != 0 || shownText(s) != "" {
 		t.Error("the question stayed open")
 	}
-	if n := strings.Count(s.ledger.format(0), "exit code 0"); n != 1 {
+	if n := strings.Count(s.ledger.format(0), "(exit code 0, allowed in the window)"); n != 1 {
 		t.Errorf("ran %d times", n)
 	}
 }
@@ -191,7 +191,7 @@ func TestAskRefuse(t *testing.T) {
 	if text := <-got; text != "Error: "+errAskRefused.Error() || !there(dir) {
 		t.Fatalf("refused: %s", text)
 	}
-	if text := s.ledger.format(0); !strings.Contains(text, "(refused by the user)") {
+	if text := s.ledger.format(0); !strings.Contains(text, "(refused by the user in the window)") {
 		t.Error(text)
 	}
 }

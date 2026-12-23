@@ -29,6 +29,7 @@ go test ./...     # add -race on Linux or macOS; CI does
 - Never put a token on a command line, in the log or in an error. Never follow redirects with a token.
 - Questions exist because Gemini can be tricked, so nothing that Gemini can see or send may answer one. Never put an approval link in a tool result.
 - `logf` hides secrets and writes to the window and `~/.geminipc.log`. Don't write to either in another way.
+- Only the `m` key may add or change the phone while geminipc runs. Save it with `savePhone`, so the settings watcher doesn't take it for a change from outside.
 - Commands from Gemini run as the user, so they can change the settings and read or type in the window. The README says so. Don't claim that questions or the phone stop them.
 - Do not claim that path rules or redaction contain shell commands. They don't.
 

@@ -116,7 +116,7 @@ If nobody answers within a minute of Gemini's request, it doesn't run. Keys pres
 - **To answer from your phone**, press `m` in the geminipc window and follow the steps. See [below](#answer-from-your-phone). Without a phone, these commands are refused when nobody is at the computer or geminipc isn't running in a terminal.
 - **To turn this off**, add `"askInWindow": false` to `~/.geminipc.json`. To turn it off for one session, start geminipc with `--dangerously-skip-permissions`, which also skips the questions for MCP servers and shows a warning. A tricked Gemini could then delete your files. Gemini's own check stays on.
 - **A command for another computer asks on that computer**, with its own settings.
-- **This is not a lock.** geminipc recognizes these commands by their text, so scripts, programs and unusual commands can delete folders without asking. They can also get around the questions: change `~/.geminipc.json` to turn them off or to let another phone answer, read a pairing code in the window, or press keys in it. The window shows a line when `askInWindow` or the phone changes in the settings. For an MCP server it only shows that the server started again. File tools never ask.
+- **This is not a lock.** geminipc recognizes these commands by their text, so scripts, programs and unusual commands can delete folders without asking. They can also get around the questions: change `~/.geminipc.json` to turn them off, or to let another phone answer after geminipc is started again, read a pairing code in the window, or press keys in it. The window shows a line when `askInWindow` or the phone changes in the settings. For an MCP server it only shows that the server started again. File tools never ask.
 
 #### Answer from your phone
 
@@ -126,6 +126,8 @@ geminipc sends the notification through [ntfy](https://ntfy.sh), a free app, or 
 - Anyone who learns the topic can send you fake notifications. **Before you enter the pairing code, check that the page has the address shown in the geminipc window.** Never enter the code anywhere else.
 - If Gemini has stopped waiting, you can still answer for 10 minutes. After you allow something, tell Gemini to try again within 5 minutes. It can do exactly that one thing, once.
 - Press `m` again to pair another phone or turn it off. If you lose the phone, turn it off right away, because it can answer until a new one is paired. `geminipc reset` doesn't turn it off.
+- A phone that is added or changed in `~/.geminipc.json` doesn't count until you start geminipc again. Removing it there works right away. When geminipc starts, it shows whether a phone can answer. If you didn't pair one, press `m` and type `off`. This makes such a change easier to notice, but it doesn't stop commands from [getting around the questions](#ask-me-before-the-riskiest-commands).
+- The window and the log show whether an answer came from the window or the phone. A key pressed by a command counts as the window.
 
 #### Ask before MCP tools
 
@@ -176,7 +178,7 @@ Local processes and Streamable HTTP servers are supported. Use HTTPS for remote 
 
 For large tool collections, set `"mcpMode": "search"` in `~/.geminipc.json` to expose `find_mcp_tools` and `call_mcp_tool`. Imported tools are blocked in read-only mode unless you explicitly list their original names in that server's `readOnlyTools` array. Only allow tools you trust.
 
-Changes to computers, projects, MCP settings, denied paths, `askInWindow`, `activityLog` and the paired phone reload about every two seconds. Invalid JSON keeps the previous settings active. Gemini may need a reconnect to see newly advertised tools.
+Changes to computers, projects, MCP settings, denied paths, `askInWindow` and `activityLog` reload about every two seconds. So does removing the paired phone, but [not adding one](#answer-from-your-phone). Invalid JSON keeps the previous settings active. Gemini may need a reconnect to see newly advertised tools.
 
 ## Safety
 
