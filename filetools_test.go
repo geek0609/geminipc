@@ -6,10 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 )
 
@@ -308,8 +308,9 @@ func TestLinksThatCannotBeWritten(t *testing.T) {
 	linkFile(t, home, folder)
 	linkFile(t, loop, loop)
 	wants := map[string]string{missing: "doesn't exist", folder: "folder", loop: ""}
-	if runtime.GOOS == "windows" {
-		delete(wants, loop) // refused too, but finding out takes many seconds there
+	at := time.Now()
+	if newPathPolicy(nil, nil).checkPath(loop); time.Since(at) > 2*time.Second {
+		t.Errorf("checking a link to itself took %v", time.Since(at))
 	}
 	for path, want := range wants {
 		for _, tool := range []string{"write_file", "edit_file"} {
@@ -399,5 +400,41 @@ func TestLinkSwappedBeforeRead(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(blocked); string(data) != "hidden" || there(filepath.Join(home, ".ssh", "authorized_keys")) {
 		t.Error("a blocked file was written")
+	}
+}
+
+func TestSearchInLinkedFolder(t *testing.T) {
+	home := tempHome(t)
+	s := startServer(t)
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "real", "sub", "a.txt"), "needle")
+	put(t, filepath.Join(home, ".ssh", "id"), "needle")
+	link, blocked := filepath.Join(dir, "link"), filepath.Join(dir, "blocked")
+	linkFolder(t, filepath.Join(dir, "real"), link)
+	linkFolder(t, home, blocked)
+	if got := callTool(t, s, "grep_files", object{"path": link, "query": "needle"}); got != "sub/a.txt:1: needle" {
+		t.Error(got)
+	}
+	if got := callTool(t, s, "search_files", object{"path": link}); !strings.HasPrefix(got, "sub/a.txt\t") {
+		t.Error(got)
+	}
+	if got := callTool(t, s, "grep_files", object{"path": blocked, "query": "needle"}); got != "No matches found." {
+		t.Error(got)
+	}
+}
+
+// Blocked files must not show up in what was not searched.
+func TestGrepHidesBlockedFiles(t *testing.T) {
+	home := tempHome(t)
+	s := startServer(t)
+	private := filepath.Join(home, "private")
+	big := strings.Repeat("x", maxGrepFileBytes+1)
+	put(t, filepath.Join(home, ".ssh", "big"), big)
+	put(t, filepath.Join(home, ".geminipc.json.old"), big)
+	put(t, filepath.Join(private, "bin"), "\x00")
+	s.configureProtection(settings{Key: s.key, DenyPaths: []string{private}})
+	linkFolder(t, private, filepath.Join(home, "to-private"))
+	if got := callTool(t, s, "grep_files", object{"path": home, "query": "needle", "include_ignored": true}); got != "No matches found." {
+		t.Error(got)
 	}
 }

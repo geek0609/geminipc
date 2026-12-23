@@ -82,6 +82,16 @@ func truncateRunes(s string, maxRunes int) string {
 	return b.String()
 }
 
+// startFolder follows a link that is searched by name, because WalkDir doesn't. Links inside stay unfollowed.
+func startFolder(root string) string {
+	if info, err := os.Lstat(root); err == nil && info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		if real, err := realPath(root); err == nil {
+			return real // and WalkDir's function checks it
+		}
+	}
+	return root
+}
+
 type fileMatch struct {
 	rel     string
 	size    int64
@@ -130,6 +140,7 @@ func searchFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 	var matches []fileMatch
 
 	logf("SEARCH %s %s", root, strings.TrimSpace(a.Pattern+" "+ext))
+	root = startFolder(root)
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
 		if werr != nil {
 			return nil
@@ -423,6 +434,7 @@ func grepFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 	if named {
 		err = scanFile(root, filepath.Base(root))
 	} else {
+		root = startFolder(root)
 		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
 			if m.isDenied(path) {
 				if d != nil && d.IsDir() {

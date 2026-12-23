@@ -39,6 +39,9 @@ func evalLinks(path string) (string, error) {
 	if err == nil || errors.Is(err, fs.ErrNotExist) {
 		return name, err
 	}
+	if errors.Is(err, windows.ERROR_CANT_RESOLVE_FILENAME) {
+		return "", fs.ErrNotExist // links in a circle, which EvalSymlinks would follow 255 times
+	}
 	// a file that nobody may open now, such as pagefile.sys, or a drive that cannot give names
 	name, err = filepath.EvalSymlinks(path)
 	if err != nil {
