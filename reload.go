@@ -155,7 +155,9 @@ func (s *server) applyReloadedSettings(next settings) {
 	if len(projRemoved) > 0 {
 		logf("Reloaded projects removed: %s", strings.Join(projRemoved, ", "))
 	}
-	if askChanged && next.AskInWindow {
+	if askChanged && next.AskInWindow && s.skipAsk {
+		logf("askInWindow is on, but geminipc was started with --dangerously-skip-permissions, so no command waits for a key")
+	} else if askChanged && next.AskInWindow {
 		logf("askInWindow is on: commands that delete whole folders or change a disk wait for a key in this window")
 	} else if askChanged {
 		logf("askInWindow is OFF: no command waits for a key in this window anymore")

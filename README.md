@@ -105,6 +105,7 @@ To make the riskiest commands wait for you, add `"askInWindow": true` to `~/.gem
 It covers commands that delete whole folders, such as `rm -rf`, and commands that erase or change a disk. After Gemini's own check, the window shows the command and its folder. Press `a` to allow it or `d` to refuse it. If nobody presses a key within a minute of Gemini's request, it doesn't run. Keys pressed in the first second don't count, so that one you were already typing can't allow anything. Other activity appears after you answer.
 
 - **Someone has to be at the computer.** If you use Gemini from your phone and nobody is at the computer, these commands are always refused. The same happens when geminipc isn't running in a terminal.
+- **To skip these questions for one session**, start geminipc with `--dangerously-skip-permissions`. The riskiest commands then run without asking you, so a tricked Gemini could delete your files. Gemini's own check stays on. It only affects the computer you start it on.
 - **A command for another computer asks in that computer's window**, if it has the setting.
 - **This is not a lock.** geminipc recognizes these commands by their text, so scripts, programs and unusual commands can delete folders without asking. A command could also turn the setting off in `~/.geminipc.json`. The window shows a line when that happens. File tools and imported MCP tools never ask.
 

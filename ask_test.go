@@ -541,3 +541,30 @@ func TestAskHidesSecrets(t *testing.T) {
 	press(s, "d")
 	<-got
 }
+
+func TestSkipPermissions(t *testing.T) {
+	for _, step := range []struct {
+		args []string
+		want bool
+	}{{nil, false}, {[]string{"--for", "4h"}, false}, {[]string{"--dangerously-skip-permissions", "--for", "4h"}, true}} {
+		if _, _, skip, err := parseRunFlags(step.args); skip != step.want || err != nil {
+			t.Errorf("%v: %v, %v", step.args, skip, err)
+		}
+	}
+	const warning = "--dangerously-skip-permissions is on"
+	s := askingServer(t)
+	if strings.Contains(s.welcome("", false), warning) {
+		t.Error("warned without the option")
+	}
+	s = startServer(t)
+	s.skipAsk = true
+	s.applyReloadedSettings(settings{Key: "test key", AskInWindow: true}) // a reload does not bring the question back
+	if !strings.Contains(s.welcome("", false), warning) {
+		t.Error("no warning")
+	}
+	dir := fullFolder(t)
+	args := checked(t, s, deleteFolder(dir)) // Gemini's own check stays
+	if text := callTool(t, s, "run_command", args); !strings.Contains(text, "[exit code 0]") || there(dir) {
+		t.Fatal(text)
+	}
+}

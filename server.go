@@ -53,6 +53,7 @@ type server struct {
 	mcpMode  string // "" / "direct" or "search"
 
 	askInWindow bool
+	skipAsk     bool // started with --dangerously-skip-permissions; only set before serving
 
 	mcpMgr   *mcpManager
 	mcpTools map[string]mcpTool // legacy direct map used by existing tests
@@ -126,7 +127,7 @@ func (s *server) currentMCPMode() string {
 func (s *server) asksInWindow() bool {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
-	return s.askInWindow
+	return s.askInWindow && !s.skipAsk
 }
 
 func (s *server) touchActivity() {

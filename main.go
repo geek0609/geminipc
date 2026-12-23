@@ -25,6 +25,8 @@ const usage = `Usage:
   geminipc [flags]  let Gemini use this computer until you close the window
     --idle <dur>    disconnect after <dur> with no requests or running jobs (e.g. 2h)
     --for <dur>     disconnect unconditionally after <dur> (e.g. 4h)
+    --dangerously-skip-permissions
+                    never wait for a key in this window, even with askInWindow on
   geminipc login    sign in with Google (or switch accounts)
   geminipc logout   sign out and remove this computer's subdomain and tunnel
   geminipc delete-account  delete your account and disconnect all its computers
@@ -39,16 +41,17 @@ const usage = `Usage:
 
 var version = "dev" // set when a release is built
 
-func parseRunFlags(args []string) (idleFor, maxFor time.Duration, err error) {
+func parseRunFlags(args []string) (idleFor, maxFor time.Duration, skipAsk bool, err error) {
 	fs := flag.NewFlagSet("geminipc", flag.ContinueOnError)
 	fs.SetOutput(ioDiscard{})
 	idle := fs.Duration("idle", 0, "disconnect after idle duration")
 	total := fs.Duration("for", 0, "disconnect after total duration")
+	skip := fs.Bool("dangerously-skip-permissions", false, "never wait for a key")
 	if err := fs.Parse(args); err != nil {
-		return 0, 0, err
+		return 0, 0, false, err
 	}
 	if fs.NArg() > 0 {
-		return 0, 0, fmt.Errorf("unexpected argument %q", fs.Arg(0))
+		return 0, 0, false, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	var setIdle, setFor bool
 	fs.Visit(func(f *flag.Flag) {
@@ -60,12 +63,12 @@ func parseRunFlags(args []string) (idleFor, maxFor time.Duration, err error) {
 		}
 	})
 	if setIdle && *idle <= 0 {
-		return 0, 0, errors.New("--idle must be a positive duration")
+		return 0, 0, false, errors.New("--idle must be a positive duration")
 	}
 	if setFor && *total <= 0 {
-		return 0, 0, errors.New("--for must be a positive duration")
+		return 0, 0, false, errors.New("--for must be a positive duration")
 	}
-	return *idle, *total, nil
+	return *idle, *total, *skip, nil
 }
 
 type ioDiscard struct{}
@@ -85,13 +88,13 @@ func shouldShutdownTimer(now, started, lastAct time.Time, maxIdle, maxFor time.D
 func main() {
 	var err error
 	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "-") && os.Args[1] != "-h" && os.Args[1] != "--help" {
-		idleFor, maxFor, ferr := parseRunFlags(os.Args[1:])
+		idleFor, maxFor, skipAsk, ferr := parseRunFlags(os.Args[1:])
 		if ferr != nil {
 			fmt.Fprintln(os.Stderr, "Error:", ferr)
 			fmt.Fprintln(os.Stderr, usage)
 			os.Exit(2)
 		}
-		if err = runWithTimers(idleFor, maxFor); err != nil {
+		if err = runWithTimers(idleFor, maxFor, skipAsk); err != nil {
 			fmt.Fprintln(os.Stderr, "Error:", err)
 			os.Exit(1)
 		}
@@ -99,7 +102,7 @@ func main() {
 	}
 	switch strings.Join(os.Args[1:], " ") {
 	case "":
-		err = runWithTimers(0, 0)
+		err = runWithTimers(0, 0, false)
 	case "login", "setup":
 		err = loginCmd()
 	case "logout":
@@ -135,10 +138,10 @@ func main() {
 }
 
 func run() error {
-	return runWithTimers(0, 0)
+	return runWithTimers(0, 0, false)
 }
 
-func runWithTimers(maxIdle, maxFor time.Duration) error {
+func runWithTimers(maxIdle, maxFor time.Duration, skipAsk bool) error {
 	listener, err := net.Listen("tcp", "127.0.0.1:3006") // also makes sure only one copy runs
 	if err != nil {
 		return fmt.Errorf("geminipc seems to be running in another window (%w)", err)
@@ -174,6 +177,7 @@ func runWithTimers(maxIdle, maxFor time.Duration) error {
 	serve := func(base string) {
 		served.Do(func() {
 			srv := newServer(base, set.Key)
+			srv.skipAsk = skipAsk
 			srv.cfgMu.Lock()
 			srv.others = maps.Clone(set.Computers)
 			srv.projects = maps.Clone(set.Projects)
@@ -247,6 +251,9 @@ func (s *server) welcome(email string, showSecret bool) string {
 	if showSecret {
 		field("Client secret", s.sign("client secret"))
 		fmt.Fprintln(&panel, "\n  Save this secret now. It won't be shown again.")
+	}
+	if s.skipAsk {
+		fmt.Fprintf(&panel, "\n  %s\n  Commands that delete whole folders or change a disk run without asking you.\n", styled("1;31", "--dangerously-skip-permissions is on."))
 	}
 	if interactive {
 		fmt.Fprintf(&panel, "\n  %s\n", hotkeyLegend)
