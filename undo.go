@@ -413,6 +413,12 @@ func movePath(src, dst string) (left, err error) {
 		}
 	}
 	if err != nil {
+		filepath.WalkDir(temp, func(path string, d fs.DirEntry, _ error) error {
+			if d != nil && d.IsDir() {
+				os.Chmod(path, 0o700) // a read-only folder can't be emptied
+			}
+			return nil
+		})
 		os.RemoveAll(temp)
 		return nil, err
 	}
@@ -461,7 +467,7 @@ func copyEntryRecursive(src, dst string, copied *[]copiedEntry) error {
 			return err
 		}
 	case info.IsDir():
-		if err := os.MkdirAll(dst, info.Mode().Perm()); err != nil {
+		if err := os.MkdirAll(dst, 0o700); err != nil { // its own mode can forbid adding files, so that comes last
 			return err
 		}
 		entries, err := os.ReadDir(src)
@@ -507,7 +513,7 @@ func restoreMissing(src, dst string) (kept int, err error) {
 		if !from.IsDir() {
 			return 0, copyEntryRecursive(src, dst, nil)
 		}
-		if err := os.MkdirAll(dst, from.Mode().Perm()); err != nil {
+		if err := os.MkdirAll(dst, 0o700); err != nil { // as in copyEntryRecursive
 			return 0, err
 		}
 	} else if err != nil {

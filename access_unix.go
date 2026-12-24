@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"syscall"
 )
@@ -30,7 +31,10 @@ func keepAccess(from, to string) error {
 	if err != nil {
 		return err
 	}
-	return os.Chmod(to, info.Mode().Perm())
+	if err := os.Chmod(to, info.Mode().Perm()); !errors.Is(err, syscall.EPERM) {
+		return err
+	}
+	return nil // to is always a new file of ours, so the drive has no modes, such as FAT
 }
 
 func removeStaged(path string) { os.Remove(path) }
