@@ -32,12 +32,15 @@ var google = regexp.MustCompile(`^https://oauth-redirect(-sandbox|-test)?\.googl
 type code struct {
 	id                  string
 	steady, wall        time.Duration // since geminipc started, and since 1970
-	redirect, challenge string        // redirect is a hash
+	redirect, challenge string        // redirect is from shortHash
 }
+
+// shortHash keeps a code under 200 characters. Google documents no limit, but its own codes have at most 256.
+func shortHash(text string) string { return hashOf(text)[:32] }
 
 func (s *server) newCode(redirect, challenge string) string {
 	now := time.Now()
-	text := fmt.Sprintf("%s.%d.%d.%s.%s", rand.Text(), now.Sub(s.started), now.UnixNano(), hashOf(redirect), challenge)
+	text := fmt.Sprintf("%s.%d.%d.%s.%s", rand.Text(), now.Sub(s.started), now.UnixNano(), shortHash(redirect), challenge)
 	return text + "." + s.signCode(text)
 }
 
@@ -160,19 +163,21 @@ func (s *server) useCode(r *http.Request) bool {
 	if !ok {
 		return false
 	}
+	steady, _ := clocks()
 	s.mu.Lock()
-	for id, until := range s.usedCodes {
-		if passed(until) {
+	for id, at := range s.usedCodes {
+		// only this clock, because the other one can be set forward and back again, and then the code is still valid
+		if steady.Sub(at) >= codeFor {
 			delete(s.usedCodes, id)
 		}
 	}
 	_, used := s.usedCodes[c.id]
-	s.usedCodes[c.id] = time.Now().Add(codeFor) // by then it has expired
+	s.usedCodes[c.id] = steady
 	s.mu.Unlock()
 	if used || s.codeExpired(c) {
 		return false
 	}
-	if redirect := r.PostFormValue("redirect_uri"); redirect != "" && hashOf(redirect) != c.redirect {
+	if redirect := r.PostFormValue("redirect_uri"); redirect != "" && shortHash(redirect) != c.redirect {
 		return false
 	}
 	sum := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
