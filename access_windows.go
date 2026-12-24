@@ -29,6 +29,10 @@ func accessList(path string) (*windows.SECURITY_DESCRIPTOR, error) {
 		return nil, err
 	}
 	defer windows.CloseHandle(h)
+	return handleAccessList(h)
+}
+
+func handleAccessList(h windows.Handle) (*windows.SECURITY_DESCRIPTOR, error) {
 	var flags uint32
 	if windows.GetVolumeInformationByHandle(h, nil, 0, nil, nil, &flags, nil, 0) == nil && flags&windows.FILE_PERSISTENT_ACLS == 0 {
 		return nil, nil
@@ -38,11 +42,15 @@ func accessList(path string) (*windows.SECURITY_DESCRIPTOR, error) {
 
 // differentAccess returns the access list of from if to doesn't have the same one.
 func differentAccess(from, to string) (*windows.SECURITY_DESCRIPTOR, error) {
+	return differentFrom(from, func() (*windows.SECURITY_DESCRIPTOR, error) { return accessList(to) })
+}
+
+func differentFrom(from string, list func() (*windows.SECURITY_DESCRIPTOR, error)) (*windows.SECURITY_DESCRIPTOR, error) {
 	want, err := accessList(from)
 	if err != nil || want == nil {
 		return nil, err
 	}
-	have, err := accessList(to)
+	have, err := list()
 	if err != nil || have == nil || have.String() == want.String() {
 		return nil, err
 	}
@@ -85,12 +93,18 @@ func createLike(name, like string, mode os.FileMode) (*os.File, error) {
 	if data, ok := info.Sys().(*syscall.Win32FileAttributeData); ok {
 		encrypted = data.FileAttributes & windows.FILE_ATTRIBUTE_ENCRYPTED
 	}
-	list, err := differentAccess(like, name)
+	// through the open file, because opening it again takes long with a virus scanner
+	list, err := differentFrom(like, func() (*windows.SECURITY_DESCRIPTOR, error) { return handleAccessList(windows.Handle(file.Fd())) })
 	if err == nil && list == nil && encrypted == 0 {
 		return file, nil
 	}
 	// a new one, because someone may already have opened this one
 	remove(nil)
+	return createPrivate(name, mode, encrypted)
+}
+
+// createPrivate creates a file that only its owner can open.
+func createPrivate(name string, mode os.FileMode, encrypted uint32) (*os.File, error) {
 	private, err := onlyOwner()
 	if err != nil {
 		return nil, err
