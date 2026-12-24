@@ -337,7 +337,7 @@ func TestMCPStructuredRedaction(t *testing.T) {
 	s.scrubber.addDynamic("123456")
 	raw := json.RawMessage(`{"structuredContent":{"nested":[{"123456":"val=123456","pin":123456,"id":9007199254740993}]},"content":[{"type":"resource","resource":{"text":"123456"}}],"_meta":{"extra":"123456"}}`)
 	got := s.finishMCPResult(raw).(json.RawMessage)
-	if !json.Valid(got) || strings.Contains(string(got), "123456") || !strings.Contains(string(got), "9007199254740993") || strings.Count(string(got), redactPlaceholder) != 5 {
+	if !json.Valid(got) || strings.Contains(string(got), "123456") || !strings.Contains(string(got), "9007199254740993") || strings.Count(string(got), redactPlaceholder) != 8 { // the structured part is also sent as text
 		t.Errorf("structured result: %s", got)
 	}
 }

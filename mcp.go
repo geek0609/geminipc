@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -21,7 +22,7 @@ const (
 	mcpCrashWindow    = 60 * time.Second
 	mcpMaxCrashes     = 3
 	mcpBootWait       = 2 * time.Second
-	mcpConnectTimeout = 60 * time.Second
+	mcpConnectTimeout = 60 * time.Second // a first npx run downloads the server
 	mcpSearchMaxHits  = 10
 )
 
@@ -46,7 +47,7 @@ func (m mcpServer) isHTTP() bool {
 // mcpTransport is implemented by both stdio (*mcpClient) and HTTP (*httpMCPClient).
 type mcpTransport interface {
 	call(method string, params object, wait time.Duration) (json.RawMessage, error)
-	notify(method string, params object)
+	notify(method string, params object, wait time.Duration)
 	alive() bool
 	close()
 	lastErr() string
@@ -82,6 +83,7 @@ type mcpClient struct {
 	proc    *procHandle
 	out     *job // the newest stderr, and done once the server has stopped
 	writing sync.Mutex
+	started bool // it finished starting once, so the next call starts it again
 
 	mu      sync.Mutex
 	last    int
@@ -163,9 +165,9 @@ func (m *mcpManager) startAsync(servers map[string]mcpServer) <-chan struct{} {
 }
 
 func (m *mcpManager) bootServer(name string, cfg mcpServer, gen uint64) {
-	tr, tools, err := openMCPTransport(name, cfg)
+	tr, tools, err := openMCPTransport(name, cfg, mcpConnectTimeout)
 	if err != nil {
-		logf("MCP server %s did not start: %v", name, err)
+		logf("MCP server %s did not start: %v. To try again, restart geminipc or change its settings", name, err)
 		return
 	}
 	h := &mcpHandle{
@@ -349,8 +351,9 @@ func (h *mcpHandle) pruneCrashesLocked(now time.Time) {
 	h.crashes = keep
 }
 
+// recordCrashLocked counts a crash once, also when several calls notice it, even after the server was started again.
 func (h *mcpHandle) recordCrashLocked(dead mcpTransport, now time.Time) {
-	if dead == nil || h.deadSeen == dead {
+	if dead == nil || dead != h.transport || h.deadSeen == dead {
 		return
 	}
 	h.deadSeen = dead
@@ -359,11 +362,14 @@ func (h *mcpHandle) recordCrashLocked(dead mcpTransport, now time.Time) {
 }
 
 // acquireTransport returns a live transport, respawning a crashed stdio server up to
-// mcpMaxCrashes times per minute without racing concurrent callers.
-func (h *mcpHandle) acquireTransport() (mcpTransport, error) {
+// mcpMaxCrashes times per minute without racing concurrent callers. It gives up at until.
+func (h *mcpHandle) acquireTransport(until time.Time) (mcpTransport, error) {
 	h.callMu.Lock()
 	for h.respawning {
 		h.callMu.Unlock()
+		if !time.Now().Before(until) {
+			return nil, fmt.Errorf("%s is still starting, so the tool was not called. Try again in a moment", h.name)
+		}
 		time.Sleep(15 * time.Millisecond)
 		h.callMu.Lock()
 	}
@@ -385,11 +391,16 @@ func (h *mcpHandle) acquireTransport() (mcpTransport, error) {
 		h.callMu.Unlock()
 		return nil, fmt.Errorf("%s crashed %d times in the last minute; not restarting automatically.", h.name, mcpMaxCrashes)
 	}
+	left := time.Until(until)
+	if left <= 0 {
+		h.callMu.Unlock()
+		return nil, fmt.Errorf("there was no time left to start %s, so the tool was not called. Try again", h.name)
+	}
 	h.respawning = true
 	h.callMu.Unlock()
 
 	logf("Restarting MCP server %s...", h.name)
-	tr, tools, err := openMCPTransport(h.name, h.cfg)
+	tr, tools, err := openMCPTransport(h.name, h.cfg, min(mcpConnectTimeout, left))
 
 	h.callMu.Lock()
 	h.respawning = false
@@ -427,23 +438,23 @@ func startMCP(servers map[string]mcpServer) map[string]mcpTool {
 	return m.snapshotTools()
 }
 
-func openMCPTransport(name string, m mcpServer) (mcpTransport, []mcpTool, error) {
+func openMCPTransport(name string, m mcpServer, wait time.Duration) (mcpTransport, []mcpTool, error) {
 	if m.isHTTP() {
 		c, err := newHTTPMCPClient(name, m)
 		if err != nil {
 			return nil, nil, err
 		}
-		tools, err := handshakeMCP(name, m, c)
+		tools, err := handshakeMCP(name, m, c, wait)
 		if err != nil {
 			c.close()
 			return nil, nil, err
 		}
 		return c, tools, nil
 	}
-	return openStdioMCP(name, m)
+	return openStdioMCP(name, m, wait)
 }
 
-func openStdioMCP(name string, m mcpServer) (*mcpClient, []mcpTool, error) {
+func openStdioMCP(name string, m mcpServer, wait time.Duration) (*mcpClient, []mcpTool, error) {
 	cmd := exec.Command(m.Command, m.Args...)
 	cmd.Dir = m.Cwd
 	// added to geminipc's own environment, because replacing it would lose PATH
@@ -495,22 +506,23 @@ func openStdioMCP(name string, m mcpServer) (*mcpClient, []mcpTool, error) {
 		close(c.out.done)
 	}()
 
-	tools, err := handshakeMCP(name, m, c)
+	tools, err := handshakeMCP(name, m, c, wait)
 	if err != nil {
 		proc.kill()
 		return nil, nil, err
 	}
+	c.started = true
 	for i := range tools {
 		tools[i].client = c
 	}
 	return c, tools, nil
 }
 
-func handshakeMCP(name string, m mcpServer, tr mcpTransport) ([]mcpTool, error) {
-	until := time.Now().Add(mcpConnectTimeout) // a first npx run downloads the server
+func handshakeMCP(name string, m mcpServer, tr mcpTransport, wait time.Duration) ([]mcpTool, error) {
+	until := time.Now().Add(wait)
 	fail := func(err error) ([]mcpTool, error) {
 		if time.Now().After(until) {
-			err = errors.New("it did not finish starting within 60 seconds")
+			err = fmt.Errorf("%s did not finish starting within %.0f seconds", name, wait.Seconds())
 		}
 		return nil, err
 	}
@@ -518,7 +530,7 @@ func handshakeMCP(name string, m mcpServer, tr mcpTransport) ([]mcpTool, error) 
 	if _, err := tr.call("initialize", info, time.Until(until)); err != nil {
 		return fail(err)
 	}
-	tr.notify("notifications/initialized", nil)
+	tr.notify("notifications/initialized", nil, time.Until(until))
 	var tools []mcpTool
 	for params := (object{}); ; {
 		raw, err := tr.call("tools/list", params, time.Until(until))
@@ -544,16 +556,16 @@ func handshakeMCP(name string, m mcpServer, tr mcpTransport) ([]mcpTool, error) 
 			about := object{
 				"name":        full[:min(len(full), 63)],
 				"annotations": object{"readOnlyHint": ro, "destructiveHint": !ro},
+				"inputSchema": toolSchema(t["inputSchema"]),
 			}
 			for key, value := range t {
 				switch key {
 				case "title", "description":
 					about[key] = value
-				case "inputSchema", "outputSchema":
-					var schema map[string]json.RawMessage
-					json.Unmarshal(value, &schema)
-					delete(schema, "$schema") // it costs tokens in every chat, and Gemini does not need it
-					about[key] = schema
+				case "outputSchema":
+					if string(value) != "null" {
+						about[key] = toolSchema(value) // the same rules hold for it
+					}
 				}
 			}
 			tools = append(tools, mcpTool{serverName: name, name: tool, about: about, asks: m.AskInWindow && !ro})
@@ -602,12 +614,21 @@ func (c *mcpClient) send(message object) {
 	c.stdin.Write(append(data, '\n'))
 }
 
-func (c *mcpClient) notify(method string, params object) {
+func (c *mcpClient) notify(method string, params object, wait time.Duration) {
 	msg := object{"method": method}
 	if params != nil {
 		msg["params"] = params
 	}
-	c.send(msg)
+	sent := make(chan struct{})
+	go func() { // a server that stops reading would block it
+		c.send(msg)
+		close(sent)
+	}()
+	select {
+	case <-sent:
+	case <-c.out.done:
+	case <-time.After(wait):
+	}
 }
 
 func (c *mcpClient) alive() bool {
@@ -676,7 +697,11 @@ func (c *mcpClient) stopped() error {
 	if last != "" {
 		last = ": " + last
 	}
-	return fmt.Errorf("%s stopped (%s)%.500s. It will restart automatically on the next call.", c.name, c.out.end, last)
+	err := fmt.Errorf("%s stopped (%s)%.500s", c.name, c.out.end, last)
+	if c.started {
+		err = fmt.Errorf("%w. It will restart automatically on the next call.", err)
+	}
+	return err
 }
 
 // call runs the tool, at most wait, and returns its result as the server sent it.
@@ -686,18 +711,23 @@ func (t mcpTool) call(args json.RawMessage, wait time.Duration) any {
 	if len(args) == 0 || string(args) == "null" {
 		args = json.RawMessage("{}")
 	}
+	until := time.Now().Add(wait) // starting the server again counts too
 	var tr mcpTransport
 	var err error
 	if t.handle != nil {
-		tr, err = t.handle.acquireTransport()
+		tr, err = t.handle.acquireTransport(until)
 	} else if t.client != nil {
 		tr = t.client
 	} else {
 		err = errors.New("MCP server is unavailable")
 	}
+	left := time.Until(until)
+	if err == nil && left <= 0 {
+		err = fmt.Errorf("there was no time left, so %s was not called. Try again", t.name)
+	}
 	var raw json.RawMessage
 	if err == nil {
-		raw, err = tr.call("tools/call", object{"name": t.name, "arguments": args}, wait)
+		raw, err = tr.call("tools/call", object{"name": t.name, "arguments": args}, left)
 	}
 	if err != nil && t.handle != nil && tr != nil && !tr.alive() {
 		t.handle.callMu.Lock()
@@ -713,6 +743,91 @@ func (t mcpTool) call(args json.RawMessage, wait time.Duration) any {
 		return object{"content": []object{{"type": "text", "text": "Error: " + err.Error()}}, "isError": true}
 	}
 	return raw
+}
+
+// joinMCPText puts all text of a tool result into one block, the first, so that one limit covers it.
+// Gemini reads neither structuredContent nor, sometimes, images, so the text stands in for them.
+func joinMCPText(result object, secrets secretSet, scrub func(any) any) {
+	blocks, ok := result["content"].([]any)
+	if !ok && result["content"] != nil {
+		blocks = []any{result["content"]}
+	}
+	var texts []string
+	images, others := 0, []any{}
+	for _, block := range blocks {
+		b, ok := block.(object)
+		if !ok { // not allowed in MCP. As text, it can't keep a note of the user from being added
+			text, ok := block.(string)
+			if !ok {
+				text = jsonText(scrub(block))
+			}
+			texts = append(texts, text)
+			continue
+		}
+		if text, ok := b["text"].(string); ok && b["type"] == "text" {
+			texts = append(texts, text)
+			continue
+		}
+		if b["type"] == "image" {
+			images++
+		}
+		others = append(others, block)
+	}
+	text := joinTexts(texts, secrets)
+	if data := result["structuredContent"]; data != nil && strings.TrimSpace(text) == "" {
+		text = jsonText(scrub(data)) // scrubbed first, because JSON may write a secret in another way
+	}
+	note := "[1 image is attached, but it may not arrive]"
+	if images > 1 {
+		note = fmt.Sprintf("[%d images are attached, but they may not arrive]", images)
+	}
+	if images > 0 {
+		text = joinTexts([]string{text, note}, secretSet{})
+	}
+	if text != "" || len(texts) > 0 {
+		others = append([]any{object{"type": "text", "text": text}}, others...)
+	}
+	result["content"] = others
+}
+
+func jsonText(value any) string {
+	var out strings.Builder
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	enc.Encode(value)
+	return strings.TrimSpace(out.String())
+}
+
+// joinTexts puts each text on a line of its own, unless a secret is split between them. That one is put
+// together, so that it can be hidden.
+func joinTexts(texts []string, secrets secretSet) string {
+	all := strings.Join(texts, "")
+	starts, at := make([]int, len(texts)), 0
+	for i, text := range texts {
+		starts[i], at = at, at+len(text)
+	}
+	inSecret := make([]bool, len(texts)) // whether one goes on from the text before
+	for _, v := range secrets.values {
+		next := 0
+		for from := 0; next < len(starts); from++ {
+			found := strings.Index(all[from:], v)
+			if found < 0 {
+				break
+			}
+			from += found
+			for ; next < len(starts) && starts[next] < from+len(v); next++ {
+				inSecret[next] = inSecret[next] || starts[next] > from
+			}
+		}
+	}
+	var out strings.Builder
+	for i, text := range texts {
+		if at := starts[i]; text != "" && at > 0 && all[at-1] != '\n' && !inSecret[i] {
+			out.WriteByte('\n')
+		}
+		out.WriteString(text)
+	}
+	return out.String()
 }
 
 func (s *server) allMCPTools() map[string]mcpTool {
@@ -840,6 +955,10 @@ func (s *server) findMCPTools(rawArgs json.RawMessage) (string, error) {
 	}
 	limit := min(len(hits), mcpSearchMaxHits)
 	for i := 0; i < limit; i++ {
+		if out.Len() > shortenLimit { // schemas can be long
+			limit = i
+			break
+		}
 		h := hits[i]
 		schemaBytes, _ := json.Marshal(h.tool.about["inputSchema"])
 		desc := truncateRunes(strings.ReplaceAll(h.desc, "\n", " "), 200)
@@ -895,7 +1014,13 @@ func importMCP() error {
 		s.MCPServers = map[string]mcpServer{}
 	}
 	for name, m := range servers {
-		m.AskInWindow = m.AskInWindow || s.MCPServers[name].AskInWindow // copying again must not turn the questions off
+		if old, ok := s.MCPServers[name]; ok {
+			var notes []string
+			m, notes = mergeMCP(old, m)
+			for _, note := range notes {
+				fmt.Printf("%s: %s\n", name, note)
+			}
+		}
 		s.MCPServers[name] = m
 	}
 	if err := s.save(); err != nil {
@@ -903,6 +1028,93 @@ func importMCP() error {
 	}
 	fmt.Printf("Copied %s. If geminipc is open, it will pick this up automatically.\n", strings.Join(slices.Sorted(maps.Keys(servers)), ", "))
 	return nil
+}
+
+// mergeMCP returns what replaces old when its server m is copied again, and what the user should know about it.
+// The file decides how the server starts, but Gemini must not get more than before without the user's knowledge.
+func mergeMCP(old, m mcpServer) (mcpServer, []string) {
+	var notes []string
+	say := func(format string, args ...any) { notes = append(notes, fmt.Sprintf(format, args...)) }
+
+	m.AskInWindow = m.AskInWindow || old.AskInWindow
+
+	place := m.Command == old.Command && m.URL == old.URL
+	same := place && slices.Equal(m.Args, old.Args) && (m.Cwd == "" || m.Cwd == old.Cwd)
+	if same {
+		m.Cwd = old.Cwd
+	} else {
+		say("its command, args, cwd or url changed. Check them if you had set them yourself in ~/.geminipc.json.")
+	}
+
+	// Some servers are limited with these, such as GITHUB_READ_ONLY. But a token may not go to another address or program.
+	keep := func(kind string, old, next map[string]string, fold bool) map[string]string {
+		merged := maps.Clone(next)
+		var kept, removed, replaced []string
+		for _, key := range slices.Sorted(maps.Keys(old)) {
+			at, found := key, false
+			for k := range next {
+				if k == key || fold && strings.EqualFold(k, key) {
+					at, found = k, true
+				}
+			}
+			switch {
+			case found && next[at] != old[key]:
+				replaced = append(replaced, key)
+			case !found && place:
+				if merged == nil {
+					merged = map[string]string{}
+				}
+				merged[key] = old[key]
+				kept = append(kept, key)
+			case !found:
+				removed = append(removed, key)
+			}
+		}
+		if len(kept) > 0 {
+			say("kept %s in its %s, which the file doesn't have. Remove it from ~/.geminipc.json if you don't need it.", strings.Join(kept, ", "), kind)
+		}
+		if len(removed) > 0 {
+			say("removed %s from its %s, because its command or url changed.", strings.Join(removed, ", "), kind)
+		}
+		if len(replaced) > 0 {
+			say("replaced %s in its %s with what the file has.", strings.Join(replaced, ", "), kind)
+		}
+		return merged
+	}
+	m.Env = keep("env", old.Env, m.Env, runtime.GOOS == "windows")
+	m.Headers = keep("headers", old.Headers, m.Headers, true)
+
+	less := false
+	if len(old.IncludeTools) > 0 {
+		both := slices.DeleteFunc(slices.Clone(m.IncludeTools), func(tool string) bool { return !slices.Contains(old.IncludeTools, tool) })
+		less = len(m.IncludeTools) == 0 || len(both) < len(m.IncludeTools)
+		if len(both) == 0 {
+			both = old.IncludeTools // an empty list would allow every tool
+		}
+		m.IncludeTools = both
+	}
+	for _, tool := range old.ExcludeTools {
+		if !slices.Contains(m.ExcludeTools, tool) {
+			m.ExcludeTools = append(m.ExcludeTools, tool)
+			less = true
+		}
+	}
+	if less {
+		say("kept the limits of your includeTools and excludeTools. To allow more tools, change them in ~/.geminipc.json.")
+	}
+
+	// They run without asking, so they may not pass to another program with the same name.
+	asked := m.ReadOnlyTools
+	m.ReadOnlyTools = nil
+	if same {
+		m.ReadOnlyTools = old.ReadOnlyTools
+	} else if len(old.ReadOnlyTools) > 0 {
+		say("removed its readOnlyTools. Add them again if you still trust it.")
+	}
+	if slices.ContainsFunc(asked, func(tool string) bool { return !slices.Contains(old.ReadOnlyTools, tool) }) {
+		say("didn't copy new readOnlyTools. Add them to ~/.geminipc.json if you trust them.")
+	}
+	return m, notes
 }
 
 // readMCPFile returns the stdio and safe HTTP entries in a file's mcpServers, and says which entries it skips.
