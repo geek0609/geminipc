@@ -87,7 +87,7 @@ type server struct {
 	started time.Time // only set before serving
 
 	mu            sync.Mutex
-	usedCodes     map[string]time.Time // by code.id, until when it has to be remembered
+	usedCodes     map[string]time.Time // by code.id, when it was used
 	refusalsBegan time.Time
 	refusals      int // logged since then
 }
