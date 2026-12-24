@@ -1,5 +1,6 @@
 #!/bin/sh
 # Installs geminipc in ~/.local/bin, and cloudflared if it is missing. Run it again to update both.
+# GEMINIPC_VERSION=v1.2.3 installs that version instead of the newest one.
 set -e
 
 download() { curl -fL --connect-timeout 30 --max-time 600 --progress-bar -o "$1" "$2"; }
@@ -25,6 +26,7 @@ install() {
 
   echo "Downloading geminipc"
   release=https://github.com/geek0609/geminipc/releases/latest/download
+  if [ -n "$GEMINIPC_VERSION" ]; then release=https://github.com/geek0609/geminipc/releases/download/$GEMINIPC_VERSION; fi
   download "$folder/geminipc.new" "$release/geminipc-$os-$arch"
   want=$(curl -fsSL --connect-timeout 30 --max-time 60 "$release/checksums.txt" | awk -v name="geminipc-$os-$arch" '$2 == name || $2 == "*" name { print $1 }')
   if [ -z "$want" ] || [ "$(checksum "$folder/geminipc.new")" != "$want" ]; then

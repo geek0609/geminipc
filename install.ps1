@@ -1,8 +1,10 @@
 # Installs geminipc in a folder that is on the PATH, and cloudflared if it is missing. Run it again to update both.
+# $env:GEMINIPC_VERSION = 'v1.2.3' installs that version instead of the newest one.
 & {
     $ErrorActionPreference = 'Stop'
     $folder = "$env:LOCALAPPDATA\Microsoft\WindowsApps"
     $release = 'https://github.com/geek0609/geminipc/releases/latest/download'
+    if ($env:GEMINIPC_VERSION) { $release = "https://github.com/geek0609/geminipc/releases/download/$env:GEMINIPC_VERSION" }
     function Save-Program($name, $url, $hash) {
         Write-Host "Downloading $name"
         curl.exe -fL --connect-timeout 30 --max-time 600 --progress-bar --create-dirs -o "$folder\$name.new" $url
