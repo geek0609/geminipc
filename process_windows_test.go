@@ -20,6 +20,7 @@ func utf16le(text string) string {
 
 func TestPowerShellEncodings(t *testing.T) {
 	const text = "日本 é ✓"
+	t.Setenv("PYTHONUTF8", "")   // some people set it for the whole computer
 	const ansi = "\xe9 \xfc\r\n" // é ü in the old encoding of Western Windows
 	s := startServer(t)
 	western := strings.HasPrefix(callTool(t, s, "run_command", object{"command": "[Text.Encoding]::Default.WindowsCodePage"}), "1252")
