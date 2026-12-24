@@ -126,13 +126,13 @@ func (c *httpMCPClient) doPost(ctx context.Context, payload []byte) (*http.Respo
 	return resp, nil
 }
 
-func (c *httpMCPClient) notify(method string, params object) {
+func (c *httpMCPClient) notify(method string, params object, wait time.Duration) {
 	msg := object{"jsonrpc": "2.0", "method": method}
 	if params != nil {
 		msg["params"] = params
 	}
 	payload, _ := json.Marshal(msg)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), min(wait, 5*time.Second))
 	defer cancel()
 	resp, err := c.doPost(ctx, payload)
 	if err == nil {
@@ -143,7 +143,7 @@ func (c *httpMCPClient) notify(method string, params object) {
 
 func (c *httpMCPClient) call(method string, params object, wait time.Duration) (json.RawMessage, error) {
 	if !c.alive() {
-		return nil, fmt.Errorf("%s is closed", c.name)
+		return nil, fmt.Errorf("%s is connecting again or was stopped, so the tool was not called. Try again", c.name)
 	}
 	c.mu.Lock()
 	c.lastID++
@@ -158,41 +158,62 @@ func (c *httpMCPClient) call(method string, params object, wait time.Duration) (
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 
-	resp, err := c.doPost(ctx, payload)
-	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	lost := func(err error) (json.RawMessage, error) {
+		var op *net.OpError
+		var in *url.Error
+		if errors.As(err, &in) {
+			err = in.Err // without the address, which can have a key in it
+		}
+		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			err = fmt.Errorf("%s did not answer within %.0f seconds. It may have done part of the work", c.name, wait.Seconds())
+		case errors.As(err, &op) && op.Op == "dial":
+			err = fmt.Errorf("%s is not reachable: %w", c.name, err)
+		case method == "tools/call":
+			err = fmt.Errorf("lost the connection to %s (%w). It may have done part of the work", c.name, err)
 		}
 		c.setLastErr(err.Error())
 		return nil, err
 	}
+	resp, err := c.doPost(ctx, payload)
+	if err != nil {
+		return lost(err)
+	}
 	defer resp.Body.Close()
 
+	sse := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
-	if err != nil {
-		c.setLastErr(err.Error())
-		return nil, err
+	if err != nil && resp.StatusCode < 300 {
+		if !sse {
+			return lost(err)
+		}
+		if _, missing := parseSSEResponse(body, id); missing != nil { // else the answer came before the stream broke
+			return lost(err)
+		}
 	}
 	if resp.StatusCode >= 300 {
 		msg := fmt.Sprintf("%s returned HTTP %d", c.name, resp.StatusCode)
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 			msg = fmt.Sprintf("%s refused redirect (HTTP %d)", c.name, resp.StatusCode)
 		}
-		if resp.StatusCode == 404 {
-			if resp.Request.Header.Get("Mcp-Session-Id") == "" {
-				msg += ". Check its url in ~/.geminipc.json"
-			} else if method == "tools/call" {
-				c.close() // so that the next call starts a new session
-				msg = fmt.Sprintf("%s no longer knows this session (HTTP 404), probably because it was restarted. The call was not repeated. geminipc connects again on the next call", c.name)
-			}
+		inSession := resp.Request.Header.Get("Mcp-Session-Id") != ""
+		text := strings.ToLower(string(body))
+		switch {
+		case resp.StatusCode == 404 && !inSession:
+			msg += ". Check its url in ~/.geminipc.json"
+		case !inSession || method != "tools/call":
+		case resp.StatusCode == 404,
+			// MCP asks for 404, but servers made after the example of the TypeScript SDK say this
+			resp.StatusCode == 400 && (strings.Contains(text, "session") || strings.Contains(text, "not initialized")):
+			c.close() // so that the next call starts a new session
+			msg = fmt.Sprintf("%s no longer knows this session (HTTP %d), probably because it was restarted. The call was not repeated. geminipc connects again on the next call", c.name, resp.StatusCode)
 		}
 		c.setLastErr(msg)
 		return nil, errors.New(msg)
 	}
 
 	var env mcpMessage
-	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	if strings.Contains(ct, "text/event-stream") {
+	if sse {
 		env, err = parseSSEResponse(body, id)
 	} else {
 		err = json.Unmarshal(body, &env)

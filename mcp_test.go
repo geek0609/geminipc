@@ -18,12 +18,13 @@ import (
 // webMCP is an MCP server over HTTP whose answers a test can change. Each initialize starts a new session.
 type webMCP struct {
 	mu       sync.Mutex
-	session  string        // the only one it knows
-	starts   int           // how often it was initialized
-	calls    int           // how often a tool ran
-	delay    time.Duration // before each answer
+	session  string // the only one it knows
+	starts   int    // how often it was initialized
+	calls    int    // how often a tool ran
+	stuck    string // the method it doesn't answer
 	sessions bool
-	gone     bool // every request gets a 404
+	gone     bool   // every request gets a 404
+	unknown  string // the answer to an unknown session, with status 400 instead of 404
 	tools    string
 	result   string
 }
@@ -35,14 +36,19 @@ func (f *webMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	json.NewDecoder(r.Body).Decode(&m)
 	f.mu.Lock()
-	delay := f.delay
+	stuck := f.stuck == m.Method
 	f.mu.Unlock()
-	if m.ID != nil {
-		time.Sleep(delay)
+	if stuck {
+		<-r.Context().Done()
+		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.gone || f.sessions && m.Method != "initialize" && r.Header.Get("Mcp-Session-Id") != f.session {
+		if f.unknown != "" {
+			http.Error(w, f.unknown, 400)
+			return
+		}
 		http.Error(w, "Session not found", 404)
 		return
 	}
@@ -154,43 +160,196 @@ func TestMCPServerThatCannotStart(t *testing.T) {
 	}
 }
 
-// Starting a server again counts toward the wait, for the call that starts it and for others.
+// Starting a server again counts toward the wait, whichever step takes too long, for the call that starts it and for others.
 func TestMCPRestartCountsTowardTheWait(t *testing.T) {
-	setWaits(t, askWait, askQuiet, 300*time.Millisecond)
-	f := &webMCP{sessions: true}
-	s := startWebMCP(t, f)
-	f.set(func() { f.session = "restarted" })
-	callTool(t, s, "mcp_web_do", nil)
-	f.set(func() { f.delay = 200 * time.Millisecond }) // two answers to start, one to run the tool
+	for _, step := range []string{"initialize", "notifications/initialized", "tools/list", "tools/call"} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			f := &webMCP{sessions: true}
+			s := startWebMCP(t, f)
+			f.set(func() { f.session = "restarted" })
+			callTool(t, s, "mcp_web_do", nil)
+			f.set(func() { f.stuck = step })
 
-	tool, _ := s.lookupMCPTool("mcp_web_do")
+			tool, _ := s.lookupMCPTool("mcp_web_do")
+			var wg sync.WaitGroup
+			for range 3 {
+				wg.Go(func() {
+					began := time.Now()
+					res := tool.call(nil, time.Second)
+					// the old limits of single steps were 5 seconds and more
+					if took := time.Since(began); took > 4*time.Second || !mcpResultIsError(res) {
+						t.Errorf("after %s: %s", took, res)
+					}
+				})
+			}
+			wg.Wait()
+			if _, calls := f.count(); calls != 0 {
+				t.Errorf("the tool ran %d times", calls)
+			}
+			f.set(func() { f.stuck = "" })
+			if got := callTool(t, s, "mcp_web_do", nil); got != "done" {
+				t.Errorf("once it answers again: %q", got)
+			}
+
+			// no time left, such as after a long question
+			if res := tool.call(nil, 0); !mcpResultIsError(res) {
+				t.Errorf("with no time: %s", res)
+			}
+			f.set(func() { f.session = "restarted" })
+			callTool(t, s, "mcp_web_do", nil)
+			starts, before := f.count()
+			if res := tool.call(nil, 0); !mcpResultIsError(res) {
+				t.Errorf("with no time to start: %s", res)
+			}
+			time.Sleep(50 * time.Millisecond)
+			if now, calls := f.count(); calls != before || now != starts {
+				t.Error("the server was started or the tool ran with no time left")
+			}
+		})
+	}
+}
+
+// Servers made after the example of the TypeScript SDK answer 400 to a session they don't know.
+func TestWebMCPRestartWith400(t *testing.T) {
+	for body, again := range map[string]bool{
+		`{"error":{"message":"Bad Request: No valid session ID provided"}}`: true,
+		`{"error":{"message":"Bad Request: Server not initialized"}}`:       true,
+		`{"error":{"message":"Bad Request: text is missing"}}`:              false,
+	} {
+		f := &webMCP{sessions: true, unknown: body}
+		s := startWebMCP(t, f)
+		f.set(func() { f.session = "restarted" })
+		first, second := callTool(t, s, "mcp_web_do", nil), callTool(t, s, "mcp_web_do", nil)
+		starts, calls := f.count()
+		if strings.Contains(first, "not repeated") != again || (second == "done") != again || (starts == 2) != again || (calls == 1) != again {
+			t.Errorf("%s: %q, then %q, %d starts, %d calls", body, first, second, starts, calls)
+		}
+	}
+}
+
+// Whatever happens to the connection, no call may run twice, and one that says it worked ran.
+func TestWebMCPCallsRunOnce(t *testing.T) {
+	var mu sync.Mutex
+	session, starts, seen := 0, 0, 0
+	ran := map[string]int{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var m struct {
+			ID     json.RawMessage
+			Method string
+			Params struct{ Arguments struct{ Call string } }
+		}
+		json.NewDecoder(r.Body).Decode(&m)
+		mu.Lock()
+		defer mu.Unlock()
+		if m.Method == "initialize" {
+			session++
+			starts++
+			w.Header().Set("Mcp-Session-Id", fmt.Sprint(session))
+			reply(w, 200, object{"jsonrpc": "2.0", "id": m.ID, "result": object{}})
+			return
+		}
+		if r.Header.Get("Mcp-Session-Id") != fmt.Sprint(session) {
+			http.Error(w, "Session not found", 404)
+			return
+		}
+		switch m.Method {
+		case "tools/list":
+			reply(w, 200, object{"jsonrpc": "2.0", "id": m.ID, "result": json.RawMessage(`{"tools":[{"name":"do"}]}`)})
+		case "tools/call":
+			seen++
+			if seen == 40 || seen == 80 { // the server is restarted
+				session++
+				http.Error(w, "Session not found", 404)
+				return
+			}
+			ran[m.Params.Arguments.Call]++
+			if seen%5 == 0 { // the connection breaks after the tool ran
+				panic(http.ErrAbortHandler)
+			}
+			result := object{"jsonrpc": "2.0", "id": m.ID, "result": object{"content": []object{{"type": "text", "text": "done"}}}}
+			if seen%7 == 0 { // the answer arrives, but the stream never ends properly
+				data, _ := json.Marshal(result)
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("Content-Length", "100000")
+				fmt.Fprintf(w, "data: %s\n\n", data)
+				return
+			}
+			reply(w, 200, result)
+		}
+	}))
+	defer ts.Close()
+	s := startServer(t)
+	<-s.mcpMgr.startAsync(map[string]mcpServer{"web": {URL: ts.URL}})
+	defer s.mcpMgr.stopAll()
+
 	var wg sync.WaitGroup
-	for range 3 {
+	for i := range 10 {
 		wg.Go(func() {
-			began := time.Now()
-			res := tool.call(nil, maxWait)
-			if took := time.Since(began); took > 390*time.Millisecond || !mcpResultIsError(res) {
-				t.Errorf("after %s: %s", took, res)
+			for j := range 20 {
+				call := fmt.Sprintf("%d-%d", i, j)
+				got := callTool(t, s, "mcp_web_do", object{"call": call})
+				mu.Lock()
+				times := ran[call]
+				mu.Unlock()
+				switch {
+				case got == "done" && times == 1:
+				case strings.Contains(got, "may have done part of the work") && times == 1:
+				case strings.Contains(got, "not repeated") && times == 0:
+				case strings.Contains(got, "was not called") && times == 0:
+				default:
+					t.Errorf("call %s ran %d times: %q", call, times, got)
+				}
 			}
 		})
 	}
 	wg.Wait()
-	if _, calls := f.count(); calls != 0 {
-		t.Errorf("the tool ran %d times", calls)
+	if starts != 3 {
+		t.Errorf("connected %d times", starts)
 	}
-	f.set(func() { f.delay = 0 })
-	if got := callTool(t, s, "mcp_web_do", nil); got != "done" {
-		t.Errorf("with a fast start: %q", got)
-	}
+}
 
-	// no time left, such as after a long question
-	_, before := f.count()
-	if res := tool.call(nil, 0); !mcpResultIsError(res) {
-		t.Errorf("with no time: %s", res)
+// The address can have a key in it, so errors leave it out.
+func TestWebMCPErrorsHideTheAddress(t *testing.T) {
+	ts := httptest.NewServer(http.NotFoundHandler())
+	ts.Close()
+	c, err := newHTTPMCPClient("web", mcpServer{URL: ts.URL + "/?key=abcdef"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
-	if _, calls := f.count(); calls != before {
-		t.Error("the tool ran with no time left")
+	if _, err = c.call("tools/call", nil, 10*time.Second); err == nil || strings.Contains(err.Error(), "abcdef") || !strings.Contains(err.Error(), "web is not reachable") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// A late error from the old connection is not another crash, or the server would soon not be started any more.
+func TestMCPOldCrashNotCountedAgain(t *testing.T) {
+	a, b := &httpMCPClient{}, &httpMCPClient{}
+	h := &mcpHandle{transport: a}
+	h.recordCrashLocked(a, time.Now())
+	h.transport = b
+	h.recordCrashLocked(b, time.Now())
+	h.recordCrashLocked(a, time.Now())
+	h.recordCrashLocked(b, time.Now())
+	if len(h.crashes) != 2 {
+		t.Errorf("counted %d crashes", len(h.crashes))
+	}
+}
+
+// A program that doesn't read its input fills the pipe, which must not hold up the start for ever.
+func TestStdioMCPNotifyIsNotBlocked(t *testing.T) {
+	r, w := io.Pipe() // nobody reads it
+	defer r.Close()
+	c := &mcpClient{stdin: w, out: &job{done: make(chan struct{})}}
+	done := make(chan struct{})
+	go func() {
+		c.notify("notifications/initialized", nil, 10*time.Millisecond)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Error("still waiting")
 	}
 }
 

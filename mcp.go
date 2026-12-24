@@ -46,7 +46,7 @@ func (m mcpServer) isHTTP() bool {
 // mcpTransport is implemented by both stdio (*mcpClient) and HTTP (*httpMCPClient).
 type mcpTransport interface {
 	call(method string, params object, wait time.Duration) (json.RawMessage, error)
-	notify(method string, params object)
+	notify(method string, params object, wait time.Duration)
 	alive() bool
 	close()
 	lastErr() string
@@ -350,8 +350,9 @@ func (h *mcpHandle) pruneCrashesLocked(now time.Time) {
 	h.crashes = keep
 }
 
+// recordCrashLocked counts a crash once, also when several calls notice it, even after the server was started again.
 func (h *mcpHandle) recordCrashLocked(dead mcpTransport, now time.Time) {
-	if dead == nil || h.deadSeen == dead {
+	if dead == nil || dead != h.transport || h.deadSeen == dead {
 		return
 	}
 	h.deadSeen = dead
@@ -389,11 +390,16 @@ func (h *mcpHandle) acquireTransport(until time.Time) (mcpTransport, error) {
 		h.callMu.Unlock()
 		return nil, fmt.Errorf("%s crashed %d times in the last minute; not restarting automatically.", h.name, mcpMaxCrashes)
 	}
+	left := time.Until(until)
+	if left <= 0 {
+		h.callMu.Unlock()
+		return nil, fmt.Errorf("there was no time left to start %s, so the tool was not called. Try again", h.name)
+	}
 	h.respawning = true
 	h.callMu.Unlock()
 
 	logf("Restarting MCP server %s...", h.name)
-	tr, tools, err := openMCPTransport(h.name, h.cfg, min(mcpConnectTimeout, time.Until(until)))
+	tr, tools, err := openMCPTransport(h.name, h.cfg, min(mcpConnectTimeout, left))
 
 	h.callMu.Lock()
 	h.respawning = false
@@ -523,7 +529,7 @@ func handshakeMCP(name string, m mcpServer, tr mcpTransport, wait time.Duration)
 	if _, err := tr.call("initialize", info, time.Until(until)); err != nil {
 		return fail(err)
 	}
-	tr.notify("notifications/initialized", nil)
+	tr.notify("notifications/initialized", nil, time.Until(until))
 	var tools []mcpTool
 	for params := (object{}); ; {
 		raw, err := tr.call("tools/list", params, time.Until(until))
@@ -607,12 +613,21 @@ func (c *mcpClient) send(message object) {
 	c.stdin.Write(append(data, '\n'))
 }
 
-func (c *mcpClient) notify(method string, params object) {
+func (c *mcpClient) notify(method string, params object, wait time.Duration) {
 	msg := object{"method": method}
 	if params != nil {
 		msg["params"] = params
 	}
-	c.send(msg)
+	sent := make(chan struct{})
+	go func() { // a server that stops reading would block it
+		c.send(msg)
+		close(sent)
+	}()
+	select {
+	case <-sent:
+	case <-c.out.done:
+	case <-time.After(wait):
+	}
 }
 
 func (c *mcpClient) alive() bool {
