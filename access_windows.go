@@ -103,7 +103,9 @@ func createLike(name, like string, mode os.FileMode) (*os.File, error) {
 	sa.Length = uint32(unsafe.Sizeof(*sa))
 	h, err := windows.CreateFile(path, windows.GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
 		sa, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL|encrypted, 0)
-	if err != nil {
+	if err != nil && encrypted == 0 { // some network drives take no access list for a new file
+		return os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	} else if err != nil {
 		return nil, &os.PathError{Op: "open", Path: name, Err: err}
 	}
 	return os.NewFile(uintptr(h), name), nil

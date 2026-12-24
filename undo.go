@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -118,6 +119,9 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 		put = u.replace
 	}
 	if err := put(temp, path); err != nil {
+		if entry.Snapshot != "" && errors.Is(err, errPartlyWritten) {
+			return 0, fmt.Errorf("%w. The old contents are in %s until geminipc closes", err, entry.Snapshot)
+		}
 		if entry.Snapshot != "" {
 			os.Remove(entry.Snapshot)
 		}
@@ -152,22 +156,47 @@ func (u *undoTape) replace(temp, path string) error {
 		return err
 	}
 	defer file.Close()
-	if _, err := checkOpened(file, path, u.currentPolicy().matcher().check); err != nil {
+	info, err := checkOpened(file, path, u.currentPolicy().matcher().check)
+	if err != nil {
 		return err
 	}
-	size, err := io.Copy(file, from)
-	if err == nil {
-		err = file.Truncate(size)
-	}
-	if err == nil {
-		return nil
-	}
-	// both the old and the new contents would be gone with the temporary file
-	safe := path + ".geminipc-new"
-	if copyErr := copyFileExact(temp, safe, 0o600); copyErr != nil {
+	staged, err := from.Stat()
+	if err != nil {
 		return err
 	}
-	return fmt.Errorf("%s could only be written in part. All of the new contents are in %s: %w", path, safe, err)
+	began, err := overwrite(file, info.Size(), from, staged.Size())
+	if err == nil {
+		err = file.Close() // a network drive can tell only now that it failed
+	}
+	if err == nil || !began {
+		return err
+	}
+	// the old contents are damaged, so the new ones must stay. Renaming needs no space
+	from.Close()
+	safe := strings.TrimSuffix(temp, ".part") + ".new"
+	if os.Rename(temp, safe) != nil {
+		return fmt.Errorf("%w: %s: %w", errPartlyWritten, path, err)
+	}
+	return fmt.Errorf("%w: %s: %w. All of the new contents are in %s", errPartlyWritten, path, err, safe)
+}
+
+var errPartlyWritten = errors.New("this file could only be written in part")
+
+// overwrite writes what is longer than the old contents first. If the drive is full, that fails
+// before anything of the old contents is gone. began says whether some of it may be.
+func overwrite(file interface {
+	io.WriterAt
+	Truncate(size int64) error
+}, oldSize int64, from io.ReaderAt, newSize int64) (began bool, err error) {
+	if newSize > oldSize {
+		if _, err := io.Copy(io.NewOffsetWriter(file, oldSize), io.NewSectionReader(from, oldSize, newSize-oldSize)); err != nil {
+			return file.Truncate(oldSize) != nil, err
+		}
+	}
+	if _, err := io.Copy(io.NewOffsetWriter(file, 0), io.NewSectionReader(from, 0, min(oldSize, newSize))); err != nil {
+		return true, err
+	}
+	return true, file.Truncate(newSize)
 }
 
 // copyAccess is for a copy on another drive. If it can't get the permissions of the original,
