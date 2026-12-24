@@ -32,7 +32,7 @@ const usage = `Usage:
   geminipc login    sign in with Google (or switch accounts)
     --relay <url>   sign in through your own relay, such as https://api.example.com
   geminipc setup    choose how Gemini reaches this computer
-                    To skip the question: geminipc setup hosted for Google,
+                    To skip the question: geminipc setup google,
                     or geminipc setup pc.example.com for your own domain
   geminipc logout   sign out and remove this computer's subdomain and tunnel
   geminipc delete-account  delete your account and disconnect all its computers

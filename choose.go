@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -15,6 +16,7 @@ type choice struct {
 	name  string
 	about string // indented lines
 	mode  string // of settings.Connection
+	word  string // what the user can type instead of the number
 	// run sets it up. It returns errBack when the user wants to see the choices again.
 	run func(s settings, input *bufio.Scanner) error
 }
@@ -30,12 +32,13 @@ func choices(s settings) []choice {
 	}
 	return []choice{
 		{
-			name: "Sign in with Google (easiest)",
+			name: "Sign in with Google (default, easiest)",
 			about: "     A permanent address " + where + ".\n" +
 				"     You don't need a Cloudflare account.\n" +
 				"     The sign-in server stores your email address, Google account ID and\n" +
 				"     computer name. It doesn't receive your commands or files.\n",
 			mode: hosted,
+			word: "google",
 			run:  func(s settings, _ *bufio.Scanner) error { return login(s, s.nextRelay()) },
 		},
 		{
@@ -44,6 +47,7 @@ func choices(s settings) []choice {
 				"     You need a domain on Cloudflare. The free plan is enough.\n" +
 				"     No geminipc server is involved.\n",
 			mode: own,
+			word: "domain",
 			run:  chooseOwnDomain,
 		},
 	}
@@ -61,7 +65,7 @@ func choose(s settings, in io.Reader) error {
 		numbers = append(numbers, fmt.Sprint(i+1))
 	}
 	last := len(numbers) - 1
-	enter := "Enter " + strings.Join(numbers[:last], ", ") + " or " + numbers[last]
+	question := "Type " + strings.Join(numbers[:last], ", ") + " or " + numbers[last] + ", or press Enter for Google"
 
 	input := bufio.NewScanner(in)
 	for {
@@ -76,13 +80,18 @@ func choose(s settings, in io.Reader) error {
 		}
 		var picked *choice
 		for picked == nil {
-			fmt.Printf("\n  %s: ", enter)
+			fmt.Printf("\n  %s: ", question)
 			if !input.Scan() {
 				return noAnswer()
 			}
+			answer := strings.ToLower(strings.TrimSpace(input.Text()))
+			if answer == "" {
+				picked = &all[0]
+			}
 			for i := range all {
-				if strings.TrimSpace(input.Text()) == numbers[i] {
+				if strings.TrimRight(answer, ".)") == numbers[i] || slices.Contains(strings.Fields(answer), all[i].word) {
 					picked = &all[i]
+					break
 				}
 			}
 		}
@@ -138,8 +147,12 @@ func setupCmd(args []string) error {
 	switch {
 	case len(args) == 0:
 		err = choose(s, os.Stdin)
-	case strings.EqualFold(strings.TrimSpace(args[0]), hosted):
+	case slices.Contains([]string{hosted, "google"}, strings.ToLower(strings.TrimSpace(args[0]))):
 		err = login(s, s.nextRelay())
+	case strings.EqualFold(strings.TrimSpace(args[0]), "domain"):
+		if err = chooseOwnDomain(s, bufio.NewScanner(os.Stdin)); errors.Is(err, errBack) {
+			err = noAnswer()
+		}
 	default:
 		if err = setupOwnDomain(args[0]); errors.Is(err, errNoAddress) {
 			err = fmt.Errorf("%w. To sign in with Google, run geminipc setup hosted. To see the choices, run geminipc setup", err)

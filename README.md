@@ -31,7 +31,7 @@ The installers and `geminipc update` check the download against the checksum pub
 geminipc
 ```
 
-The first time, geminipc asks how Gemini should reach this computer. Type the number and press Enter.
+The first time, geminipc asks how Gemini should reach this computer. Type the number and press Enter, or press only Enter for Google.
 
 | Choice | You need | Address |
 |---|---|---|
