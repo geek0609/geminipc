@@ -73,8 +73,67 @@ func normalizeCaseForFS(p string) string {
 		return strings.ToLower(p)
 	case "darwin":
 		return plainMacPath(strings.ToLower(p))
+	case "linux":
+		return lowerOnWindowsDrive(p, mounts())
 	}
 	return p
+}
+
+var inWSL = sync.OnceValue(func() bool {
+	kernel, _ := os.ReadFile("/proc/sys/kernel/osrelease")
+	return strings.Contains(strings.ToLower(string(kernel)), "microsoft")
+})
+
+func mounts() string {
+	if !inWSL() {
+		return ""
+	}
+	list, _ := os.ReadFile("/proc/self/mountinfo") // each time, because drives come and go
+	return string(list)
+}
+
+// lowerOnWindowsDrive makes the part of a path that is on a Windows drive in WSL lowercase, because capital
+// letters don't matter there. mounts is /proc/self/mountinfo.
+func lowerOnWindowsDrive(p, mounts string) string {
+	drive, windows := "", false
+	for line := range strings.Lines(mounts) {
+		mount, system, _ := strings.Cut(line, " - ")
+		fields, kind := strings.Fields(mount), strings.Fields(system)
+		if len(fields) < 5 || len(kind) < 3 {
+			continue
+		}
+		folder := mountName.Replace(fields[4])
+		if len(folder) >= len(drive) && within(p, []string{folder}) { // the last one at the same place counts
+			drive, windows = folder, kind[0] == "drvfs" || kind[0] == "9p" && strings.Contains(kind[2], "aname=drvfs")
+		}
+	}
+	if windows {
+		return drive + strings.ToLower(p[len(drive):])
+	}
+	return p
+}
+
+var (
+	mountName = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+	aliasName = regexp.MustCompile(`~[0-9]+(\.[^/]*)?(/|$)`)
+)
+
+// hasShortName finds names such as PROGRA~1, which Windows drives in WSL accept for other names.
+func hasShortName(p string) bool {
+	if runtime.GOOS != "linux" || !aliasName.MatchString(p) || lowerOnWindowsDrive(p+"/A", mounts()) == p+"/A" {
+		return false
+	}
+	for ; p != filepath.Dir(p); p = filepath.Dir(p) {
+		name := filepath.Base(p)
+		if _, err := os.Lstat(p); err != nil || !aliasName.MatchString(name) {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Dir(p))
+		if err != nil || !slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return strings.EqualFold(e.Name(), name) }) {
+			return true
+		}
+	}
+	return false
 }
 
 // plainMacPath turns /system/volumes/data/users into /users. Both are the same folder on every
@@ -205,6 +264,9 @@ func realPath(p string) (string, error) {
 		if resolved, err = resolveJunctions(resolved); err != nil {
 			return "", err
 		}
+	}
+	if hasShortName(resolved) {
+		return "", errPathBlocked
 	}
 	return filepath.Clean(resolved), nil
 }
