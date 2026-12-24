@@ -32,6 +32,7 @@ type cockpitState struct {
 
 	noteMu      sync.Mutex
 	pendingNote string
+	lastNote    int // counts the notes
 
 	promptMu sync.Mutex // held while reading a line for n/k/u
 	logMu    sync.Mutex // serializes stdout writes and prompt buffering
@@ -143,16 +144,35 @@ func (c *cockpitState) setNote(note string) bool {
 	clean = truncateRunes(clean, maxNoteRunes)
 	c.noteMu.Lock()
 	c.pendingNote = clean
+	c.lastNote++
 	c.noteMu.Unlock()
 	return true
 }
 
 func (c *cockpitState) takeNote() string {
-	c.noteMu.Lock()
-	note := c.pendingNote
-	c.pendingNote = ""
-	c.noteMu.Unlock()
+	note, _ := c.takeNoteFor()
 	return note
+}
+
+// takeNoteFor also returns what puts the note back, unless the user wrote a newer one, also if that was sent already.
+func (c *cockpitState) takeNoteFor() (note string, putBack func()) {
+	c.noteMu.Lock()
+	defer c.noteMu.Unlock()
+	note, taken := c.pendingNote, c.lastNote
+	c.pendingNote = ""
+	return note, func() {
+		c.noteMu.Lock()
+		newest := c.lastNote == taken
+		if newest {
+			c.pendingNote = note
+		}
+		c.noteMu.Unlock()
+		if newest {
+			logf("NOTE not delivered, because the connection dropped. It goes with the next tool call")
+		} else {
+			logf("NOTE not delivered, because the connection dropped. It is not sent again, because you wrote a newer one")
+		}
+	}
 }
 
 func (c *cockpitState) statusTitle() string {

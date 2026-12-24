@@ -93,6 +93,10 @@ func TestDeleteAccount(t *testing.T) {
 			t.Errorf("%q, %d: err %v, signed out %v, %d calls", tc.answer, tc.status, err, out, calls)
 		}
 	}
+	status = 401
+	if err := deleteAccount(strings.NewReader("delete\n")); err == nil || strings.Contains(err.Error(), "no longer knows") {
+		t.Errorf("a page in front of the relay: %v", err)
+	}
 	relay.Close()
 	if err := deleteAccount(strings.NewReader("delete\n")); err == nil || !strings.Contains(err.Error(), "could not confirm") {
 		t.Errorf("no connection: %v", err)

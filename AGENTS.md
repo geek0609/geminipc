@@ -45,6 +45,8 @@ go test ./...     # add -race on Linux or macOS; CI does
 - Do not repeat a tool call after a crash or timeout, because it may already have run.
 - Never hold the locks of two subsystems at once. Copy what you need and unlock. `logMu` is always taken last.
 - Selecting text in the classic Windows console blocks every write to it. After `startWindow`, write only with `writeStdout` or `logf`, which return at once, so that tools never wait for the window.
+- All requests come from cloudflared on this computer, so a stranger can't be told apart from the user before signing in. Keep nothing for such requests and limit their log lines.
+- For anything that ends after some time, use `elapsed` and `passed`. `time.Since` and `time.Now().After` stop counting while macOS or Linux sleeps.
 - `os.Exit` skips `defer`, so the terminal is restored in `stopAll`.
 - Don't make `Get-Content` or Python use UTF-8 by default on Windows. Files in the old encoding would lose text without a warning when a command reads them and writes them back. `TestPowerShellEncodings` has the cases.
 - Commands have no terminal on purpose, so that ones that ask a question fail instead of hanging.
@@ -53,11 +55,17 @@ go test ./...     # add -race on Linux or macOS; CI does
 
 Only when the user asks. CI has to pass on Windows, macOS and Linux first.
 
-1. Push a branch, open a pull request and wait for CI.
-2. Tag that commit: `git tag -m v1.2.3 v1.2.3`, then push the tag. CI builds, publishes `checksums.txt` and tests the installers.
-3. Wait until every job of the tag has passed, including the three installer jobs. Check without signing in that `releases/latest/download/checksums.txt` lists all five programs and that each one downloads.
-4. Fast-forward `main`. People install with the scripts on `main`, so they must not expect files that no release has yet.
-5. Run `geminipc update` from the previous version, then try sign-in, a command, a file edit and undo with Gemini. Tell the user which of these you did not do.
+A published release and its tag can't be changed, moved or used again. Only its text and whether it is a prerelease or the latest version can change. So a version that turns out broken needs a new number.
+
+1. Push a branch, open a pull request and wait for CI. It also runs the branch's installers with the current release.
+2. Tag that commit: `git tag -m v1.2.3 v1.2.3`, then push the tag. CI builds, publishes a prerelease with `checksums.txt`, and installs that version on all three systems. If that works, the `promote` job makes it the latest version. Until then, nobody gets it from the installers or `geminipc update`. A tag such as `v1.2.3-rc.1` stays a prerelease.
+3. If a job failed, the version before is still the latest one.
+   - For a network problem, choose "Re-run failed jobs". Don't run all jobs again, because the release exists already.
+   - For a real problem, leave the prerelease alone, fix it and tag the next version. Never promote it by hand to get around a failed installer job.
+   - If only `promote` failed, read its message. Unless a newer version is out, check the installer jobs, then run `gh release edit v1.2.3 --prerelease=false --latest`.
+4. Wait until every job of the tag has passed. Check without signing in that `releases/latest` leads to the new version, that `releases/latest/download/checksums.txt` lists all five programs and that each one downloads.
+5. Fast-forward `main`. People install with the scripts on `main`, so they must not expect files that no release has yet.
+6. Run `geminipc update` from the previous version, then try sign-in, a command, a file edit and undo with Gemini. Tell the user which of these you did not do.
 
 ## Not planned
 

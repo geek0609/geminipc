@@ -300,7 +300,7 @@ func (s *server) checkPairing(id string, sent bool, code string) (push string, s
 	s.phoneMu.Lock()
 	defer s.phoneMu.Unlock()
 	p := s.pairing
-	if p == nil || !same(id, p.id) || time.Now().After(p.until) {
+	if p == nil || !same(id, p.id) || passed(p.until) {
 		return "", 403, gone
 	}
 	form := phoneView{Title: "Pair this phone", Pair: true, Computer: computer}

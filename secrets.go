@@ -85,7 +85,6 @@ type storedSecret struct {
 // Nothing is ever written to disk.
 type secretStore struct {
 	mu         sync.Mutex
-	now        func() time.Time
 	pending    map[string]*pendingSecret
 	active     map[string]storedSecret
 	generation uint64
@@ -93,27 +92,19 @@ type secretStore struct {
 
 func newSecretStore() *secretStore {
 	return &secretStore{
-		now:     time.Now,
 		pending: map[string]*pendingSecret{},
 		active:  map[string]storedSecret{},
 	}
 }
 
-func (st *secretStore) clock() time.Time {
-	if st.now != nil {
-		return st.now()
-	}
-	return time.Now()
-}
-
-func (st *secretStore) pruneLocked(now time.Time) {
+func (st *secretStore) pruneLocked() {
 	for id, p := range st.pending {
-		if p.used || now.After(p.expiresAt) {
+		if p.used || passed(p.expiresAt) {
 			delete(st.pending, id)
 		}
 	}
 	for k, v := range st.active {
-		if now.After(v.expiresAt) {
+		if passed(v.expiresAt) {
 			delete(st.active, k)
 		}
 	}
@@ -136,8 +127,7 @@ func (st *secretStore) create(envVar, reason string, ttlMinutes int) (*pendingSe
 
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	now := st.clock()
-	st.pruneLocked(now)
+	st.pruneLocked()
 	if len(st.pending) >= maxPendingSecrets {
 		return nil, errors.New("too many pending secret requests; wait for existing links to expire or be used")
 	}
@@ -147,7 +137,7 @@ func (st *secretStore) create(envVar, reason string, ttlMinutes int) (*pendingSe
 		reason:     cleanReason,
 		csrf:       rand.Text(),
 		ttlMinutes: ttlMinutes,
-		expiresAt:  now.Add(secretLinkTTL),
+		expiresAt:  time.Now().Add(secretLinkTTL),
 	}
 	st.pending[req.id] = req
 	return req, nil
@@ -161,7 +151,7 @@ func (st *secretStore) snapshotEnv() map[string]string {
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.pruneLocked(st.clock())
+	st.pruneLocked()
 	if len(st.active) == 0 {
 		return nil
 	}
@@ -231,9 +221,8 @@ func (s *server) secretForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.secrets.mu.Lock()
-	now := s.secrets.clock()
 	req := s.secrets.pending[id]
-	if req == nil || req.used || now.After(req.expiresAt) {
+	if req == nil || req.used || passed(req.expiresAt) {
 		s.secrets.mu.Unlock()
 		renderSecretMessage(w, http.StatusForbidden, "Link unavailable", "This secret link has expired or was already used.")
 		return
@@ -301,9 +290,8 @@ func (s *server) secretSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.secrets.mu.Lock()
-	now := s.secrets.clock()
 	req := s.secrets.pending[id]
-	if req == nil || req.used || now.After(req.expiresAt) || !hmac.Equal([]byte(req.csrf), []byte(formCSRF)) {
+	if req == nil || req.used || passed(req.expiresAt) || !hmac.Equal([]byte(req.csrf), []byte(formCSRF)) {
 		s.secrets.mu.Unlock()
 		renderSecretMessage(w, http.StatusForbidden, "Link unavailable", "This secret link has expired or was already used.")
 		return
@@ -324,7 +312,7 @@ func (s *server) secretSubmit(w http.ResponseWriter, r *http.Request) {
 		renderSecretMessage(w, http.StatusGone, "Request cleared", "Request a new link to try again.")
 		return
 	}
-	s.secrets.active[envVar] = storedSecret{value: value, expiresAt: s.secrets.clock().Add(time.Duration(ttlMin) * time.Minute)}
+	s.secrets.active[envVar] = storedSecret{value: value, expiresAt: time.Now().Add(time.Duration(ttlMin) * time.Minute)}
 	s.secrets.mu.Unlock()
 	// Clear CSRF cookie.
 	http.SetCookie(w, &http.Cookie{

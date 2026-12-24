@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 )
 
@@ -19,6 +20,7 @@ func utf16le(text string) string {
 
 func TestPowerShellEncodings(t *testing.T) {
 	const text = "日本 é ✓"
+	t.Setenv("PYTHONUTF8", "")   // some people set it for the whole computer
 	const ansi = "\xe9 \xfc\r\n" // é ü in the old encoding of Western Windows
 	s := startServer(t)
 	western := strings.HasPrefix(callTool(t, s, "run_command", object{"command": "[Text.Encoding]::Default.WindowsCodePage"}), "1252")
@@ -74,4 +76,56 @@ func TestPowerShellEncodings(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Closing geminipc keeps startMu locked, so a command that is about to start can't be left running.
+func TestNothingStartsWhileClosing(t *testing.T) {
+	forgetJobs(t)
+	file := filepath.Join(t.TempDir(), "ran")
+	startMu.Lock()
+	done := make(chan *job)
+	go func() { j, _ := startJob("Set-Content '"+file+"' x", t.TempDir()); done <- j }()
+	time.Sleep(1500 * time.Millisecond)
+	ran, listed := there(file), len(runningJobs())
+	startMu.Unlock()
+	<-(<-done).done
+	if ran || listed != 0 || !there(file) {
+		t.Errorf("ran %v, %d jobs listed", ran, listed)
+	}
+}
+
+// A program that takes long to start holds up neither other programs nor closing for long.
+func TestSlowStart(t *testing.T) {
+	forgetJobs(t)
+	startMu.RLock() // as start does
+	j, err := startJob("echo x", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-j.done
+	j.remove()
+
+	began := time.Now()
+	blockStarts(100 * time.Millisecond)
+	if took := time.Since(began); took > 5*time.Second {
+		t.Errorf("closing took %s", took)
+	}
+	if startMu.TryRLock() {
+		startMu.RUnlock()
+		t.Error("something new can start")
+	}
+	startMu.RUnlock()
+	for startMu.TryRLock() { // blockStarts gets the lock now
+		startMu.RUnlock()
+		time.Sleep(time.Millisecond)
+	}
+	blocked := make(chan struct{})
+	go func() { startMu.RLock(); startMu.RUnlock(); close(blocked) }()
+	select {
+	case <-blocked:
+		t.Error("something new can start")
+	case <-time.After(100 * time.Millisecond):
+	}
+	startMu.Unlock()
+	<-blocked
 }

@@ -4,6 +4,7 @@ import (
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -29,9 +30,27 @@ func shell(command string) *exec.Cmd {
 	return exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", powershellSetup+"\n"+command)
 }
 
+// startMu is read-locked while a program runs that Windows would not stop yet when geminipc closes.
+// Programs can start at the same time, because one can take long, such as while a virus scanner checks it.
+var startMu sync.RWMutex
+
+const startWait = 3 * time.Second // when the window is closed, Windows ends geminipc after 5 seconds
+
+// blockStarts lets nothing new start and waits for what is just starting, but not forever.
+func blockStarts(limit time.Duration) {
+	locked := make(chan struct{})
+	go func() { startMu.Lock(); close(locked) }() // from here on nothing new gets the read lock
+	select {
+	case <-locked:
+	case <-time.After(limit):
+	}
+}
+
 // start runs a program that Windows stops, with everything it started, when geminipc closes for any reason.
 // Calling release lets what it left running stay open. Calling kill terminates the entire process tree.
 func start(cmd *exec.Cmd) (*procHandle, error) {
+	startMu.RLock()
+	defer startMu.RUnlock()
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, err
@@ -93,10 +112,12 @@ func start(cmd *exec.Cmd) (*procHandle, error) {
 	}, nil
 }
 
-// stopAll restores the terminal first, runs cleanup hooks, and exits. Windows stops assigned jobs when geminipc closes.
+// stopAll restores the terminal first, runs cleanup hooks, then lets nothing new start while
+// geminipc closes. Windows stops everything that was started when it has closed.
 func stopAll() {
 	restoreTerminal()
 	runStopHooks()
+	blockStarts(startWait)
 	flushWindow(exitFlush)
 }
 

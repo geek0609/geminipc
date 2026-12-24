@@ -105,11 +105,11 @@ type ioDiscard struct{}
 
 func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
 
-func shouldShutdownTimer(now, started, lastAct time.Time, maxIdle, maxFor time.Duration, activeJobs int) (bool, string) {
-	if maxFor > 0 && now.Sub(started) >= maxFor {
+func shouldShutdownTimer(started, lastAct time.Time, maxIdle, maxFor time.Duration, activeJobs int) (bool, string) {
+	if maxFor > 0 && elapsed(started) >= maxFor {
 		return true, "Session time limit reached; disconnecting."
 	}
-	if maxIdle > 0 && activeJobs == 0 && now.Sub(lastAct) >= maxIdle {
+	if maxIdle > 0 && activeJobs == 0 && elapsed(lastAct) >= maxIdle {
 		return true, "Idle timeout reached; disconnecting."
 	}
 	return false, ""
@@ -202,6 +202,7 @@ func runWith(flags runFlags) error {
 	removeOldVersion()
 	removeOldSetups(setupFolderAge)
 	go announceUpdate()
+	go announceOldCloudflared()
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
@@ -299,8 +300,7 @@ func runWith(flags runFlags) error {
 					tick := time.NewTicker(5 * time.Second)
 					defer tick.Stop()
 					for range tick.C {
-						lastAct := time.Unix(0, srv.lastActivity.Load())
-						if done, msg := shouldShutdownTimer(time.Now(), started, lastAct, flags.idleFor, flags.maxFor, activeJobCount()); done {
+						if done, msg := shouldShutdownTimer(started, *srv.lastActivity.Load(), flags.idleFor, flags.maxFor, activeJobCount()); done {
 							logf("%s", msg)
 							stopAll()
 							os.Exit(0)
@@ -483,7 +483,7 @@ func tunnel(set *settings, connected func(base string)) error {
 			return errors.New("the tunnel did not start. Check the internet connection, or " + conn.tryAgain + "\n" + output)
 		}
 
-		if !since.IsZero() && time.Since(since) >= reconnectMax {
+		if !since.IsZero() && elapsed(since) >= reconnectMax {
 			delay = reconnectMin // it had been working, so this is a new problem
 		}
 		for {
@@ -496,6 +496,12 @@ func tunnel(set *settings, connected func(base string)) error {
 				}
 			}
 			next, err := conn.prepare(recover)
+			var refused relayError
+			isRefusal := errors.As(err, &refused) && (refused.Status == 401 || refused.Status == 403)
+			if online && !recover && isRefusal && !refused.fromRelay() && set.Address != "" && set.TunnelToken != "" {
+				logf("%v. Trying the saved tunnel...", err)
+				next, err = tunnelPlan{hostname: set.Address, token: set.TunnelToken}, nil
+			}
 			if err == nil {
 				if online && next.hostname != plan.hostname {
 					return errors.New("this computer's address changed. To connect with the new one, run: geminipc")
@@ -503,9 +509,8 @@ func tunnel(set *settings, connected func(base string)) error {
 				plan = next
 				break
 			}
-			var refused relayError
 			// after errSignInChanged the next try uses the new sign-in
-			if !online || errors.Is(err, errSignedOut) || errors.As(err, &refused) && (refused.Status == 401 || refused.Status == 403) {
+			if !online || errors.Is(err, errSignedOut) || isRefusal && refused.fromRelay() {
 				return err
 			}
 			logf("%v", err)

@@ -152,12 +152,12 @@ func (s *server) askUser(kind askKind, command, cwd string, meta *callMeta) (tim
 	if meta != nil {
 		meta.answer = answer
 	}
-	return max(maxWait-time.Since(began), 0), nil
+	return max(maxWait-elapsed(began), 0), nil
 }
 
 // ask shows a question and waits for its answer. Questions are shown one at a time.
 func (c *cockpitState) ask(ctx context.Context, q *question, began time.Time) error {
-	left := askWait - time.Since(began)
+	left := askWait - elapsed(began)
 	if left <= 0 { // an earlier call in the same request took the time
 		return errAskNoAnswer
 	}
@@ -174,7 +174,9 @@ func (c *cockpitState) ask(ctx context.Context, q *question, began time.Time) er
 		c.logMu.Unlock()
 		return err
 	}
-	c.dropLateKey(q.key) // the new question replaces it
+	// the new question replaces an earlier one, also when that was just allowed. Both could otherwise let it run
+	c.dropLateKey(q.key)
+	delete(c.grants, q.key)
 	c.questions = append(c.questions, q)
 	if c.inPrompt {
 		writeStdout("\a\n  A command is waiting for your answer. Finish or cancel this first.\n")
@@ -202,7 +204,7 @@ func (c *cockpitState) ask(ctx context.Context, q *question, began time.Time) er
 		}
 	}
 	c.logMu.Lock()
-	if c.settle(q, err) && err == errAskLate {
+	if c.settle(q, err) && q.phone != nil { // Gemini can send it again after a dropped request too
 		c.keepLate(q)
 	}
 	c.logMu.Unlock()
@@ -230,8 +232,7 @@ func (c *cockpitState) stillAllowed(ctx context.Context, began time.Time) error 
 	if ctx.Err() != nil {
 		return errAskGone
 	}
-	// the clock on the wall also counts time asleep, which timers may not
-	if time.Since(began) >= maxWait || time.Now().Round(0).Sub(began.Round(0)) >= maxWait {
+	if elapsed(began) >= maxWait {
 		return errAskNoAnswer
 	}
 	return nil
@@ -377,16 +378,18 @@ func (c *cockpitState) folderAllowed(command, cwd string) bool {
 // The functions below are for answers from the phone.
 
 func (c *cockpitState) keepLate(q *question) {
-	now := time.Now()
+	if slices.ContainsFunc(c.questions, func(open *question) bool { return open.key == q.key }) {
+		return // it was sent again already, and only the new question counts
+	}
 	for id, old := range c.late {
-		if now.After(old.until) {
+		if passed(old.until) {
 			delete(c.late, id)
 		}
 	}
 	if c.late == nil || len(c.late) >= maxLate {
 		c.late = map[string]*question{}
 	}
-	q.until = now.Add(lateFor)
+	q.until = time.Now().Add(lateFor)
 	c.late[q.id] = q
 }
 
@@ -411,7 +414,7 @@ func (c *cockpitState) find(id string) (q *question, late bool) {
 			return q, false
 		}
 	}
-	if q := c.late[id]; q != nil && time.Now().Before(q.until) {
+	if q := c.late[id]; q != nil && !passed(q.until) {
 		return q, true
 	}
 	return nil, false
@@ -452,7 +455,7 @@ func (c *cockpitState) answerFromPhone(id string, allow bool) (found, late bool)
 func (c *cockpitState) hasGrant(key string) bool {
 	c.logMu.Lock()
 	defer c.logMu.Unlock()
-	return time.Now().Before(c.grants[key])
+	return !passed(c.grants[key])
 }
 
 func (c *cockpitState) takeGrant(key string) bool {
@@ -460,7 +463,7 @@ func (c *cockpitState) takeGrant(key string) bool {
 	defer c.logMu.Unlock()
 	until, ok := c.grants[key]
 	delete(c.grants, key)
-	return ok && time.Now().Before(until)
+	return ok && !passed(until)
 }
 
 // questionText builds the question. Every line of the command gets a mark in front, also where it
