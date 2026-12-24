@@ -174,7 +174,9 @@ func (c *cockpitState) ask(ctx context.Context, q *question, began time.Time) er
 		c.logMu.Unlock()
 		return err
 	}
-	c.dropLateKey(q.key) // the new question replaces it
+	// the new question replaces an earlier one, also when that was just allowed. Both could otherwise let it run
+	c.dropLateKey(q.key)
+	delete(c.grants, q.key)
 	c.questions = append(c.questions, q)
 	if c.inPrompt {
 		writeStdout("\a\n  A command is waiting for your answer. Finish or cancel this first.\n")
@@ -202,7 +204,7 @@ func (c *cockpitState) ask(ctx context.Context, q *question, began time.Time) er
 		}
 	}
 	c.logMu.Lock()
-	if c.settle(q, err) && err == errAskLate {
+	if c.settle(q, err) && q.phone != nil { // Gemini can send it again after a dropped request too
 		c.keepLate(q)
 	}
 	c.logMu.Unlock()
@@ -377,6 +379,9 @@ func (c *cockpitState) folderAllowed(command, cwd string) bool {
 // The functions below are for answers from the phone.
 
 func (c *cockpitState) keepLate(q *question) {
+	if slices.ContainsFunc(c.questions, func(open *question) bool { return open.key == q.key }) {
+		return // it was sent again already, and only the new question counts
+	}
 	now := time.Now()
 	for id, old := range c.late {
 		if now.After(old.until) {

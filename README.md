@@ -173,7 +173,7 @@ geminipc sends the notification through [ntfy](https://ntfy.sh), a free app, or 
 
 - The ntfy server can see that a question is waiting and its link, but not the command. The link is not enough to answer. It only works in the browser that you paired with the code from the geminipc window.
 - Anyone who learns the topic can send you fake notifications. **Before you enter the pairing code, check that the page has the address shown in the geminipc window.** Never enter the code anywhere else.
-- If Gemini has stopped waiting, you can still answer for 10 minutes. After you allow something, tell Gemini to try again within 5 minutes. It can do exactly that one thing, once.
+- If Gemini has stopped waiting or its connection dropped, you can still answer for 10 minutes. After you allow something, tell Gemini to try again within 5 minutes. It can do exactly that one thing, once.
 - Press `m` again to pair another phone or turn it off. If you lose the phone, turn it off right away, because it can answer until a new one is paired. `geminipc reset` doesn't turn it off.
 - A phone that is added or changed in `~/.geminipc.json` doesn't count until you start geminipc again. Removing it there works right away. When geminipc starts, it shows whether a phone can answer. If you didn't pair one, press `m` and type `off`. This makes such a change easier to notice, but it doesn't stop commands from [getting around the questions](#ask-me-before-the-riskiest-commands).
 - The window and the log show whether an answer came from the window or the phone. A key pressed by a command counts as the window.
