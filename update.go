@@ -72,12 +72,22 @@ func announceOldCloudflared() {
 		return
 	}
 	if v := oldCloudflared(string(answer), time.Now()); v != "" {
-		how := "use the way you installed it"
-		if self, err := programFile(); err == nil && filepath.Dir(self) == filepath.Dir(program) {
+		how := "use the program you installed it with, such as winget, Homebrew or apt"
+		if ownCloudflared(program) {
 			how = "run the install command from the README again"
 		}
 		logf("cloudflared %s is over a year old, and Cloudflare no longer supports it. To update %s, %s", v, program, how)
 	}
+}
+
+// ownCloudflared reports whether the installer put cloudflared next to geminipc. A link there belongs to a package manager.
+func ownCloudflared(program string) bool {
+	self, err := programFile()
+	if err != nil {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(program)
+	return err == nil && filepath.Dir(real) == filepath.Dir(self)
 }
 
 var cloudflaredVersion = regexp.MustCompile(`^cloudflared version ((20\d\d)\.(\d{1,2})\.\d+)`)
@@ -214,6 +224,7 @@ func programFile() (string, error) {
 	return filepath.EvalSymlinks(program)
 }
 
+// oldNames has the same names as install.ps1.
 func oldNames(program string) []string {
 	return []string{program + ".old", program + ".old2", program + ".old3", program + ".old4", program + ".old5"}
 }
@@ -222,6 +233,8 @@ func oldNames(program string) []string {
 func removeOldVersion() {
 	if program, err := programFile(); err == nil {
 		removeOldVersions(program)
+		// install.ps1 also renames a cloudflared that runs
+		removeOldVersions(filepath.Join(filepath.Dir(program), "cloudflared.exe"))
 	}
 }
 
