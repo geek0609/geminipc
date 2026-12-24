@@ -730,6 +730,11 @@ func TestMain(m *testing.M) {
 		fakeAwake()
 		os.Exit(0)
 	}
+	if os.Getenv("GEMINIPC_FAKE_OPEN") == "1" {
+		fmt.Println("open")
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}
 	if folder := os.Getenv("GEMINIPC_FAKE_CLOUD"); folder != "" {
 		os.Exit(fakeCloud(folder, os.Args[1:]))
 	}

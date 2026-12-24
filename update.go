@@ -82,15 +82,31 @@ func update() error {
 	if err := os.Chmod(program+".new", 0o755); err != nil {
 		return err
 	}
-	// a running program cannot be overwritten on Windows, but it can be renamed
-	if err := os.Rename(program, program+".old"); err != nil {
+	if err := replaceProgram(program); err != nil {
 		return err
 	}
-	if err := os.Rename(program+".new", program); err != nil {
-		return errors.Join(err, os.Rename(program+".old", program))
-	}
-	os.Remove(program + ".old") // not removeOldVersion, because on Linux this program's own path now ends in .old
 	fmt.Println("Installed", v+". If geminipc is open, restart it.")
+	return nil
+}
+
+// replaceProgram puts the downloaded version, program.new, in the place of program.
+func replaceProgram(program string) error {
+	// A running program cannot be overwritten on Windows, but it can be renamed.
+	// An older version that is still open keeps its name, so then the next one is used.
+	var old string
+	var err error
+	for _, old = range oldNames(program) {
+		if err = os.Rename(program, old); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("could not replace geminipc. Close all geminipc windows and try again: %w", err)
+	}
+	if err := os.Rename(program+".new", program); err != nil {
+		return errors.Join(err, os.Rename(old, program))
+	}
+	os.Remove(old) // not removeOldVersion, because on Linux this program's own path now ends in .old
 	return nil
 }
 
@@ -157,9 +173,19 @@ func programFile() (string, error) {
 	return filepath.EvalSymlinks(program)
 }
 
+func oldNames(program string) []string {
+	return []string{program + ".old", program + ".old2", program + ".old3", program + ".old4", program + ".old5"}
+}
+
 // removeOldVersion deletes what an update left behind. On Windows that only works once the old version has closed.
 func removeOldVersion() {
 	if program, err := programFile(); err == nil {
-		os.Remove(program + ".old")
+		removeOldVersions(program)
+	}
+}
+
+func removeOldVersions(program string) {
+	for _, old := range oldNames(program) {
+		os.Remove(old)
 	}
 }

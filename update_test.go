@@ -3,6 +3,10 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -37,5 +41,56 @@ func TestFreshReleaseRedirect(t *testing.T) {
 		if got != want || (err != nil) != (want == "") {
 			t.Errorf("check %d: got %q, %v, want %q", i+1, got, err, want)
 		}
+	}
+}
+
+// Windows does not delete or replace a program that runs, so each version that is still open keeps its own old file.
+func TestUpdateWhileOlderVersionsRun(t *testing.T) {
+	folder := t.TempDir()
+	program := filepath.Join(folder, "geminipc.exe")
+	self, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(file string) {
+		t.Helper()
+		if err := os.WriteFile(file, self, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(program)
+	var stops []func()
+	stopAll := func() {
+		for _, stop := range stops {
+			stop()
+		}
+		stops = nil
+	}
+	t.Cleanup(stopAll)
+	for i := range 3 {
+		cmd := exec.Command(program)
+		cmd.Env = append(os.Environ(), "GEMINIPC_FAKE_OPEN=1")
+		in, _ := cmd.StdinPipe()
+		out, _ := cmd.StdoutPipe()
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		stops = append(stops, func() { in.Close(); _ = cmd.Wait() })
+		if _, err := out.Read(make([]byte, 1)); err != nil {
+			t.Fatal(err)
+		}
+		put(program + ".new")
+		if err := replaceProgram(program); err != nil {
+			t.Fatalf("update %d: %v", i+1, err)
+		}
+	}
+	files := func() int { all, _ := os.ReadDir(folder); return len(all) }
+	if n := files(); runtime.GOOS == "windows" && n != 4 || runtime.GOOS != "windows" && n != 1 {
+		t.Errorf("%d files after the updates", n)
+	}
+	stopAll()
+	removeOldVersions(program)
+	if n := files(); n != 1 {
+		t.Errorf("%d files are left after the old versions closed", n)
 	}
 }
