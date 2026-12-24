@@ -14,7 +14,9 @@ import (
 	"syscall"
 )
 
-var errPathBlocked = errors.New("access to this path is blocked by geminipc security policy")
+var errPathBlocked = errors.New("geminipc blocks this path, because it can hold passwords, keys or settings. Don't look for a way around it. " +
+	"Only the user can allow it, by adding it to allowPaths in ~/.geminipc.json. " +
+	"That doesn't lift their own denyPaths or open the files of geminipc and cloudflared")
 
 const (
 	redactPlaceholder = "[REDACTED]"

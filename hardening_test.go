@@ -58,7 +58,7 @@ func TestSensitivePaths(t *testing.T) {
 	}
 
 	// moving a parent folder would give the blocked files a path that is not blocked
-	if got := callTool(t, s, "trash_file", object{"path": home}); !strings.Contains(got, "blocked by") {
+	if got := callTool(t, s, "trash_file", object{"path": home}); !strings.Contains(got, "geminipc blocks") {
 		t.Errorf("trash home = %q", got)
 	}
 	if _, err := os.Stat(key); err != nil {

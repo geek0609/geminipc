@@ -328,7 +328,7 @@ func trashFile(src string, pol *pathPolicy, undo *undoTape) (msg string, undoID 
 	}
 	// in the trash its contents would have a new path, which the policy does not block
 	if pol.matcher().holdsDenied(abs) {
-		return "", 0, errors.New("this folder has files inside that are blocked by geminipc security policy")
+		return "", 0, errors.New("this folder has something inside that geminipc blocks, such as keys or settings, so it can't go to the trash as a whole. Move only what the user wants gone, or ask them to delete the folder")
 	}
 	trashDir := homeFile(".geminipc-trash")
 	canonSrc, err := canonicalPath(abs)

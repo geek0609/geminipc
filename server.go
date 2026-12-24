@@ -343,7 +343,7 @@ func (s *server) answer(m request) any {
 		if m.Params.Name == "find_mcp_tools" && s.hasMCP() {
 			text, err := s.findMCPTools(m.Params.Arguments)
 			if err != nil {
-				text = "Error: " + err.Error()
+				text = "Error: " + plain(err)
 			}
 			text = s.scrubber.redact(text)
 			if note := s.noteFor(m); note != "" {
@@ -366,7 +366,7 @@ func (s *server) answer(m request) any {
 			if err := json.Unmarshal(m.Params.Arguments, &wrap); err != nil || wrap.Name == "" {
 				msg := "Error: name is missing"
 				if err != nil {
-					msg = "Error: " + err.Error()
+					msg = "Error: " + plain(err)
 				}
 				return object{"content": []object{{"type": "text", "text": msg}}, "isError": true}
 			}
@@ -385,7 +385,7 @@ func (s *server) answer(m request) any {
 		meta := &callMeta{computer: "main", ctx: m.ctx, began: m.began, lost: m.lost}
 		text, err := s.callWithMeta(m.Params.Name, m.Params.Arguments, meta)
 		if err != nil {
-			text = "Error: " + err.Error()
+			text = "Error: " + plain(err)
 		}
 		text = s.scrubber.redact(text)
 		if note := s.noteFor(m); note != "" {
@@ -728,7 +728,7 @@ func (s *server) download(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, errPathBlocked) {
 			status = 403
 		}
-		http.Error(w, "This file can't be downloaded: "+err.Error(), status)
+		http.Error(w, "This file can't be downloaded: "+plain(err), status)
 		return
 	}
 	defer file.Close()
@@ -767,7 +767,7 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		logf("Error: %v", err)
-		http.Error(w, err.Error(), 500)
+		http.Error(w, plain(err), 500)
 		return
 	}
 	logf("SAVE  %s  (#u%d)", path, undoID)

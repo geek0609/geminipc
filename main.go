@@ -125,7 +125,7 @@ func main() {
 			os.Exit(2)
 		}
 		if err = runWith(flags); err != nil {
-			fmt.Fprintln(os.Stderr, "Error:", err)
+			fmt.Fprintln(os.Stderr, "Error:", plain(err))
 			os.Exit(1)
 		}
 		return
@@ -180,7 +180,7 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Error:", err)
+		fmt.Fprintln(os.Stderr, "Error:", plain(err))
 		os.Exit(1)
 	}
 }
@@ -192,7 +192,10 @@ func run() error {
 func runWith(flags runFlags) error {
 	listener, err := net.Listen("tcp", "127.0.0.1:3006") // also makes sure only one copy runs
 	if err != nil {
-		return fmt.Errorf("geminipc seems to be running in another window (%w)", err)
+		if errors.Is(err, errPortInUse) {
+			return errors.New("geminipc is already open in another window. Use that one, or close it and try again. If you can't find one, another program uses port 3006. Close it or restart the computer")
+		}
+		return fmt.Errorf("geminipc could not open port 3006 on this computer (%w)", err)
 	}
 	watcher := newConfigWatcher(homeFile(".geminipc.json"), defaultReloadInterval) // first, so it also sees changes made while connecting
 	set, err := loadSettings()
@@ -539,6 +542,9 @@ func runCloudflared(plan tunnelPlan, http2 bool, onConnected func()) (tunnelOutc
 		return outcomeFailed, "", err
 	}
 	proc, err := start(cmd)
+	if errors.Is(err, exec.ErrNotFound) {
+		return outcomeFailed, "", errors.New("cloudflared is not installed. To install it, run the install command from the README again")
+	}
 	if err != nil {
 		return outcomeFailed, "", fmt.Errorf("could not start cloudflared (%w). To install it, run the install command from the README again", err)
 	}
@@ -603,6 +609,12 @@ func (httpErrors) Write(p []byte) (int, error) {
 // so a command cannot disguise itself as something else. Secrets are hidden here, so no caller can forget to.
 func logf(format string, a ...any) {
 	now := time.Now()
+	a = slices.Clone(a)
+	for i := range a {
+		if err, ok := a[i].(error); ok {
+			a[i] = plain(err)
+		}
+	}
 	scrubber := logScrubber.Load()
 	// again after hidden characters are gone, because they can split a secret
 	text := scrubber.redact(visible(scrubber.redact(fmt.Sprintf(format, a...))))
