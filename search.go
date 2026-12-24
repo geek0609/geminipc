@@ -447,7 +447,7 @@ func grepFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 				skipped.unreadable++
 				return nil
 			}
-			if d.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			if !d.IsDir() && d.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 { // folders in OneDrive are irregular too, but no links
 				if to, err := os.Stat(path); err == nil && to.IsDir() {
 					skipped.links++
 					return nil
