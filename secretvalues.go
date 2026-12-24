@@ -17,41 +17,30 @@ var (
 	secretAnywhere = regexp.MustCompile(`SECRET|PASSW|PASSPHRASE|PASSCODE|APIKEY|CREDENTIAL|COOKIE|BEARER|JWT|AUTHORIZ|AUTHENTIC|TOKEN(?:[^I]|I[^Z]|I?$)`)
 	secretWord     = regexp.MustCompile(`(?:KEY|PASS|PWD|CRED|AUTH)S?$|^(?:PAT|PRIVATE)S?$`)
 	// AUTH_MODE and TOKEN_URL say something about a secret, but don't have to be one
-	aboutSecret = []string{"URL", "URI", "ENDPOINT", "HOST", "HOSTNAME", "PATH", "FILE", "FILENAME", "DIR", "DIRECTORY", "MODE", "TYPE", "METHOD", "PROVIDER", "NAME"}
+	aboutSecret = []string{"URL", "URI", "ENDPOINT", "HOST", "HOSTNAME", "PATH", "FILE", "FILENAME", "DIR", "DIRECTORY", "MODE", "TYPE", "METHOD", "PROVIDER", "NAME",
+		"ALGORITHM", "AUDIENCE", "DOMAIN", "ENABLED", "ISSUER", "LIMIT", "POLICY", "PREFIX", "REALM", "REGION", "SCOPE", "SCOPES", "SOCK"}
+	// passwords of test databases and words for "none". Hiding these would break ordinary text and protect nothing
+	commonWords = []string{"password", "changeme", "localhost", "postgres", "postgresql", "wordpress", "minioadmin",
+		"undefined", "disabled", "required", "optional", "production", "development", "not-needed", "lm-studio"}
 
 	urlUser    = regexp.MustCompile(`://([^\s/:@]*)(?::([^\s?#]*))?@`)
-	namedValue = regexp.MustCompile(`([A-Za-z][\w.-]*)["']?\s*[=:]\s*["']?([^\s"';&]+)`) // in JSON, a connection string, a query or cookies
+	namedValue = regexp.MustCompile(`([A-Za-z][\w.-]*)["']?\s*[=:]\s*["']?(?:(?i:bearer|basic|token|apikey)\s+)?([^\s"';&]+)`) // in JSON, a connection string, a query or cookies
 
 	wordRuns = regexp.MustCompile(`[A-Za-z0-9]+`)
+	hasWord  = regexp.MustCompile(`[a-z]{3}|[A-Z]{3}`)
+	longWord = regexp.MustCompile(`[a-z]{21}|[a-z]{15}[0-9]|[A-Z]{15}`) // internationalization has 20
+	oddSign  = regexp.MustCompile(`[!#%^&*$~]`)
 	// a word or a few, such as claude, HTTP, us or MyCompany, or a number or version, such as v2, 4096 or 70b
-	plainRun = regexp.MustCompile(`^(?:(?:[a-z]*|[A-Z]*|(?:[A-Z]?[a-z]{2,})+)[0-9]{0,4}|[0-9]{1,8}|[vV]?[0-9]{1,4}[a-zA-Z]{0,2})$`)
+	plainRun = regexp.MustCompile(`^(?:(?:[a-z]*|[A-Z]*|(?:[A-Z]?[a-z]{2,})+)[0-9]{0,5}|[0-9]{1,8}|[vV]?[0-9]{1,4}[a-zA-Z]{0,2})$`)
 	// what tokens are made of
 	tokenRuns = regexp.MustCompile(`[A-Za-z0-9+/=_-]{20,}`)
 )
 
-// The most common pairs of letters in English. Most pairs in ordinary words are here,
-// but only one in four of random letters.
-const commonPairs = " th he in er an re on at en nd ti es or te of ed is it al ar st to nt ng se ha as ou io le ve co me de hi ri ro ic ne ea ra ce li ch ll be ma si om ur ca el ta la ns di fo ho pe ec pr no ct us ac ot il tr ly nc et ut ss so rs un lo wa ge ie wh ee wi em ad ol rt po we na ul ni ts mo ow pa im mi ai sh ir su id os iv ia am fi ci vi pl ig tu ev ld ry mp fe bl ab gh ty op wo sa ay ex ke fr oo av ag if ap gr od bo sp rd do uc bu ei ov by rm ep tt oc fa ef cu rn sc gi da yo cr cl du "
-
-// plainlyOrdinary finds values made of words and short numbers, such as text-embedding-3-small.
+// plainlyOrdinary finds values made of words and short numbers, such as text-embedding-3-small. Tokens mix letters
+// and digits, or have no end to their letters. It takes a passphrase in words for ordinary too, unless its name tells.
 func plainlyOrdinary(value string) bool {
-	letters, digits, pairs, common := 0, 0, 0, 0
-	for _, run := range wordRuns.FindAllString(value, -1) {
-		if !plainRun.MatchString(run) {
-			return false
-		}
-		word := strings.TrimRight(run, "0123456789")
-		digits += len(run) - len(word)
-		letters += len(word)
-		word = strings.ToLower(word)
-		for i := 1; i < len(word); i++ {
-			pairs++
-			if strings.Contains(commonPairs, " "+word[i-1:i+1]+" ") {
-				common++
-			}
-		}
-	}
-	return letters > digits && pairs >= 8 && common*100 >= pairs*65
+	return !oddSign.MatchString(value) && hasWord.MatchString(value) && !longWord.MatchString(value) &&
+		!slices.ContainsFunc(wordRuns.FindAllString(value, -1), func(run string) bool { return !plainRun.MatchString(run) })
 }
 
 // looksRandom finds text that keeps changing between capital letters, small letters and digits, as tokens do.
@@ -132,7 +121,7 @@ func secretsIn(name, value string) (out []string) {
 		}
 	}
 	add := func(v string) {
-		if len(v) >= 8 && !strings.EqualFold(v, "password") {
+		if len(v) >= 8 && !slices.Contains(commonWords, strings.ToLower(v)) {
 			out = append(out, v)
 		}
 	}

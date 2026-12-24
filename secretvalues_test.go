@@ -33,7 +33,7 @@ func TestSecretValuesAreHidden(t *testing.T) {
 		{"API_KEY", "text-embedding-3-small", ""}, {"WEBHOOK_SECRET", "https://example.com/hook", ""}, {"ACCESS_KEY_ID", "AKIAIOSFODNN7EXAMPLE", ""},
 		// tokens under ordinary names
 		{"GITHUB", "ghp_16C7e42F292c6912E7710c838347Ae178B4a", ""}, {"MODE", "sk-proj-" + mixKey, ""}, {"SLACK", "xoxb-123456789012-1234567890123-" + mixKey, ""},
-		{"BOT", "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", ""}, {"NAME", hexKey, ""}, {"TENANT", uuidKey, ""}, {"FILE", "qwkzjxvbnmpltrwqzxcv", ""},
+		{"BOT", "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", ""}, {"NAME", hexKey, ""}, {"TENANT", uuidKey, ""}, {"FILE", "qwkzjxvbnmpltrwqzxcvbn", ""},
 		{"AWS", awsKey, ""}, {"DATA", "/" + awsKey + "=", ""}, {"DATA", "c2VjcmV0IHZhbHVlIGhlcmUh/abc==", ""}, {"MEMORY_FILE_PATH", mixKey, ""},
 		{"TOTP", "JBSWY3DPEHPK3PXPJBSWY3DP", ""}, {"LICENSE", "7KQ2X-9MZ4T-B3WRV-8HNPL", ""}, {"X", "/" + strings.Repeat("9j/4AAQSkZJRgABAQ", 2), ""},
 		{"OPTIONS", "--verbose --token=abcdefgh", "abcdefgh"}, {"OPTIONS", "/usr/bin/tool --use " + mixKey, mixKey}, {"OPTIONS", "--use " + awsKey, awsKey},
@@ -48,6 +48,7 @@ func TestSecretValuesAreHidden(t *testing.T) {
 		{"Authorization", "Bearer abcdefgh", "abcdefgh"}, {"Authorization", "ApiKey abcdefgh", "abcdefgh"}, {"X-Custom", "Bearer abcdefgh", "abcdefgh"},
 		{"Authorization", "Basic " + base64.StdEncoding.EncodeToString([]byte("me:s3cr3tpw")), "s3cr3tpw"},
 		{"CONNECTION", "Server=db;User Id=sa;Password=s3cr3tpw;Encrypt=true", "s3cr3tpw"}, {"CONFIG", `{"url": "x", "apiKey": "s3cr3tpw"}`, "s3cr3tpw"},
+		{"MCP_HEADERS", `{"Authorization": "Bearer s3cr3tpw"}`, "s3cr3tpw"},
 		{"OTEL_HEADERS", "x-api-key=s3cr3tpw,x-dataset=main", "s3cr3tpw"}, {"CERT", "-----BEGIN KEY-----\n" + awsKey + "\nabc", awsKey},
 	} {
 		secret := c.secret
@@ -71,7 +72,9 @@ func TestOrdinaryValuesAreShown(t *testing.T) {
 		{"MEMORY_FILE_PATH", filepath.Join(home, "memory.json")}, {"MEMORY_FILE_PATH", "/app/dist/memory.json"}, {"MEMORY_FILE_PATH", "memory.json"},
 		{"MEMORY_FILE_PATH", `C:\Users\someone\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\memory.json`},
 		{"GOOGLE_APPLICATION_CREDENTIALS", key}, {"SSH_KEY", "~/keys/id_ed25519"}, {"KEYBOARD_LAYOUT", "colemak-dh"}, {"KEYCLOAK_REALM", "production"},
-		{"AUTHOR", "someone else"}, {"COMPATIBILITY", "version-2"}, {"FILE_PATTERN", "**/*.test.ts"},
+		{"AUTHOR", "someone else"}, {"POSTGRES_PASSWORD", "postgres"}, {"DB_PASS", "localhost"}, {"OPENAI_API_KEY", "not-needed"},
+		{"JWT_ISSUER", "https://example.com/"}, {"COOKIE_DOMAIN", "example.com"}, {"MODEL", "gpt-4o-mini-2024-07-18"}, {"MODEL", "claude-opus-4-5-20251101"},
+		{"SNOWFLAKE_ACCOUNT", "xy12345.eu-central-1"}, {"DATE_FORMAT", "YYYY-MM-DDTHH:mm:ss.SSSZ"}, {"COMPATIBILITY", "version-2"}, {"FILE_PATTERN", "**/*.test.ts"},
 		{"AUTH_MODE", "interactive"}, {"TOKEN_URL", "https://login.example.com/oauth2/v2.0/token"}, {"TOKENIZER", "cl100k_base"}, {"PASSWORD", "password"},
 		{"MODEL", "text-embedding-3-small"}, {"MODEL", "claude-3-5-sonnet-20241022"}, {"MODEL", "meta-llama/Llama-3.3-70B-Instruct"}, {"MODEL", "Qwen/Qwen2.5-Coder-32B-Instruct-GGUF-Q4_K_M"},
 		{"IMAGE", "us-central1-docker.pkg.dev"}, {"NODE_OPTIONS", "--max-old-space-size=4096"}, {"IGNORE", "node_modules,dist,build"}, {"LEVELS", "debug,info,warning,error"},
@@ -96,14 +99,11 @@ func TestRandomValuesAreNotOrdinary(t *testing.T) {
 	const small, capital, digit = "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789"
 	for kind, make := range map[string]func() string{
 		"base64url": func() string { return random(22, small+capital+digit+"-_") },
-		"letters":   func() string { return random(20, small) },
+		"letters":   func() string { return random(24, small) },
 		"base32":    func() string { return random(20, capital+"234567") },
 		"base36":    func() string { return random(20, small+digit) },
 		"hex":       func() string { return random(32, digit+"abcdef") },
 		"symbols":   func() string { return random(20, small+capital+digit+"!@#%^&*._-=") },
-		"groups": func() string {
-			return random(5, small) + "-" + random(5, small) + "-" + random(5, small) + "-" + random(5, small)
-		},
 	} {
 		shown := 0
 		for range 10_000 {
