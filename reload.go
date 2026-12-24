@@ -199,8 +199,9 @@ func (s *server) applyReloadedSettings(next settings) {
 	if connectionChanged {
 		logf("The connection setting changed. Restart geminipc to use it")
 	}
+	s.secretPending.Store(next.SecretPending)
 	if keyChanged {
-		logf("Client secret rotated (existing Gemini sessions disconnected)")
+		logf("The client secret was replaced, so Gemini is disconnected. To see the new one, restart geminipc")
 	}
 
 	next.Key = effectiveKey

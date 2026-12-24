@@ -266,15 +266,9 @@ func runWith(flags runFlags) error {
 			web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(httpErrors{}, "", 0)}
 			startWindow()
 			go web.Serve(listener)
-			showSecret := false
-			if interactive {
-				var displayErr error
-				showSecret, displayErr = set.takeSecret()
-				if displayErr != nil {
-					logf("Could not save setup progress. Client secret hidden. %v", displayErr)
-				}
-			} else if set.SecretPending {
-				writeStdout("Run geminipc in a terminal to see your new client secret.\n")
+			showSecret := interactive && set.secretNeeded()
+			if !interactive && set.SecretPending {
+				writeStdout("Run geminipc in a terminal to see your client secret.\n")
 			}
 			account := set.Email
 			if srv.mode != hosted {
@@ -339,13 +333,9 @@ func (s *server) welcome(email string, showSecret bool) string {
 		field("Phone", "Can answer questions. If you did not pair one, "+off)
 	}
 	if showSecret {
-		fmt.Fprintf(&panel, "\n  %s\n  Gemini > Settings > Connected Apps > Custom apps\n\n", accent("Connect Gemini"))
-	}
-	field("MCP server URL", s.base+"/mcp")
-	field("Client ID", clientID)
-	if showSecret {
-		field("Client secret", s.sign("client secret"))
-		fmt.Fprintln(&panel, "\n  Save this secret now. It won't be shown again.")
+		panel.WriteString(connectionDetails(s.base, s.sign("client secret")))
+	} else if !s.secretPending.Load() {
+		field("Gemini", "To connect it again, run geminipc reset")
 	}
 	if s.skipAsk {
 		fmt.Fprintf(&panel, "\n  %s\n  Commands that delete whole folders or change a disk run without asking you.\n", styled("1;31", "--dangerously-skip-permissions is on."))
@@ -358,6 +348,14 @@ func (s *server) welcome(email string, showSecret bool) string {
 	}
 	fmt.Fprintf(&panel, "\n  Press %s to disconnect.\n\n  %s\n", styled("1", "Ctrl+C"), accent("Activity"))
 	return panel.String()
+}
+
+// connectionDetails is what the user copies to Gemini. It has the client secret, so it may never go through logf.
+func connectionDetails(base, secret string) string {
+	return fmt.Sprintf("\n  %s\n  Gemini > Settings > Connected Apps > Custom apps\n\n"+
+		"  %-17s%s\n  %-17s%s\n  %-17s%s\n\n"+
+		"  The secret is a password to this computer, so don't share it.\n  geminipc shows this at every start until Gemini has signed in.\n",
+		accent("Connect Gemini"), "MCP server URL", visible(base)+"/mcp", "Client ID", clientID, "Client secret", secret)
 }
 
 type tunnelOutcome int

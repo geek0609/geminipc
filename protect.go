@@ -678,5 +678,6 @@ func (s *server) configureProtection(set settings) {
 	s.phone = set.Phone
 	s.connection = set.connectionID()
 	s.cfgMu.Unlock()
+	s.secretPending.Store(set.SecretPending)
 	s.syncSecrets(set)
 }

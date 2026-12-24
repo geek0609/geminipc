@@ -50,7 +50,7 @@ To skip the question, run `geminipc setup hosted` for Google or `geminipc setup 
 
 ### 2. Connect Gemini
 
-On the first successful connection in a terminal, geminipc shows your MCP server URL, client ID and **client secret**. Save the secret securely now. It appears only once. If you miss it, run `geminipc reset` and restart geminipc to get a new one. You'll need to reconnect Gemini after a reset.
+In a terminal, geminipc shows your MCP server URL, client ID and **client secret** at every start until Gemini has signed in. To see them again later, run `geminipc reset`, which makes a new secret. You'll need to reconnect Gemini after a reset.
 
 Keep the terminal open while you connect Gemini.
 
@@ -78,7 +78,7 @@ Your browser opens Cloudflare. Sign in and pick the domain. geminipc adds a tunn
 - Use a name directly under your domain. Cloudflare's free certificate covers `pc.example.com` but not `pc.home.example.com`.
 - **The sign-in gives geminipc a certificate that can manage all tunnels of your Cloudflare account.** geminipc deletes the file after setup, but Cloudflare keeps accepting copies of it. To cancel it, delete its Cloudflare Tunnel or Argo Tunnel token at Cloudflare under My Profile > API Tokens. If cloudflared was already signed in on this computer, geminipc uses that certificate and leaves it in `~/.cloudflared`, where commands from Gemini can read it. Delete it there if you don't need it.
 - To repair the address, run the same command again. If you deleted the tunnel, first delete the DNS record of the address in Cloudflare too.
-- **To switch**, run `geminipc setup`, which marks the choice in use, and restart geminipc. You can switch back: your own domain is kept and needs no new Cloudflare sign-in, but choosing Google always asks you to sign in again. The address changes, so remove the app in Gemini and add it again. The next start shows the client secret once more. If another computer uses this one, run `geminipc share` and `geminipc add` again. A paired phone only works with the address it was paired with.
+- **To switch**, run `geminipc setup`, which marks the choice in use, and restart geminipc. You can switch back: your own domain is kept and needs no new Cloudflare sign-in, but choosing Google always asks you to sign in again. The address changes, so remove the app in Gemini and add it again. geminipc shows the client secret again until Gemini has signed in. If another computer uses this one, run `geminipc share` and `geminipc add` again. A paired phone only works with the address it was paired with.
 
 ### Use your own relay
 

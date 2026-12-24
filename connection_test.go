@@ -235,9 +235,7 @@ func TestLoginWithOwnRelay(t *testing.T) {
 		if s.RelayURL != mine.url || s.RelayToken != mine.token || s.Address != mine.host || !s.SecretPending || built.take() != "" || mine.take() != signIn || !slices.Equal(*opened, []string{mine.url + "/auth/start?id=x"}) {
 			t.Fatalf("%+v, opened %v", s, *opened)
 		}
-		if _, err := s.takeSecret(); err != nil {
-			t.Fatal(err)
-		}
+		connected(t, &s)
 		return opened
 	}
 	unchanged := func(t *testing.T, run func() error) error {

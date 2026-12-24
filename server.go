@@ -86,6 +86,8 @@ type server struct {
 
 	started time.Time // only set before serving
 
+	secretPending atomic.Bool // as in the settings
+
 	mu            sync.Mutex
 	usedCodes     map[string]time.Time // by code.id, when it was used
 	refusalsBegan time.Time
@@ -257,6 +259,7 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 		reply(w, 401, object{"error": "invalid_token"})
 		return
 	}
+	s.geminiConnected()
 	s.touchActivity()
 	if r.Method != "POST" {
 		w.Header().Set("Allow", "POST")

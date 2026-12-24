@@ -702,9 +702,7 @@ func TestSwitchConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := savedSettings(t)
-	if _, err := s.takeSecret(); err != nil {
-		t.Fatal(err)
-	}
+	connected(t, &s)
 	relay.take()
 	shares := func(address string) {
 		t.Helper()
@@ -724,9 +722,7 @@ func TestSwitchConnection(t *testing.T) {
 	if err != nil || s.address() != "pc.example.com" || s.Address != relay.host || !s.SecretPending || relay.take() != "" || len(*opened) != 0 {
 		t.Fatalf("%v %+v", err, s)
 	}
-	if _, err := s.takeSecret(); err != nil {
-		t.Fatal(err)
-	}
+	connected(t, &s)
 
 	// back to hosted, keeping the own domain
 	out := shown(t, func() { err = loginCmd("") })
@@ -735,7 +731,7 @@ func TestSwitchConnection(t *testing.T) {
 	}
 	shares(relay.host)
 	s = savedSettings(t)
-	s.takeSecret()
+	connected(t, &s)
 	out = shown(t, func() { err = loginCmd("") }) // hosted stays hosted, as before
 	if s := savedSettings(t); err != nil || s.SecretPending || strings.Contains(out, "remove the geminipc app") {
 		t.Errorf("%v %+v\n%s", err, s, out)
