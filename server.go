@@ -346,11 +346,8 @@ func (s *server) answer(m request) any {
 				text = "Error: " + err.Error()
 			}
 			text = s.scrubber.redact(text)
-			if s.cockpit != nil {
-				if note := s.cockpit.takeNote(); note != "" {
-					text = formatSteerNote(note) + text
-					logf("NOTE delivered to Gemini")
-				}
+			if note := s.noteFor(m); note != "" {
+				text = formatSteerNote(note) + text
 			}
 			status := "ok"
 			if err != nil {
@@ -391,11 +388,8 @@ func (s *server) answer(m request) any {
 			text = "Error: " + err.Error()
 		}
 		text = s.scrubber.redact(text)
-		if s.cockpit != nil {
-			if note := s.cockpit.takeNote(); note != "" {
-				text = formatSteerNote(note) + text
-				logf("NOTE delivered to Gemini")
-			}
+		if note := s.noteFor(m); note != "" {
+			text = formatSteerNote(note) + text
 		}
 		if m.Params.Name != "recent_activity" && s.ledger != nil {
 			status := meta.status
@@ -441,11 +435,8 @@ func (s *server) invokeMCPTool(m request, t mcpTool, toolName string, rawArgs js
 	if res == nil {
 		res = s.finishMCPResult(t.call(rawArgs, wait))
 	}
-	if s.cockpit != nil {
-		if note := s.cockpit.takeNote(); note != "" {
-			res = prependMCPNote(res, note)
-			logf("NOTE delivered to Gemini")
-		}
+	if note := s.noteFor(m); note != "" {
+		res = prependMCPNote(res, note)
 	}
 	if status == "" {
 		status = "ok"
@@ -465,6 +456,22 @@ func (s *server) invokeMCPTool(m request, t mcpTool, toolName string, rawArgs js
 		}, s.scrubber)
 	}
 	return res
+}
+
+// noteFor takes the user's note for the answer to a request. It goes back when that answer can't be sent.
+func (s *server) noteFor(m request) string {
+	if s.cockpit == nil {
+		return ""
+	}
+	note, putBack := s.cockpit.takeNoteFor()
+	if note == "" {
+		return ""
+	}
+	logf("NOTE delivered to Gemini")
+	if m.lost != nil {
+		*m.lost = append(*m.lost, putBack)
+	}
+	return note
 }
 
 func formatSteerNote(note string) string {
