@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 var errPathBlocked = errors.New("access to this path is blocked by geminipc security policy")
@@ -88,31 +89,56 @@ var inWSL = sync.OnceValue(func() bool {
 	return strings.Contains(strings.ToLower(string(kernel)), "microsoft")
 })
 
-func mounts() string {
-	if !inWSL() {
-		return ""
-	}
-	list, _ := os.ReadFile("/proc/self/mountinfo") // each time, because drives come and go
-	return string(list)
+type mount struct {
+	folder  string
+	windows bool // a Windows drive
 }
 
-// lowerOnWindowsDrive makes the part of a path that is on a Windows drive in WSL lowercase, because capital
-// letters don't matter there. mounts is /proc/self/mountinfo.
-func lowerOnWindowsDrive(p, mounts string) string {
-	drive, windows := "", false
-	for line := range strings.Lines(mounts) {
-		mount, system, _ := strings.Cut(line, " - ")
-		fields, kind := strings.Fields(mount), strings.Fields(system)
+var lastMounts struct {
+	sync.Mutex
+	list []mount
+	at   time.Time
+}
+
+// mounts lists what is mounted in WSL. Drives come and go, but a search asks thousands of times a second.
+func mounts() []mount {
+	if !inWSL() {
+		return nil
+	}
+	lastMounts.Lock()
+	defer lastMounts.Unlock()
+	if lastMounts.at.IsZero() || time.Since(lastMounts.at) > time.Second {
+		info, _ := os.ReadFile("/proc/self/mountinfo")
+		lastMounts.list, lastMounts.at = readMounts(string(info)), time.Now()
+	}
+	return lastMounts.list
+}
+
+// readMounts reads the format of /proc/self/mountinfo.
+func readMounts(info string) (list []mount) {
+	for line := range strings.Lines(info) {
+		place, system, _ := strings.Cut(line, " - ")
+		fields, kind := strings.Fields(place), strings.Fields(system)
 		if len(fields) < 5 || len(kind) < 3 {
 			continue
 		}
-		folder := mountName.Replace(fields[4])
-		if len(folder) >= len(drive) && within(p, []string{folder}) { // the last one at the same place counts
-			drive, windows = folder, kind[0] == "drvfs" || kind[0] == "9p" && strings.Contains(kind[2], "aname=drvfs")
+		windows := kind[0] == "drvfs" || kind[0] == "virtiofs" || kind[0] == "9p" && strings.Contains(kind[2], "aname=drvfs")
+		list = append(list, mount{mountName.Replace(fields[4]), windows})
+	}
+	return list
+}
+
+// lowerOnWindowsDrive makes the part of a path that is on a Windows drive in WSL lowercase, because capital
+// letters don't matter there.
+func lowerOnWindowsDrive(p string, mounts []mount) string {
+	var drive mount
+	for _, m := range mounts {
+		if len(m.folder) >= len(drive.folder) && within(p, []string{m.folder}) { // the last one at the same place counts
+			drive = m
 		}
 	}
-	if windows {
-		return drive + strings.ToLower(p[len(drive):])
+	if drive.windows {
+		return drive.folder + strings.ToLower(p[len(drive.folder):])
 	}
 	return p
 }
@@ -122,22 +148,31 @@ var (
 	aliasName = regexp.MustCompile(`~[0-9]+(\.[^/]*)?(/|$)`)
 )
 
-// hasShortName finds names such as PROGRA~1, which Windows drives in WSL accept for other names.
-func hasShortName(p string) bool {
+// longNames replaces names such as PROGRA~1, which Windows drives in WSL accept for other names.
+func longNames(p string) (string, error) {
 	if runtime.GOOS != "linux" || !aliasName.MatchString(p) || lowerOnWindowsDrive(p+"/A", mounts()) == p+"/A" {
-		return false
+		return p, nil
 	}
-	for ; p != filepath.Dir(p); p = filepath.Dir(p) {
-		name := filepath.Base(p)
-		if _, err := os.Lstat(p); err != nil || !aliasName.MatchString(name) {
-			continue
-		}
-		entries, err := os.ReadDir(filepath.Dir(p))
-		if err != nil || !slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return strings.EqualFold(e.Name(), name) }) {
-			return true
+	dir, err := longNames(filepath.Dir(p))
+	name := filepath.Base(p)
+	p = filepath.Join(dir, name)
+	if err != nil || !aliasName.MatchString(name) {
+		return p, err
+	}
+	info, err := os.Lstat(p)
+	if err != nil {
+		return p, nil // a new file
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return strings.EqualFold(e.Name(), name) }) {
+		return p, err
+	}
+	for _, e := range entries {
+		if other, err := e.Info(); err == nil && os.SameFile(info, other) {
+			return filepath.Join(dir, e.Name()), nil
 		}
 	}
-	return false
+	return "", errPathBlocked
 }
 
 // plainMacPath turns /system/volumes/data/users into /users. Both are the same folder on every
@@ -269,8 +304,8 @@ func realPath(p string) (string, error) {
 			return "", err
 		}
 	}
-	if hasShortName(resolved) {
-		return "", errPathBlocked
+	if resolved, err = longNames(resolved); err != nil {
+		return "", err
 	}
 	return filepath.Clean(resolved), nil
 }
