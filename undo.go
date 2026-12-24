@@ -92,7 +92,7 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 		return 0, err
 	case !replace:
 		return 0, fs.ErrExist
-	case !info.Mode().IsRegular():
+	case !regularFile(path, info):
 		return 0, errors.New("only regular files can be replaced")
 	default:
 		if kind == "edit" {
@@ -133,12 +133,22 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 	return entry.ID, nil
 }
 
+// regularFile is Mode().IsRegular() that also accepts files in OneDrive. info is from Lstat, where they look
+// the same as junctions, but os.Readlink says about them that there is no link.
+func regularFile(path string, info os.FileInfo) bool {
+	if info.Mode()&os.ModeType != os.ModeIrregular {
+		return info.Mode().IsRegular()
+	}
+	_, err := os.Readlink(path)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
 func verifyContents(path string, want [sha256.Size]byte) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() {
+	if !regularFile(path, info) {
 		return errors.New("file is no longer a regular file")
 	}
 	f, err := os.Open(path)
@@ -467,7 +477,7 @@ func copyEntryRecursive(src, dst string, copied *[]copiedEntry) error {
 		if err := keepAccess(src, dst); err != nil {
 			return err
 		}
-	case info.Mode().IsRegular():
+	case regularFile(src, info):
 		if err := copyFileExact(src, dst, info.Mode().Perm()); err != nil {
 			return err
 		}
