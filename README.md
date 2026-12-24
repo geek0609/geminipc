@@ -21,7 +21,13 @@ irm https://raw.githubusercontent.com/geek0609/geminipc/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/geek0609/geminipc/main/install.sh | sh
 ```
 
-The installers and `geminipc update` check the download against the checksum published with the release. This also installs [cloudflared](https://github.com/cloudflare/cloudflared), which tunnels your computer to Gemini, if you don't have it.
+This also installs [cloudflared](https://github.com/cloudflare/cloudflared), which tunnels your computer to Gemini, if you don't have it. The installers and `geminipc update` check the downloads against their published checksums. If GitHub doesn't give the one of cloudflared, the installer says so and installs it unchecked.
+
+To update geminipc, run `geminipc update`. To update cloudflared too, run the install command again. It leaves a cloudflared that you installed in another way alone.
+
+geminipc needs macOS 13 or later on a Mac.
+
+**If Windows 11 blocks geminipc**, Smart App Control is probably on. It blocks geminipc because it isn't signed, and [can't allow a single program](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003). You can only turn it off for the whole computer, under Windows Security > App & browser control, which makes your computer less safe. Install the Windows updates first, or you may not be able to turn it on again without a reset.
 
 ## Set up
 
@@ -221,9 +227,11 @@ To remove a project, delete it from `~/.geminipc.json`.
 
 ## MCP servers
 
-Run `geminipc mcp` to copy the MCP servers you use in Antigravity or Gemini CLI. The running server reloads the settings automatically. Gemini can then use their tools too. It copies them once, so run it again after you change them there.
+Run `geminipc mcp` to copy the MCP servers you use in Antigravity or Gemini CLI. The running server reloads the settings automatically. Gemini can then use their tools too. It copies them once, so run it again after you change them there. The file decides how a server starts, so changes you made to its command, arguments or address in `~/.geminipc.json` are replaced. What you set there to limit it stays: `askInWindow`, `includeTools` and `excludeTools`, and `env` and `headers` that the file doesn't have, unless the command or address changed. Your `readOnlyTools` stay if the server's command, arguments, folder and address are still the same. `geminipc mcp` tells you what it kept, replaced or removed.
 
-Local processes and Streamable HTTP servers are supported. Use HTTPS for remote servers. Plain HTTP is limited to loopback addresses. If a local server crashes, geminipc can restart it on the next call without replaying the failed operation.
+Local processes and Streamable HTTP servers are supported. Use HTTPS for remote servers. Plain HTTP is limited to loopback addresses. If a local server crashes, geminipc can restart it on the next call without replaying the failed operation. If a remote one was restarted, geminipc connects to it again in the same way. A server that can't start at all is only tried again when you restart geminipc or change its settings.
+
+Gemini gets all the text of a result as one block, shortened like the output of commands. Images are passed on, but Gemini may not show them.
 
 For large tool collections, set `"mcpMode": "search"` in `~/.geminipc.json` to expose `find_mcp_tools` and `call_mcp_tool`. Imported tools are blocked in read-only mode unless you explicitly list their original names in that server's `readOnlyTools` array. Only allow tools you trust.
 
@@ -252,16 +260,33 @@ Writing and editing through a symlink changes the file it leads to and keeps the
 - **A project's AGENTS.md is text from its folder**, and Gemini follows it, so add only folders you trust.
 - **MCP servers run as you.** Write tokens in their `env` as `$NAME`, so they are read from your environment and stay out of `~/.geminipc.json`.
 
+## Go back to v2.2.1
+
+v2.2.1 doesn't hold back risky commands, never asks you anything, and only knows the Google sign-in. If you use your own domain, you have to add the app in Gemini again.
+
+1. If you use [your own relay](#use-your-own-relay), run `geminipc logout`. v2.2.1 would send that sign-in to geminipc's own server.
+2. Close geminipc and copy `.geminipc.json` in your user folder, because v2.2.1 deletes the settings that it doesn't know.
+3. Install it.
+
+   **Windows:** `$env:GEMINIPC_VERSION = 'v2.2.1'; irm https://raw.githubusercontent.com/geek0609/geminipc/main/install.ps1 | iex; $env:GEMINIPC_VERSION = ''`
+
+   **macOS and Linux:** `curl -fsSL https://raw.githubusercontent.com/geek0609/geminipc/main/install.sh | GEMINIPC_VERSION=v2.2.1 sh`
+
+To return, run `geminipc update`, close geminipc and put your copy of `.geminipc.json` back.
+
 ## Uninstall
 
-1. Run `geminipc logout` to delete this computer's subdomain and Cloudflare tunnel. To delete your whole account, run `geminipc delete-account` instead. With your own domain, `geminipc logout` shows the DNS record and the tunnel to delete in your Cloudflare account.
-2. Delete these files:
-   - **Windows:** `geminipc.exe` and `cloudflared.exe` in `%LOCALAPPDATA%\Microsoft\WindowsApps`
-   - **macOS and Linux:** `geminipc` and `cloudflared` in `~/.local/bin`
-   - `.geminipc.json`, `.geminipc.log` and `.geminipc.log.1` in your user folder
+1. In Gemini, remove the app under **Settings > Connected Apps**. If your main computer uses this one, run `geminipc remove` there.
+2. Run `geminipc logout` to delete this computer's subdomain and Cloudflare tunnel. To delete your whole account, run `geminipc delete-account` instead. With your own domain, `geminipc logout` shows the DNS record and the tunnel to delete in your Cloudflare account. [Cancel the certificate](#use-your-own-domain) there too.
+3. Close geminipc and delete these files. Keep `cloudflared` if you use it for something else.
+   - **Windows:** in `%LOCALAPPDATA%\Microsoft\WindowsApps`, everything that starts with `geminipc` or `cloudflared`
+   - **macOS and Linux:** `geminipc` and `cloudflared` in `~/.local/bin`. The installer may have added that folder to the PATH in your shell's startup file. You can leave that line.
+   - In your user folder, everything that starts with `.geminipc`. `.geminipc-trash` holds the files that Gemini moved to the trash, so look through it first.
+   - In your temporary folder (`%TEMP%`, `$TMPDIR` or `/tmp`), folders that start with `geminipc-`. They can hold copies of files and command output.
+4. If you set `GEMINIPC_API_URL`, remove it. If you paired a phone, remove the topic in the ntfy app.
 
 ## Build it yourself
 
-With [Go](https://go.dev) installed, run `go build`. Every push is tested and built on GitHub, and pushing a tag such as `v1.2.0` publishes a release.
+With [Go](https://go.dev) installed, run `go build`. Every push is tested and built on GitHub, and pushing a tag such as `v1.2.0` publishes a release after the installers were tested with it.
 
 This project is not affiliated with Google or Cloudflare.

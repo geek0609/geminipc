@@ -550,8 +550,8 @@ func prependMCPNote(res any, note string) any {
 	}
 }
 
-// Scrub nested structuredContent, resources and metadata too. Only ordinary
-// text blocks are shortened. UseNumber preserves large IDs across decoding.
+// Scrub nested structuredContent, resources and metadata too. Only the ordinary
+// text is shortened. UseNumber preserves large IDs across decoding.
 func (s *server) filterMCPResult(res any, shortenText bool) any {
 	data, raw := res.(json.RawMessage)
 	if raw {
@@ -588,22 +588,18 @@ func (s *server) filterMCPResult(res any, shortenText bool) any {
 		}
 		return value
 	}
+	fields, _ := res.(object)
+	if shortenText && fields != nil {
+		// before scrubbing, because a secret may only be whole once the text is
+		joinMCPText(fields, s.scrubber.snapshot(), scrub)
+	}
 	res = scrub(res)
-	if fields, ok := res.(object); ok && shortenText {
-		shortenBlock := func(item object) {
-			if text, ok := item["text"].(string); ok && item["type"] == "text" {
-				item["text"], _ = shortenWithSpillover(text, s.spillover)
-			}
-		}
-		switch items := fields["content"].(type) {
-		case []any:
-			for _, v := range items {
-				item, _ := v.(object)
-				shortenBlock(item)
-			}
-		case []object:
-			for _, item := range items {
-				shortenBlock(item)
+	if fields, _ = res.(object); shortenText && fields != nil {
+		if items, _ := fields["content"].([]any); len(items) > 0 {
+			if first, _ := items[0].(object); first["type"] == "text" {
+				if text, ok := first["text"].(string); ok {
+					first["text"], _ = shortenWithSpillover(text, s.spillover)
+				}
 			}
 		}
 	}
@@ -621,7 +617,17 @@ func mcpFilterError() object {
 	return object{"isError": true, "content": []object{{"type": "text", "text": "Error: invalid MCP result"}}}
 }
 
-func (s *server) finishMCPResult(res any) any { return s.filterMCPResult(res, true) }
+func (s *server) finishMCPResult(res any) any {
+	if _, raw := res.(json.RawMessage); !raw { // an error of our own
+		data, err := json.Marshal(res)
+		if err != nil {
+			return mcpFilterError()
+		}
+		res = json.RawMessage(data)
+	}
+	return s.filterMCPResult(res, true)
+}
+
 func (s *server) redactMCPResult(res any) any { return s.filterMCPResult(res, false) }
 
 const linkFor = 15 * time.Minute

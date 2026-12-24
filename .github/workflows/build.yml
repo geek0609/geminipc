@@ -1,6 +1,7 @@
 name: Build
 
-# Every push is tested and built. Pushing a tag such as v1.2.0 also publishes a release.
+# Every push is tested and built. Pushing a tag such as v1.2.0 also publishes a release, first as a prerelease,
+# which nobody gets by default. It becomes the latest version only if the installers work with it on every system.
 on:
   push:
     branches: [main]
@@ -27,6 +28,17 @@ jobs:
       - run: go test -race ./...
         if: runner.os != 'Windows'
 
+  # Not needed for a release: a problem found today is usually also in the version that people have already.
+  vulnerabilities:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - run: for system in windows darwin linux; do GOOS=$system CGO_ENABLED=0 govulncheck ./...; done
+
   build:
     needs: test
     runs-on: ubuntu-latest
@@ -48,16 +60,20 @@ jobs:
           cd dist
           sha256sum geminipc-* >checksums.txt
           sha256sum -c checksums.txt
-      - name: Publish the release
+      # published releases can't be changed any more, except from prerelease to latest
+      - name: Publish the prerelease
         if: startsWith(github.ref, 'refs/tags/v')
-        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --prerelease --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
 
+  # Without a tag, this installs the latest release, because people get the installers from main.
   install:
-    if: startsWith(github.ref, 'refs/tags/v')
     needs: build
+    env:
+      GEMINIPC_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
@@ -69,10 +85,38 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Microsoft\WindowsApps" | Out-Null
           Get-Content -Raw install.ps1 | Invoke-Expression
-          & "$env:LOCALAPPDATA\Microsoft\WindowsApps\geminipc.exe" version
+          $installed = & "$env:LOCALAPPDATA\Microsoft\WindowsApps\geminipc.exe" version
+          "Installed $installed"
+          if (-not $installed -or ($env:GEMINIPC_VERSION -and $installed -ne $env:GEMINIPC_VERSION)) { throw "Expected $env:GEMINIPC_VERSION" }
+          cloudflared --version
+          if ($LASTEXITCODE) { throw 'cloudflared does not run' }
       - name: Install on macOS or Linux
         if: runner.os != 'Windows'
         run: |
           sh install.sh
-          ~/.local/bin/geminipc version
+          installed=$(~/.local/bin/geminipc version)
+          echo "Installed $installed"
+          [ "$installed" = "${GEMINIPC_VERSION:-$installed}" ]
           PATH=~/.local/bin:$PATH cloudflared --version
+
+  # Skipped if an installer failed. The prerelease then stays as it is, and the version before stays the latest one.
+  # A tag such as v1.2.0-rc.1 is never promoted.
+  promote:
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    needs: install
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Make it the latest version
+        run: |
+          latest=$(gh release view --json tagName --jq .tagName)
+          # running the jobs of an old tag again must not bring the old version back
+          if [ "$(printf '%s\n' "$latest" "$GITHUB_REF_NAME" | sort -V | tail -n 1)" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::$GITHUB_REF_NAME is older than $latest, so it was not made the latest version."
+            exit 1
+          fi
+          gh release edit "$GITHUB_REF_NAME" --prerelease=false --latest
