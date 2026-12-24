@@ -274,11 +274,19 @@ func TestImportMCPKeepsQuestions(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	if err := (settings{Key: "test key", MCPServers: map[string]mcpServer{"x": {Command: "old", AskInWindow: true}}}).save(); err != nil {
+	if err := (settings{Key: "test key", MCPServers: map[string]mcpServer{
+		"x":     {Command: "old", AskInWindow: true, ReadOnlyTools: []string{"look"}},
+		"same":  {Command: "npx", Args: []string{"files"}, ReadOnlyTools: []string{"look"}},
+		"args":  {Command: "npx", Args: []string{"files"}, ReadOnlyTools: []string{"look"}},
+		"web":   {URL: "https://example.com/mcp", ReadOnlyTools: []string{"look"}},
+		"moved": {URL: "https://example.com/mcp", ReadOnlyTools: []string{"look"}},
+	}}).save(); err != nil {
 		t.Fatal(err)
 	}
 	from := filepath.Join(home, "from.json")
-	if err := os.WriteFile(from, []byte(`{"mcpServers":{"x":{"command":"new"},"y":{"command":"other"}}}`), 0o600); err != nil {
+	if err := os.WriteFile(from, []byte(`{"mcpServers":{"x":{"command":"new"},"y":{"command":"other"},
+		"same":{"command":"npx","args":["files"],"env":{"A":"b"}},"args":{"command":"npx","args":["other"]},
+		"web":{"httpUrl":"https://example.com/mcp"},"moved":{"url":"https://example.org/mcp"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	answer := filepath.Join(home, "answer")
@@ -299,5 +307,11 @@ func TestImportMCPKeepsQuestions(t *testing.T) {
 	saved, err := readSettings()
 	if x := saved.MCPServers["x"]; err != nil || x.Command != "new" || !x.AskInWindow || saved.MCPServers["y"].AskInWindow {
 		t.Errorf("%+v %v", saved.MCPServers, err)
+	}
+	// Another program with the same name may not run tools without asking.
+	for name, keep := range map[string]bool{"x": false, "same": true, "args": false, "web": true, "moved": false} {
+		if got := saved.MCPServers[name].ReadOnlyTools; (len(got) == 1) != keep {
+			t.Errorf("readOnlyTools of %s: %v", name, got)
+		}
 	}
 }

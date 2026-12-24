@@ -901,7 +901,16 @@ func importMCP() error {
 		s.MCPServers = map[string]mcpServer{}
 	}
 	for name, m := range servers {
-		m.AskInWindow = m.AskInWindow || s.MCPServers[name].AskInWindow // copying again must not turn the questions off
+		old := s.MCPServers[name]
+		m.AskInWindow = m.AskInWindow || old.AskInWindow // copying again must not turn the questions off
+		if len(old.ReadOnlyTools) > 0 && len(m.ReadOnlyTools) == 0 {
+			// they run without asking, so they may not pass to another program with the same name
+			if m.Command == old.Command && m.URL == old.URL && slices.Equal(m.Args, old.Args) {
+				m.ReadOnlyTools = old.ReadOnlyTools
+			} else {
+				fmt.Printf("Removed the readOnlyTools of %s, because its command, args or url changed. Add them again if you still trust it.\n", name)
+			}
+		}
 		s.MCPServers[name] = m
 	}
 	if err := s.save(); err != nil {

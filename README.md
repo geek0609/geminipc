@@ -221,7 +221,7 @@ To remove a project, delete it from `~/.geminipc.json`.
 
 ## MCP servers
 
-Run `geminipc mcp` to copy the MCP servers you use in Antigravity or Gemini CLI. The running server reloads the settings automatically. Gemini can then use their tools too. It copies them once, so run it again after you change them there.
+Run `geminipc mcp` to copy the MCP servers you use in Antigravity or Gemini CLI. The running server reloads the settings automatically. Gemini can then use their tools too. It copies them once, so run it again after you change them there. That keeps your `askInWindow`, and your `readOnlyTools` if the server's command, arguments and address are still the same.
 
 Local processes and Streamable HTTP servers are supported. Use HTTPS for remote servers. Plain HTTP is limited to loopback addresses. If a local server crashes, geminipc can restart it on the next call without replaying the failed operation. If a remote one was restarted, geminipc connects to it again in the same way. A server that can't start at all is only tried again when you restart geminipc or change its settings.
 
