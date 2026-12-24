@@ -86,10 +86,7 @@ func createLike(name, like string, mode os.FileMode) (*os.File, error) {
 		encrypted = data.FileAttributes & windows.FILE_ATTRIBUTE_ENCRYPTED
 	}
 	list, err := differentAccess(like, name)
-	if err != nil {
-		return remove(fmt.Errorf("could not read the permissions of %s: %w", like, err))
-	}
-	if list == nil && encrypted == 0 {
+	if err == nil && list == nil && encrypted == 0 {
 		return file, nil
 	}
 	// a new one, because someone may already have opened this one

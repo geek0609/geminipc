@@ -244,3 +244,43 @@ func TestTrashFromOtherDriveKeepsAccess(t *testing.T) {
 	}
 	os.Chmod(private, 0o600)
 }
+
+// Where permissions can't be copied, as on some network drives, a change still works and shows the file to nobody else.
+func TestReplacingWithoutCopyingAccess(t *testing.T) {
+	tempHome(t)
+	s := startServer(t)
+	path := filepath.Join(sharedFolder(t), "a.txt")
+	put(t, path, "one, which is longer")
+	setAccess(t, path, "D:P(A;;FA;;;ME)")
+	want := accessOf(t, path)
+	keep = func(string, string) error { return os.ErrPermission }
+	t.Cleanup(func() { keep = keepAccess })
+	check := func(content string) {
+		t.Helper()
+		if data, _ := os.ReadFile(path); string(data) != content {
+			t.Errorf("content %q", data)
+		}
+		if left, _ := os.ReadDir(filepath.Dir(path)); len(left) != 1 {
+			t.Errorf("left over: %v", left)
+		}
+		if got := accessOf(t, path); got != want {
+			t.Errorf("access is now %s", got)
+		}
+	}
+	if got := callTool(t, s, "write_file", object{"path": path, "content": "two"}); got != "Saved" {
+		t.Fatal(got)
+	}
+	check("two")
+	if _, err := s.undo.revert(s.undo.list()[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	check("one, which is longer")
+	// a copy on another drive that can't get them is for its owner alone
+	otherDrive(t)
+	if got := callTool(t, s, "trash_file", object{"path": path}); !strings.HasPrefix(got, "Moved") {
+		t.Fatal(got)
+	}
+	if got := accessOf(t, s.undo.list()[0].Snapshot); !strings.HasPrefix(got, "D:P") || strings.Count(got, "(") != 1 {
+		t.Errorf("in the trash: %s", got)
+	}
+}

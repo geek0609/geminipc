@@ -102,9 +102,6 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 		}
 		entry.Existed = true
 		entry.Size = info.Size()
-		if err := keepAccess(path, temp); err != nil {
-			return 0, err
-		}
 		if u.maxSingle <= 0 || entry.Size <= u.maxSingle {
 			if err := needTempFolder(&u.dir, "geminipc-undo-*"); err != nil {
 				return 0, err
@@ -116,7 +113,11 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 			}
 		}
 	}
-	if err := os.Rename(temp, path); err != nil {
+	put := os.Rename
+	if entry.Existed {
+		put = u.replace
+	}
+	if err := put(temp, path); err != nil {
 		if entry.Snapshot != "" {
 			os.Remove(entry.Snapshot)
 		}
@@ -131,6 +132,50 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 	u.entries = append(u.entries, entry)
 	u.evictLocked()
 	return entry.ID, nil
+}
+
+var keep = keepAccess
+
+// replace puts a new file in the place of another one, with the same permissions. Where those can't be
+// copied, as on some network drives, it writes into the old file, which keeps them too.
+func (u *undoTape) replace(temp, path string) error {
+	if keep(path, temp) == nil {
+		return os.Rename(temp, path)
+	}
+	from, err := os.Open(temp)
+	if err != nil {
+		return err
+	}
+	defer from.Close()
+	file, err := os.OpenFile(path, os.O_WRONLY|openNoWait, 0)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if _, err := checkOpened(file, path, u.currentPolicy().matcher().check); err != nil {
+		return err
+	}
+	size, err := io.Copy(file, from)
+	if err == nil {
+		err = file.Truncate(size)
+	}
+	if err == nil {
+		return nil
+	}
+	// both the old and the new contents would be gone with the temporary file
+	safe := path + ".geminipc-new"
+	if copyErr := copyFileExact(temp, safe, 0o600); copyErr != nil {
+		return err
+	}
+	return fmt.Errorf("%s could only be written in part. All of the new contents are in %s: %w", path, safe, err)
+}
+
+// copyAccess is for a copy on another drive. If it can't get the permissions of the original,
+// createLike has left it to its owner alone.
+func copyAccess(from, to string) {
+	if err := keep(from, to); err != nil {
+		logf("%v", err)
+	}
 }
 
 // regularFile is Mode().IsRegular() that also accepts files in OneDrive. info is from Lstat, where they look
@@ -284,10 +329,7 @@ func (u *undoTape) revert(id int) (string, error) {
 				return "", err
 			}
 			defer removeStaged(temp)
-			if err := keepAccess(entry.Path, temp); err != nil {
-				return "", err
-			}
-			if err := os.Rename(temp, entry.Path); err != nil {
+			if err := u.replace(temp, entry.Path); err != nil {
 				return "", err
 			}
 			os.Remove(entry.Snapshot)
@@ -480,17 +522,13 @@ func copyEntryRecursive(src, dst string, copied *[]copiedEntry) error {
 			}
 		}
 		_ = os.Chtimes(dst, info.ModTime(), info.ModTime())
-		if err := keepAccess(src, dst); err != nil {
-			return err
-		}
+		copyAccess(src, dst)
 	case regularFile(src, info):
 		if err := copyFileExact(src, dst, info.Mode().Perm()); err != nil {
 			return err
 		}
 		_ = os.Chtimes(dst, info.ModTime(), info.ModTime()) // not every drive can keep it, and the contents matter more
-		if err := keepAccess(src, dst); err != nil {
-			return err
-		}
+		copyAccess(src, dst)
 	default: // opening a pipe would wait forever
 		return fmt.Errorf("%s is not a regular file, so it can't be copied to another drive", src)
 	}
@@ -533,7 +571,7 @@ func restoreMissing(src, dst string) (kept int, err error) {
 		kept += n
 	}
 	if created {
-		return kept, keepAccess(src, dst)
+		copyAccess(src, dst)
 	}
 	return kept, nil
 }
