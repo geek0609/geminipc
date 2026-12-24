@@ -10,6 +10,22 @@ checksum() {
   echo "${1%% *}"
 }
 
+# Uses the variables of install. Checks each step itself, because set -e does nothing in a function called by "if".
+save_cloudflared() {
+  if ! download "$folder/cloudflared.download" "$url"; then echo "Could not download cloudflared." >&2; return 1; fi
+  if [ -n "$want" ] && [ "$(checksum "$folder/cloudflared.download")" != "$want" ]; then
+    echo "cloudflared does not match its checksum." >&2
+    return 1
+  fi
+  if [ "$os" = darwin ]; then
+    tar -xzOf "$folder/cloudflared.download" cloudflared >"$folder/cloudflared.new" || return 1
+    rm -f "$folder/cloudflared.download"
+  else
+    mv "$folder/cloudflared.download" "$folder/cloudflared.new" || return 1
+  fi
+  chmod +x "$folder/cloudflared.new" && mv "$folder/cloudflared.new" "$folder/cloudflared"
+}
+
 install() {
   os=$(uname -s | tr '[:upper:]' '[:lower:]')
   case $os in
@@ -27,7 +43,11 @@ install() {
   echo "Downloading geminipc"
   release=https://github.com/geek0609/geminipc/releases/latest/download
   if [ -n "$GEMINIPC_VERSION" ]; then release=https://github.com/geek0609/geminipc/releases/download/$GEMINIPC_VERSION; fi
-  download "$folder/geminipc.new" "$release/geminipc-$os-$arch"
+  if ! download "$folder/geminipc.new" "$release/geminipc-$os-$arch"; then
+    rm -f "$folder/geminipc.new"
+    echo "Could not download geminipc. Try again." >&2
+    exit 1
+  fi
   want=$(curl -fsSL --connect-timeout 30 --max-time 60 "$release/checksums.txt" | awk -v name="geminipc-$os-$arch" '$2 == name || $2 == "*" name { print $1 }')
   if [ -z "$want" ] || [ "$(checksum "$folder/geminipc.new")" != "$want" ]; then
     rm -f "$folder/geminipc.new"
@@ -44,40 +64,35 @@ install() {
   if [ $cloudflared != theirs ]; then
     file=cloudflared-$os-$arch
     if [ "$os" = darwin ]; then file=$file.tgz; fi
+    url=https://github.com/cloudflare/cloudflared/releases/latest/download/$file
     # GitHub's own digest of the file. For macOS, the checksums in Cloudflare's release text are not the ones of the download.
     # Prints the version and the digest, or nothing if GitHub does not answer: it allows 60 requests an hour from one address.
+    # Each file in the answer starts with its address.
     found=$(curl -fsL --connect-timeout 30 --max-time 60 https://api.github.com/repos/cloudflare/cloudflared/releases/latest |
-      tr ',{}' '\n\n\n' | tr -d ' "' | awk -v name="$file" '
-        sub(/^tag_name:/, "") { tag = $0 }
-        sub(/^name:/, "") { here = $0 == name }
-        here && sub(/^digest:sha256:/, "") { digest = $0 }
-        END { if (tag != "" && length(digest) == 64) print tag, digest }')
+      tr ',{}' '\n\n\n' | tr -d ' "' | awk -v file="$file" '
+        /^url:.*\/releases\/assets\// { name = digest = "" }
+        tag == "" && sub(/^tag_name:/, "") { tag = $0 }
+        sub(/^name:/, "") { name = $0 }
+        sub(/^digest:sha256:/, "") { digest = $0 }
+        found == "" && name == file && length(digest) == 64 { found = digest }
+        END { if (tag != "" && found != "") print tag, found }')
     want=${found#* }
+    if [ -n "$found" ]; then url=https://github.com/cloudflare/cloudflared/releases/download/${found% *}/$file; fi
     if [ -z "$found" ] && [ $cloudflared = ours ]; then
-      echo "Did not update cloudflared, because GitHub did not give its checksum. To update it, run this again in an hour."
+      echo "Kept your cloudflared, because GitHub did not say which version is the newest."
     elif [ $cloudflared = ours ] && [ "$(checksum "$folder/cloudflared")" = "$want" ]; then
       echo "cloudflared is up to date"
     else
       echo "Downloading cloudflared"
-      if [ -n "$found" ]; then
-        download "$folder/cloudflared.download" "https://github.com/cloudflare/cloudflared/releases/download/${found% *}/$file"
-        if [ "$(checksum "$folder/cloudflared.download")" != "$want" ]; then
-          rm -f "$folder/cloudflared.download"
-          echo "cloudflared does not match its checksum. Try again." >&2
+      if [ -z "$found" ]; then echo "GitHub did not give its checksum, so the download is not checked."; fi
+      if ! save_cloudflared; then
+        rm -f "$folder/cloudflared.download" "$folder/cloudflared.new"
+        if [ $cloudflared = missing ]; then
+          echo "geminipc is installed, but it also needs cloudflared. Try again." >&2
           exit 1
         fi
-      else
-        echo "Its checksum can't be checked now, because GitHub did not give it. To check it, run this again in an hour."
-        download "$folder/cloudflared.download" "https://github.com/cloudflare/cloudflared/releases/latest/download/$file"
+        echo "Kept your cloudflared."
       fi
-      if [ "$os" = darwin ]; then
-        tar -xzOf "$folder/cloudflared.download" cloudflared >"$folder/cloudflared.new"
-        rm -f "$folder/cloudflared.download"
-      else
-        mv "$folder/cloudflared.download" "$folder/cloudflared.new"
-      fi
-      chmod +x "$folder/cloudflared.new"
-      mv "$folder/cloudflared.new" "$folder/cloudflared"
     fi
   fi
 
