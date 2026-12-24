@@ -51,10 +51,14 @@ func stripWindowsLongPrefix(p string) string {
 	return p
 }
 
-var driveShare = regexp.MustCompile(`(?i)^\\\\[^\\]+\\([a-z]|admin)\$(\\|$)`)
+var (
+	driveShare   = regexp.MustCompile(`(?i)^\\\\[^\\]+\\([a-z]|admin)\$(\\|$)`)
+	trailingDots = regexp.MustCompile(`[ .](\\|$)`)
+)
 
 // unusualWindowsPath finds other names for a local file that would not match the deny list:
-// device paths, a drive's administrative share, and NTFS streams such as file::$DATA.
+// device paths, a drive's administrative share, NTFS streams such as file::$DATA, and folders such as
+// ".ssh ", which Windows takes for .ssh when it creates them.
 func unusualWindowsPath(clean string) bool {
 	if runtime.GOOS != "windows" {
 		return false
@@ -64,7 +68,8 @@ func unusualWindowsPath(clean string) bool {
 			return true
 		}
 	}
-	return driveShare.MatchString(clean) || strings.Contains(clean[len(filepath.VolumeName(clean)):], ":")
+	path := clean[len(filepath.VolumeName(clean)):]
+	return driveShare.MatchString(clean) || strings.Contains(path, ":") || trailingDots.MatchString(path)
 }
 
 func normalizeCaseForFS(p string) string {
