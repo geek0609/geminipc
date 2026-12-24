@@ -21,13 +21,13 @@ irm https://raw.githubusercontent.com/geek0609/geminipc/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/geek0609/geminipc/main/install.sh | sh
 ```
 
-The installers and `geminipc update` check the download against the checksum published with the release. The installers also install [cloudflared](https://github.com/cloudflare/cloudflared), which tunnels your computer to Gemini, if you don't have it, and check it against the checksum that GitHub shows for it. GitHub limits these requests. If it doesn't give the checksum, the installer says so and installs cloudflared unchecked, or keeps the copy you have.
+This also installs [cloudflared](https://github.com/cloudflare/cloudflared), which tunnels your computer to Gemini, if you don't have it. The installers and `geminipc update` check the downloads against their published checksums. If GitHub doesn't give the one of cloudflared, the installer says so and installs it unchecked.
 
-`geminipc update` doesn't update cloudflared. To update both, run the install command again. It leaves a cloudflared that you installed in another way alone. The geminipc window says so when your cloudflared is over a year old.
+To update geminipc, run `geminipc update`. To update cloudflared too, run the install command again. It leaves a cloudflared that you installed in another way alone.
 
-On macOS, geminipc needs macOS 13 or later.
+geminipc needs macOS 13 or later on a Mac.
 
-**If Windows 11 blocks geminipc**, Smart App Control is probably on. It blocks unknown programs that aren't signed, and geminipc isn't signed. It [has no exceptions for single programs](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003), so geminipc only runs if you turn it off for the whole computer, under Windows Security > App & browser control. That makes your computer less safe. Install the Windows updates first, because older versions of Windows 11 need a reset to turn it on again.
+**If Windows 11 blocks geminipc**, Smart App Control is probably on. It blocks geminipc because it isn't signed, and [can't allow a single program](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003). You can only turn it off for the whole computer, under Windows Security > App & browser control, which makes your computer less safe. Install the Windows updates first, or you may not be able to turn it on again without a reset.
 
 ## Set up
 
@@ -260,34 +260,27 @@ Writing and editing through a symlink changes the file it leads to and keeps the
 
 ## Go back to v2.2.1
 
-If a new version doesn't work for you, you can install an older one.
+v2.2.1 doesn't hold back risky commands, never asks you anything, and only knows the Google sign-in. If you use your own domain, you have to add the app in Gemini again.
 
-1. If you use [your own relay](#use-your-own-relay), run `geminipc logout` first. v2.2.1 doesn't remember the relay and would send your sign-in to geminipc's own server.
-2. Close geminipc and copy `.geminipc.json` in your user folder. v2.2.1 deletes the settings that it doesn't know.
+1. If you use [your own relay](#use-your-own-relay), run `geminipc logout`. v2.2.1 would send that sign-in to geminipc's own server.
+2. Close geminipc and copy `.geminipc.json` in your user folder, because v2.2.1 deletes the settings that it doesn't know.
 3. Install it.
 
    **Windows:** `$env:GEMINIPC_VERSION = 'v2.2.1'; irm https://raw.githubusercontent.com/geek0609/geminipc/main/install.ps1 | iex; $env:GEMINIPC_VERSION = ''`
 
    **macOS and Linux:** `curl -fsSL https://raw.githubusercontent.com/geek0609/geminipc/main/install.sh | GEMINIPC_VERSION=v2.2.1 sh`
 
-v2.2.1 doesn't have these:
-
-- **Protection from mistakes.** It doesn't hold back risky commands and never asks you, in the window or on your phone. `askInWindow` does nothing, also for MCP servers.
-- **Your own domain.** It only knows the Google sign-in, which has another address, so you have to add the app in Gemini again.
-- The activity log and `--keep-awake`.
-
-To return, run `geminipc update`, then put your copy of `.geminipc.json` back while geminipc is closed.
+To return, run `geminipc update`, close geminipc and put your copy of `.geminipc.json` back.
 
 ## Uninstall
 
 1. In Gemini, remove the app under **Settings > Connected Apps**. If your main computer uses this one, run `geminipc remove` there.
 2. Run `geminipc logout` to delete this computer's subdomain and Cloudflare tunnel. To delete your whole account, run `geminipc delete-account` instead. With your own domain, `geminipc logout` shows the DNS record and the tunnel to delete in your Cloudflare account. [Cancel the certificate](#use-your-own-domain) there too.
 3. Close geminipc and delete these files. Keep `cloudflared` if you use it for something else.
-   - **Windows:** `geminipc.exe`, `cloudflared.exe` and any file that starts with `geminipc.exe.old` in `%LOCALAPPDATA%\Microsoft\WindowsApps`
-   - **macOS and Linux:** `geminipc` and `cloudflared` in `~/.local/bin`. The installer may also have added a line with `.local/bin` to `~/.zshrc`, `~/.bashrc`, `~/.bash_profile`, `~/.profile` or `~/.config/fish/config.fish`. Other programs may need it, so only remove it if that folder is empty.
-   - In your user folder, everything that starts with `.geminipc.json` or `.geminipc.log`
-   - `.geminipc-trash` in your user folder. It holds the files that Gemini moved to the trash, so look through it first.
-   - After a crash, or when the window was closed, folders that start with `geminipc-` can be left in your temporary folder: `%TEMP%` on Windows, `$TMPDIR` on macOS, `/tmp` on Linux. They can hold copies of files and command output.
+   - **Windows:** in `%LOCALAPPDATA%\Microsoft\WindowsApps`, everything that starts with `geminipc` or `cloudflared`
+   - **macOS and Linux:** `geminipc` and `cloudflared` in `~/.local/bin`. The installer may have added that folder to the PATH in your shell's startup file. You can leave that line.
+   - In your user folder, everything that starts with `.geminipc`. `.geminipc-trash` holds the files that Gemini moved to the trash, so look through it first.
+   - In your temporary folder (`%TEMP%`, `$TMPDIR` or `/tmp`), folders that start with `geminipc-`. They can hold copies of files and command output.
 4. If you set `GEMINIPC_API_URL`, remove it. If you paired a phone, remove the topic in the ntfy app.
 
 ## Build it yourself
