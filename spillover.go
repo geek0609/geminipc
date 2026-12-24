@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -75,15 +77,26 @@ func newSpilloverStore() *spilloverStore {
 	}
 }
 
+// needTempFolder creates a folder for the session, again if the system deleted it.
+// The new one gets a new name, because someone else could have created the old one again.
+func needTempFolder(dir *string, name string) error {
+	if *dir != "" {
+		if _, err := os.Lstat(*dir); !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	created, err := os.MkdirTemp("", name)
+	if err == nil {
+		*dir = created
+	}
+	return err
+}
+
 func (st *spilloverStore) save(redacted string) (string, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.dir == "" {
-		dir, err := os.MkdirTemp("", "geminipc-out-*")
-		if err != nil {
-			return "", err
-		}
-		st.dir = dir
+	if err := needTempFolder(&st.dir, "geminipc-out-*"); err != nil {
+		return "", err
 	}
 	data := redacted
 	if st.maxFile > 0 && int64(len(data)) > st.maxFile {

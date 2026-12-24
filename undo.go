@@ -105,12 +105,8 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 			return 0, err
 		}
 		if u.maxSingle <= 0 || entry.Size <= u.maxSingle {
-			if u.dir == "" {
-				dir, err := os.MkdirTemp("", "geminipc-undo-*")
-				if err != nil {
-					return 0, err
-				}
-				u.dir = dir
+			if err := needTempFolder(&u.dir, "geminipc-undo-*"); err != nil {
+				return 0, err
 			}
 			entry.Snapshot = filepath.Join(u.dir, fmt.Sprintf("u-%d.bak", entry.ID))
 			if err := copyFileExact(path, entry.Snapshot, 0600); err != nil {
