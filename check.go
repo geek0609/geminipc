@@ -103,9 +103,8 @@ func (h *commandHolds) review(command, cwd string) (run, why, code string) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	now := time.Now()
 	for c, held := range h.held {
-		if now.After(held.until) {
+		if passed(held.until) {
 			delete(h.held, c)
 		}
 	}
@@ -119,7 +118,7 @@ func (h *commandHolds) review(command, cwd string) (run, why, code string) {
 		h.held = map[string]hold{}
 	}
 	code = rand.Text()[:10]
-	h.held[code] = hold{strings.TrimSpace(run), cwd, now.Add(holdFor)}
+	h.held[code] = hold{strings.TrimSpace(run), cwd, time.Now().Add(holdFor)}
 	return run, why, code
 }
 

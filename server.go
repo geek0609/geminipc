@@ -82,7 +82,7 @@ type server struct {
 	pairing      *pairing       // guarded by phoneMu
 	phoneFileMu  sync.Mutex     // held while the phone in the settings file and the one in use are compared or changed together
 	ignoredPhone *phoneSettings // from the settings file, guarded by phoneFileMu
-	lastActivity atomic.Int64
+	lastActivity atomic.Pointer[time.Time]
 
 	mu    sync.Mutex
 	codes map[string]code
@@ -110,7 +110,7 @@ func newServer(base, key string) *server {
 	}
 	c.setupPhone = s.setupPhone
 	u.policy = s.currentPolicy
-	s.lastActivity.Store(time.Now().UnixNano())
+	s.touchActivity()
 	s.syncSecrets(settings{Key: key})
 	return s
 }
@@ -152,7 +152,8 @@ func (s *server) asksInWindow() bool {
 }
 
 func (s *server) touchActivity() {
-	s.lastActivity.Store(time.Now().UnixNano())
+	now := time.Now()
+	s.lastActivity.Store(&now)
 }
 
 func hmacSign(key, text string) string {

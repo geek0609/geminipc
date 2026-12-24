@@ -105,11 +105,11 @@ type ioDiscard struct{}
 
 func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
 
-func shouldShutdownTimer(now, started, lastAct time.Time, maxIdle, maxFor time.Duration, activeJobs int) (bool, string) {
-	if maxFor > 0 && now.Sub(started) >= maxFor {
+func shouldShutdownTimer(started, lastAct time.Time, maxIdle, maxFor time.Duration, activeJobs int) (bool, string) {
+	if maxFor > 0 && elapsed(started) >= maxFor {
 		return true, "Session time limit reached; disconnecting."
 	}
-	if maxIdle > 0 && activeJobs == 0 && now.Sub(lastAct) >= maxIdle {
+	if maxIdle > 0 && activeJobs == 0 && elapsed(lastAct) >= maxIdle {
 		return true, "Idle timeout reached; disconnecting."
 	}
 	return false, ""
@@ -299,8 +299,7 @@ func runWith(flags runFlags) error {
 					tick := time.NewTicker(5 * time.Second)
 					defer tick.Stop()
 					for range tick.C {
-						lastAct := time.Unix(0, srv.lastActivity.Load())
-						if done, msg := shouldShutdownTimer(time.Now(), started, lastAct, flags.idleFor, flags.maxFor, activeJobCount()); done {
+						if done, msg := shouldShutdownTimer(started, *srv.lastActivity.Load(), flags.idleFor, flags.maxFor, activeJobCount()); done {
 							logf("%s", msg)
 							stopAll()
 							os.Exit(0)

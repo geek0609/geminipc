@@ -119,7 +119,7 @@ Open a terminal in the folder you want Gemini to start in, and run `geminipc`. T
 
 ### Session controls
 
-Run `geminipc --idle 30m --for 4h` to stop after 30 minutes without requests or running jobs, or after four hours even if a job is running. Both limits are optional.
+Run `geminipc --idle 30m --for 4h` to stop after 30 minutes without requests or running jobs, or after four hours even if a job is running. Both limits are optional and count the time that the computer sleeps.
 
 Gemini can't reach a computer that is asleep. Run `geminipc --keep-awake` to keep yours from going to sleep when nobody uses it. It is off by default because it uses more battery. It changes no power settings and ends with geminipc. The window says whether it works.
 

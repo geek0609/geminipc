@@ -114,7 +114,7 @@ func (s *server) useCode(r *http.Request) bool {
 	c, ok := s.codes[id]
 	delete(s.codes, id)
 	s.mu.Unlock()
-	if !ok || time.Now().After(c.until) {
+	if !ok || passed(c.until) {
 		return false
 	}
 	if redirect := r.PostFormValue("redirect_uri"); redirect != "" && redirect != c.redirect {

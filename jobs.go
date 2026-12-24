@@ -440,7 +440,7 @@ func alreadyRan(command, folder string) (id int, forget func(), err error) {
 	var newest *job
 	for _, j := range jobs {
 		running, _ := jobStateSummary(j)
-		if j.lost.IsZero() || j.told || !running && time.Since(j.lost) >= lostFor ||
+		if j.lost.IsZero() || j.told || !running && elapsed(j.lost) >= lostFor ||
 			j.folder != folder || strings.TrimSpace(j.command) != strings.TrimSpace(command) {
 			continue
 		}
@@ -465,5 +465,5 @@ func alreadyRan(command, folder string) (id int, forget func(), err error) {
 			tell(false)
 		}, fmt.Errorf("not run again. This command already started %s ago as job %d (%s), but the connection dropped before you got the result. "+
 			"To get that result, use check_command with job %d. To run the command again, for example because something changed since, send it once more",
-			time.Since(newest.began).Round(time.Second), newest.id, state, newest.id)
+			elapsed(newest.began).Round(time.Second), newest.id, state, newest.id)
 }

@@ -54,8 +54,6 @@ func TestSecretEnvVarValidation(t *testing.T) {
 
 func TestSecretHandoffHappyPathAndSecurity(t *testing.T) {
 	s := startServer(t)
-	now := time.Now()
-	s.secrets.now = func() time.Time { return now }
 
 	// 1. Request secret link with HTML special chars in reason to confirm auto-escaping.
 	res := callTool(t, s, "request_secret", object{
@@ -149,13 +147,15 @@ func TestSecretHandoffHappyPathAndSecurity(t *testing.T) {
 	}
 
 	// 8. TTL expiry stops injection into new commands while scrubber keeps redacting!
-	now = now.Add(11 * time.Minute)
+	jumpClocks(t, 11*time.Minute, 11*time.Minute)
 	if got := callTool(t, s, "run_command", object{"command": lenCmd}); strings.Contains(got, "len=15") {
 		t.Errorf("expired secret was still injected: %q", got)
 	}
 	if red := s.scrubber.redact("late " + secretVal); strings.Contains(red, secretVal) || !strings.Contains(red, redactPlaceholder) {
 		t.Errorf("expired secret stopped being redacted: %q", red)
 	}
+
+	jumpClocks(t, 0, 0)
 
 	// 9. Pause mode returns 503; tampered HMAC and rotated key return 403; expired pending link returns 403.
 	res2 := callTool(t, s, "request_secret", object{"env_var": "OTHER_SECRET", "reason": "test"})
@@ -172,11 +172,12 @@ func TestSecretHandoffHappyPathAndSecurity(t *testing.T) {
 		t.Errorf("tampered HMAC got %d, want 403", r.StatusCode)
 	}
 
-	now = now.Add(6 * time.Minute)
+	jumpClocks(t, 6*time.Minute, 6*time.Minute)
 	if r, _ := send(t, "GET", url2, ""); r.StatusCode != 403 {
 		t.Errorf("expired secret link got %d, want 403", r.StatusCode)
 	}
 
+	jumpClocks(t, 0, 0)
 	res3 := callTool(t, s, "request_secret", object{"env_var": "ROT_SECRET", "reason": "test"})
 	url3 := extractSecretURL(t, res3)
 	s.cfgMu.Lock()
@@ -188,7 +189,7 @@ func TestSecretHandoffHappyPathAndSecurity(t *testing.T) {
 
 	// Cockpit 'x' key wipes active RAM secrets.
 	s.secrets.mu.Lock()
-	s.secrets.active["WIPE_ME"] = storedSecret{value: "abc12345", expiresAt: now.Add(time.Hour)}
+	s.secrets.active["WIPE_ME"] = storedSecret{value: "abc12345", expiresAt: time.Now().Add(time.Hour)}
 	s.secrets.mu.Unlock()
 	s.cockpit.handleKey('x', bufio.NewReader(strings.NewReader("")))
 	if env := s.secrets.snapshotEnv(); len(env) != 0 {
