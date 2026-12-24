@@ -145,6 +145,8 @@ func keepAccess(from, to string) error {
 	return nil
 }
 
+func usualMode(string) {} // the folder gave it the usual permissions
+
 // removeStaged deletes a temporary file, also when the permissions it got from keepAccess don't allow that.
 func removeStaged(path string) {
 	if err := os.Remove(path); err == nil || errors.Is(err, fs.ErrNotExist) {

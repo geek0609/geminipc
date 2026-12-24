@@ -87,6 +87,7 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 		if kind == "edit" {
 			return 0, err
 		}
+		usualMode(temp)
 	case err != nil:
 		return 0, err
 	case !replace:
