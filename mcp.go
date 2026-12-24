@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1013,14 +1014,11 @@ func importMCP() error {
 		s.MCPServers = map[string]mcpServer{}
 	}
 	for name, m := range servers {
-		old := s.MCPServers[name]
-		m.AskInWindow = m.AskInWindow || old.AskInWindow // copying again must not turn the questions off
-		if len(old.ReadOnlyTools) > 0 && len(m.ReadOnlyTools) == 0 {
-			// they run without asking, so they may not pass to another program with the same name
-			if m.Command == old.Command && m.URL == old.URL && slices.Equal(m.Args, old.Args) {
-				m.ReadOnlyTools = old.ReadOnlyTools
-			} else {
-				fmt.Printf("Removed the readOnlyTools of %s, because its command, args or url changed. Add them again if you still trust it.\n", name)
+		if old, ok := s.MCPServers[name]; ok {
+			var notes []string
+			m, notes = mergeMCP(old, m)
+			for _, note := range notes {
+				fmt.Printf("%s: %s\n", name, note)
 			}
 		}
 		s.MCPServers[name] = m
@@ -1030,6 +1028,93 @@ func importMCP() error {
 	}
 	fmt.Printf("Copied %s. If geminipc is open, it will pick this up automatically.\n", strings.Join(slices.Sorted(maps.Keys(servers)), ", "))
 	return nil
+}
+
+// mergeMCP returns what replaces old when its server m is copied again, and what the user should know about it.
+// The file decides how the server starts, but Gemini must not get more than before without the user's knowledge.
+func mergeMCP(old, m mcpServer) (mcpServer, []string) {
+	var notes []string
+	say := func(format string, args ...any) { notes = append(notes, fmt.Sprintf(format, args...)) }
+
+	m.AskInWindow = m.AskInWindow || old.AskInWindow
+
+	place := m.Command == old.Command && m.URL == old.URL
+	same := place && slices.Equal(m.Args, old.Args) && (m.Cwd == "" || m.Cwd == old.Cwd)
+	if same {
+		m.Cwd = old.Cwd
+	} else {
+		say("its command, args, cwd or url changed. Check them if you had set them yourself in ~/.geminipc.json.")
+	}
+
+	// Some servers are limited with these, such as GITHUB_READ_ONLY. But a token may not go to another address or program.
+	keep := func(kind string, old, next map[string]string, fold bool) map[string]string {
+		merged := maps.Clone(next)
+		var kept, removed, replaced []string
+		for _, key := range slices.Sorted(maps.Keys(old)) {
+			at, found := key, false
+			for k := range next {
+				if k == key || fold && strings.EqualFold(k, key) {
+					at, found = k, true
+				}
+			}
+			switch {
+			case found && next[at] != old[key]:
+				replaced = append(replaced, key)
+			case !found && place:
+				if merged == nil {
+					merged = map[string]string{}
+				}
+				merged[key] = old[key]
+				kept = append(kept, key)
+			case !found:
+				removed = append(removed, key)
+			}
+		}
+		if len(kept) > 0 {
+			say("kept %s in its %s, which the file doesn't have. Remove it from ~/.geminipc.json if you don't need it.", strings.Join(kept, ", "), kind)
+		}
+		if len(removed) > 0 {
+			say("removed %s from its %s, because its command or url changed.", strings.Join(removed, ", "), kind)
+		}
+		if len(replaced) > 0 {
+			say("replaced %s in its %s with what the file has.", strings.Join(replaced, ", "), kind)
+		}
+		return merged
+	}
+	m.Env = keep("env", old.Env, m.Env, runtime.GOOS == "windows")
+	m.Headers = keep("headers", old.Headers, m.Headers, true)
+
+	less := false
+	if len(old.IncludeTools) > 0 {
+		both := slices.DeleteFunc(slices.Clone(m.IncludeTools), func(tool string) bool { return !slices.Contains(old.IncludeTools, tool) })
+		less = len(m.IncludeTools) == 0 || len(both) < len(m.IncludeTools)
+		if len(both) == 0 {
+			both = old.IncludeTools // an empty list would allow every tool
+		}
+		m.IncludeTools = both
+	}
+	for _, tool := range old.ExcludeTools {
+		if !slices.Contains(m.ExcludeTools, tool) {
+			m.ExcludeTools = append(m.ExcludeTools, tool)
+			less = true
+		}
+	}
+	if less {
+		say("kept the limits of your includeTools and excludeTools. To allow more tools, change them in ~/.geminipc.json.")
+	}
+
+	// They run without asking, so they may not pass to another program with the same name.
+	asked := m.ReadOnlyTools
+	m.ReadOnlyTools = nil
+	if same {
+		m.ReadOnlyTools = old.ReadOnlyTools
+	} else if len(old.ReadOnlyTools) > 0 {
+		say("removed its readOnlyTools. Add them again if you still trust it.")
+	}
+	if slices.ContainsFunc(asked, func(tool string) bool { return !slices.Contains(old.ReadOnlyTools, tool) }) {
+		say("didn't copy new readOnlyTools. Add them to ~/.geminipc.json if you trust them.")
+	}
+	return m, notes
 }
 
 // readMCPFile returns the stdio and safe HTTP entries in a file's mcpServers, and says which entries it skips.

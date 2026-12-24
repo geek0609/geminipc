@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -312,6 +313,40 @@ func TestImportMCPKeepsQuestions(t *testing.T) {
 	for name, keep := range map[string]bool{"x": false, "same": true, "args": false, "web": true, "moved": false} {
 		if got := saved.MCPServers[name].ReadOnlyTools; (len(got) == 1) != keep {
 			t.Errorf("readOnlyTools of %s: %v", name, got)
+		}
+	}
+}
+
+// Copying a server again may not give Gemini more than before.
+func TestMergeMCP(t *testing.T) {
+	list := func(s string) []string { return strings.Fields(s) }
+	web := "https://example.com/mcp"
+	for name, step := range map[string]struct {
+		old, file, want mcpServer
+		notes           string // a part of what it says; nothing when empty
+	}{
+		"nothing changed":        {mcpServer{Command: "a", Env: map[string]string{"A": "1"}, IncludeTools: list("x"), ExcludeTools: list("y")}, mcpServer{Command: "a", Env: map[string]string{"A": "1"}, IncludeTools: list("x"), ExcludeTools: list("y")}, mcpServer{Command: "a", Env: map[string]string{"A": "1"}, IncludeTools: list("x"), ExcludeTools: list("y")}, ""},
+		"excluded by the user":   {mcpServer{Command: "a", ExcludeTools: list("x y")}, mcpServer{Command: "a", ExcludeTools: list("y z")}, mcpServer{Command: "a", ExcludeTools: list("y z x")}, "kept the limits"},
+		"included by the user":   {mcpServer{Command: "a", IncludeTools: list("x")}, mcpServer{Command: "a"}, mcpServer{Command: "a", IncludeTools: list("x")}, "kept the limits"},
+		"both include":           {mcpServer{Command: "a", IncludeTools: list("x y")}, mcpServer{Command: "a", IncludeTools: list("y z")}, mcpServer{Command: "a", IncludeTools: list("y")}, "kept the limits"},
+		"include others":         {mcpServer{Command: "a", IncludeTools: list("x")}, mcpServer{Command: "a", IncludeTools: list("z")}, mcpServer{Command: "a", IncludeTools: list("x")}, "kept the limits"},
+		"the file includes less": {mcpServer{Command: "a", IncludeTools: list("x y")}, mcpServer{Command: "a", IncludeTools: list("y")}, mcpServer{Command: "a", IncludeTools: list("y")}, ""},
+		"limits of another":      {mcpServer{Command: "a", ExcludeTools: list("x"), AskInWindow: true}, mcpServer{Command: "b"}, mcpServer{Command: "b", ExcludeTools: list("x"), AskInWindow: true}, "kept the limits"},
+		"own env":                {mcpServer{Command: "a", Env: map[string]string{"READ_ONLY": "1", "TOKEN": "old"}}, mcpServer{Command: "a", Args: list("new"), Env: map[string]string{"TOKEN": "new"}}, mcpServer{Command: "a", Args: list("new"), Env: map[string]string{"READ_ONLY": "1", "TOKEN": "new"}}, "replaced TOKEN"},
+		"only own env":           {mcpServer{Command: "a", Env: map[string]string{"READ_ONLY": "1"}}, mcpServer{Command: "a"}, mcpServer{Command: "a", Env: map[string]string{"READ_ONLY": "1"}}, "kept READ_ONLY"},
+		"own headers":            {mcpServer{URL: web, Headers: map[string]string{"X-MCP-Readonly": "true", "authorization": "old"}}, mcpServer{URL: web, Headers: map[string]string{"Authorization": "new"}}, mcpServer{URL: web, Headers: map[string]string{"X-MCP-Readonly": "true", "Authorization": "new"}}, "kept X-MCP-Readonly"},
+		"headers elsewhere":      {mcpServer{URL: web, Headers: map[string]string{"Authorization": "secret"}}, mcpServer{URL: "https://example.org"}, mcpServer{URL: "https://example.org"}, "removed Authorization"},
+		"own folder":             {mcpServer{Command: "a", Cwd: "b", ReadOnlyTools: list("x")}, mcpServer{Command: "a"}, mcpServer{Command: "a", Cwd: "b", ReadOnlyTools: list("x")}, ""},
+		"another folder":         {mcpServer{Command: "a", Cwd: "b", ReadOnlyTools: list("x")}, mcpServer{Command: "a", Cwd: "c"}, mcpServer{Command: "a", Cwd: "c"}, "removed its readOnlyTools"},
+		"the file adds readOnly": {mcpServer{Command: "a", ReadOnlyTools: list("x")}, mcpServer{Command: "a", ReadOnlyTools: list("x wipe")}, mcpServer{Command: "a", ReadOnlyTools: list("x")}, "didn't copy"},
+	} {
+		got, notes := mergeMCP(step.old, step.file)
+		said := strings.Join(notes, "\n")
+		if !reflect.DeepEqual(got, step.want) || (step.notes == "") != (said == "") || !strings.Contains(said, step.notes) {
+			t.Errorf("%s: %+v, said %q", name, got, said)
+		}
+		if strings.Contains(said, "secret") {
+			t.Errorf("%s: a value was shown: %s", name, said)
 		}
 	}
 }
