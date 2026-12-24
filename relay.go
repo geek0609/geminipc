@@ -150,6 +150,10 @@ type relayError struct {
 	RetryAfter time.Duration
 }
 
+// fromRelay is false when something in front of the relay answered in its place, such as a firewall, or the answer
+// was cut off. The relay gives a reason with every refusal.
+func (e relayError) fromRelay() bool { return e.Message != "" }
+
 func (e relayError) Error() string {
 	if e.Message != "" {
 		return e.Message
@@ -453,7 +457,7 @@ func logout() error {
 		}
 		if _, _, err := relayPost(relay, "/v1/tunnels/unlink", s.RelayToken, nil, nil); err != nil {
 			var re relayError
-			if !errors.As(err, &re) || re.Status != 401 {
+			if !errors.As(err, &re) || re.Status != 401 || !re.fromRelay() {
 				fmt.Fprintf(os.Stderr, "Warning: could not remove tunnel from server (%v). Signing out locally.\n", err)
 			}
 		}

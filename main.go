@@ -496,6 +496,12 @@ func tunnel(set *settings, connected func(base string)) error {
 				}
 			}
 			next, err := conn.prepare(recover)
+			var refused relayError
+			isRefusal := errors.As(err, &refused) && (refused.Status == 401 || refused.Status == 403)
+			if online && !recover && isRefusal && !refused.fromRelay() {
+				logf("%v. Trying the saved tunnel...", err)
+				next, err = tunnelPlan{hostname: set.Address, token: set.TunnelToken}, nil
+			}
 			if err == nil {
 				if online && next.hostname != plan.hostname {
 					return errors.New("this computer's address changed. To connect with the new one, run: geminipc")
@@ -503,9 +509,8 @@ func tunnel(set *settings, connected func(base string)) error {
 				plan = next
 				break
 			}
-			var refused relayError
 			// after errSignInChanged the next try uses the new sign-in
-			if !online || errors.Is(err, errSignedOut) || errors.As(err, &refused) && (refused.Status == 401 || refused.Status == 403) {
+			if !online || errors.Is(err, errSignedOut) || isRefusal && refused.fromRelay() {
 				return err
 			}
 			logf("%v", err)
