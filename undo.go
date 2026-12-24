@@ -24,7 +24,6 @@ type undoEntry struct {
 	Path     string // original absolute path
 	Existed  bool   // false if write_file/upload created a brand-new file
 	Snapshot string // temp snapshot path (write/edit/upload) OR persistent trash path (trash)
-	Mode     os.FileMode
 	Size     int64
 	At       time.Time
 	Reverted bool
@@ -67,7 +66,7 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 	if err != nil {
 		return 0, err
 	}
-	defer os.Remove(temp)
+	defer removeStaged(temp)
 	// again, because a folder in the path may have become a link. From here on only the folder
 	// that the new file is really in counts.
 	shown := path
@@ -101,9 +100,8 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 			}
 		}
 		entry.Existed = true
-		entry.Mode = info.Mode().Perm()
 		entry.Size = info.Size()
-		if err := os.Chmod(temp, entry.Mode); err != nil {
+		if err := keepAccess(path, temp); err != nil {
 			return 0, err
 		}
 		if u.maxSingle <= 0 || entry.Size <= u.maxSingle {
@@ -278,8 +276,8 @@ func (u *undoTape) revert(id int) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			defer os.Remove(temp)
-			if err := os.Chmod(temp, entry.Mode); err != nil {
+			defer removeStaged(temp)
+			if err := keepAccess(entry.Path, temp); err != nil {
 				return "", err
 			}
 			if err := os.Rename(temp, entry.Path); err != nil {
@@ -373,7 +371,7 @@ func copyFileExact(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	out, err := createLike(dst, src, mode)
 	if err != nil {
 		return err
 	}
@@ -469,13 +467,17 @@ func copyEntryRecursive(src, dst string, copied *[]copiedEntry) error {
 			}
 		}
 		_ = os.Chtimes(dst, info.ModTime(), info.ModTime())
+		if err := keepAccess(src, dst); err != nil {
+			return err
+		}
 	case info.Mode().IsRegular():
 		if err := copyFileExact(src, dst, info.Mode().Perm()); err != nil {
 			return err
 		}
-		// not every drive can keep these, and the contents matter more
-		_ = os.Chtimes(dst, info.ModTime(), info.ModTime())
-		_ = os.Chmod(dst, info.Mode().Perm())
+		_ = os.Chtimes(dst, info.ModTime(), info.ModTime()) // not every drive can keep it, and the contents matter more
+		if err := keepAccess(src, dst); err != nil {
+			return err
+		}
 	default: // opening a pipe would wait forever
 		return fmt.Errorf("%s is not a regular file, so it can't be copied to another drive", src)
 	}
@@ -493,7 +495,8 @@ func restoreMissing(src, dst string) (kept int, err error) {
 		return 0, err
 	}
 	to, err := os.Lstat(dst)
-	if errors.Is(err, fs.ErrNotExist) {
+	created := errors.Is(err, fs.ErrNotExist)
+	if created {
 		if !from.IsDir() {
 			return 0, copyEntryRecursive(src, dst, nil)
 		}
@@ -515,6 +518,9 @@ func restoreMissing(src, dst string) (kept int, err error) {
 			return 0, err
 		}
 		kept += n
+	}
+	if created {
+		return kept, keepAccess(src, dst)
 	}
 	return kept, nil
 }
