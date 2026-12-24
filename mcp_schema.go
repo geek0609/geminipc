@@ -22,9 +22,11 @@ type refExpander struct {
 	depth int            // how many references may be inside each other
 	left  int            // bytes that references may still add
 	sizes map[string]int // of what each reference points to
+	found bool           // there was a reference
 }
 
 // toolSchema returns a tool's schema without references. It is never null, and always has the type that MCP asks for.
+// One without references stays as the server wrote it, with its properties in the same order.
 func toolSchema(raw json.RawMessage) object {
 	var root any
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -33,8 +35,16 @@ func toolSchema(raw json.RawMessage) object {
 	schema := object{}
 	sizes := map[string]int{}
 	for depth := maxRefDepth; depth >= 0; depth-- {
-		e := refExpander{root, depth, len(raw) + maxRefBytes, sizes}
+		e := refExpander{root: root, depth: depth, left: len(raw) + maxRefBytes, sizes: sizes}
 		out, _ := e.expand(root, []string{"#"}).(object)
+		if !e.found {
+			var plain map[string]json.RawMessage
+			json.Unmarshal(raw, &plain)
+			for key, value := range plain {
+				schema[key] = value
+			}
+			break
+		}
 		if e.left >= 0 { // else again with less depth, so that every part of the schema loses the same
 			if out != nil {
 				schema = out
@@ -43,9 +53,7 @@ func toolSchema(raw json.RawMessage) object {
 		}
 	}
 	delete(schema, "$schema") // it costs tokens in every chat, and Gemini does not need it
-	if schema["type"] == nil {
-		schema["type"] = "object"
-	}
+	schema["type"] = "object" // arguments are always one, and MCP allows no other type or list here
 	return schema
 }
 
@@ -59,7 +67,10 @@ func (e *refExpander) expand(schema any, open []string) any {
 	out := object{}
 	for key, value := range from {
 		switch key {
-		case "$ref", "$dynamicRef", "$defs", "definitions":
+		case "$ref", "$dynamicRef":
+			e.found = true
+			continue
+		case "$defs", "definitions", "discriminator": // the last one is Pydantic's, and names definitions too
 			continue
 		case "properties", "patternProperties", "dependentSchemas", "dependencies":
 			if named, ok := value.(object); ok {
@@ -107,10 +118,7 @@ func (e *refExpander) follow(ref string, open []string) object {
 		return object{}
 	}
 	if slices.Contains(open, ref) || len(open) > e.depth {
-		if kind, ok := schema["type"].(string); ok {
-			return object{"type": kind}
-		}
-		return object{}
+		return onlyType(schema)
 	}
 	if _, ok := e.sizes[ref]; !ok {
 		data, _ := json.Marshal(schema)
@@ -121,6 +129,24 @@ func (e *refExpander) follow(ref string, open []string) object {
 	}
 	out, _ := e.expand(schema, append(slices.Clone(open), ref)).(object)
 	return out
+}
+
+// onlyType returns a schema with nothing but the type. This isn't counted as added, so it lets only real types
+// through. A long text in their place could be repeated for every reference.
+func onlyType(schema object) object {
+	kinds, list := schema["type"].([]any)
+	if !list {
+		kinds = []any{schema["type"]}
+	}
+	for _, kind := range kinds {
+		if !slices.Contains([]any{"string", "number", "integer", "boolean", "object", "array", "null"}, kind) {
+			return object{}
+		}
+	}
+	if len(kinds) == 0 || len(kinds) > 7 {
+		return object{}
+	}
+	return object{"type": schema["type"]}
 }
 
 // mergeSchemas adds the keys next to a $ref to what it pointed to. Descriptions and default values replace the

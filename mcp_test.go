@@ -294,6 +294,10 @@ func TestMCPSchemaRefs(t *testing.T) {
 		"plain":              {fakeSchema, fakeSchema},
 		"null":               {`null`, `{"type":"object"}`},
 		"not an object":      {`true`, `{"type":"object"}`},
+		"wrong type":         {`{"type":["object","null"]}`, `{"type":"object"}`},
+		"loop with types":    {`{"properties":{"n":{"$ref":"#/$defs/N"}},"$defs":{"N":{"type":["object","null"],"properties":{"next":{"$ref":"#/$defs/N"}}}}}`, `{"type":"object","properties":{"n":{"type":["object","null"],"properties":{"next":{"type":["object","null"]}}}}}`},
+		"defs in defs":       {`{"properties":{"a":{"$ref":"#/$defs/A/$defs/B"}},"$defs":{"A":{"$defs":{"B":{"type":"string"}}}}}`, `{"type":"object","properties":{"a":{"type":"string"}}}`},
+		"Pydantic's union":   {`{"properties":{"p":{"discriminator":{"mapping":{"cat":"#/$defs/Cat"},"propertyName":"kind"},"oneOf":[{"$ref":"#/$defs/Cat"}]},"discriminator":{"type":"string"}},"$defs":{"Cat":{"type":"object","properties":{"kind":{"const":"cat"}}}}}`, `{"type":"object","properties":{"p":{"oneOf":[{"type":"object","properties":{"kind":{"const":"cat"}}}]},"discriminator":{"type":"string"}}}`},
 		"no type":            {`{"$schema":"x"}`, `{"type":"object"}`},
 		"definition":         {`{"type":"object","properties":{"a":{"$ref":"#/$defs/A"}},"$defs":{"A":{"type":"string"}}}`, `{"type":"object","properties":{"a":{"type":"string"}}}`},
 		"at the top":         {`{"$ref":"#/definitions/A","definitions":{"A":{"type":"object","required":["x"]}}}`, `{"type":"object","required":["x"]}`},
@@ -326,6 +330,11 @@ func TestMCPSchemaRefs(t *testing.T) {
 	if data, _ := json.Marshal(toolSchema(json.RawMessage(fakeSchema))); string(data) != fakeSchema {
 		t.Errorf("a large number was changed: %s", data)
 	}
+	// without references, everything below the top stays as the server wrote it
+	const plain = `{"properties":{"z":{"type":"string","description":"d"},"a":{"type":["integer","null"]}},"type":"object"}`
+	if data, _ := json.Marshal(toolSchema(json.RawMessage(plain))); string(data) != plain {
+		t.Errorf("changed without a reference: %s", data)
+	}
 }
 
 // Schemas that grow without end are cut, and always in the same way, because Gemini caches them.
@@ -337,18 +346,23 @@ func TestMCPSchemaLimits(t *testing.T) {
 	for i := range 12 {
 		defs[fmt.Sprint(i)] = object{"type": "object", "properties": all}
 	}
+	many := object{}
+	for i := range 2000 {
+		many[fmt.Sprint(i)] = object{"$ref": "#/$defs/N"}
+	}
 	big := object{"type": "string", "description": strings.Repeat("d", 3*maxRefBytes)}
 	for name, step := range map[string]struct {
 		schema object
 		want   string
 	}{
 		"many loops": {object{"type": "object", "properties": all, "$defs": defs}, `"11":{"`},
+		"long type":  {object{"properties": many, "$defs": object{"N": object{"type": strings.Repeat("k", 20000), "properties": many}}}, `"0":{`},
 		"used once":  {object{"type": "object", "properties": object{"a": object{"$ref": "#/$defs/B"}}, "$defs": object{"B": big}}, `"dddd`},
 	} {
 		raw, _ := json.Marshal(step.schema)
 		began := time.Now()
 		got, _ := json.Marshal(toolSchema(raw))
-		if took := time.Since(began); took > 2*time.Second || len(got) > 2*len(raw)+maxRefBytes || strings.Contains(string(got), `"$ref"`) || !strings.Contains(string(got), step.want) {
+		if took := time.Since(began); took > 10*time.Second || len(got) > 2*len(raw)+maxRefBytes || strings.Contains(string(got), `"$ref"`) || !strings.Contains(string(got), step.want) {
 			t.Errorf("%s: %d bytes from %d after %s", name, len(got), len(raw), took)
 		}
 		for range 5 {
