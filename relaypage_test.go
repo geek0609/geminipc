@@ -122,3 +122,51 @@ func TestLogoutWarnsAboutAPage(t *testing.T) {
 		})
 	}
 }
+
+// logout may only say that the address and tunnel are gone when the relay said so.
+func TestLogoutSaysWhatIsLeft(t *testing.T) {
+	for name, x := range map[string]struct {
+		status  int // 0 when the relay can't be reached
+		body    object
+		removed bool
+	}{
+		"removed":     {200, object{"status": "unlinked"}, true},
+		"revoked":     {401, object{"error": "invalid or revoked sign-in"}, true},
+		"page":        {401, object{}, false},
+		"disabled":    {403, object{"error": "this Google account has been disabled"}, false},
+		"failed":      {500, object{"error": "signed out locally, but cleanup on Cloudflare failed; it will be retried"}, false},
+		"unreachable": {0, nil, false},
+	} {
+		for connection, change := range map[string]func(*settings){
+			"hosted":    func(*settings) {},
+			"own relay": func(*settings) { relayURL = "https://api.example.com" },
+			"own domain": func(s *settings) {
+				s.Connection, s.Own = own, &ownDomain{"pc.example.com", firstID, fakeToken(firstID)}
+			},
+		} {
+			t.Run(name+" "+connection, func(t *testing.T) {
+				relay := newRecordingRelay(t, "a")
+				useRelays(t, relay)
+				ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reply(w, x.status, x.body) }))
+				defer ts.Close()
+				relayURL = ts.URL
+				s := settings{Address: "pc-a.example.org", RelayToken: "x", RelayURL: ts.URL, Key: "key"}
+				change(&s)
+				if x.status == 0 {
+					ts.Close()
+				}
+				if err := s.save(); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				out := shown(t, func() { err = logout() })
+				if err != nil || !strings.Contains(out, "Signed out") || strings.Contains(out, "removed.") != x.removed || !x.removed && strings.Contains(out, "login --relay "+ts.URL) != (connection == "own relay") || strings.Contains(out, "may still exist") == x.removed {
+					t.Errorf("%v %s", err, out)
+				}
+				if s := savedSettings(t); s.RelayToken != "" || s.Address != "" {
+					t.Error("still signed in")
+				}
+			})
+		}
+	}
+}

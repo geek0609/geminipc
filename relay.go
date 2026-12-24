@@ -450,6 +450,7 @@ func logout() error {
 		fmt.Println("You are not signed in.")
 		return nil
 	}
+	removed := true
 	if s.RelayToken != "" {
 		relay, err := s.tokenRelay()
 		if err != nil {
@@ -458,6 +459,7 @@ func logout() error {
 		if _, _, err := relayPost(relay, "/v1/tunnels/unlink", s.RelayToken, nil, nil); err != nil {
 			var re relayError
 			if !errors.As(err, &re) || re.Status != 401 || !re.fromRelay() {
+				removed = false
 				fmt.Fprintf(os.Stderr, "Warning: could not remove tunnel from server (%v). Signing out locally.\n", err)
 			}
 		}
@@ -484,7 +486,14 @@ func logout() error {
 		return err
 	}
 	if s.RelayToken != "" || s.Address != "" {
-		if s.connectionMode() == hosted && current.connectionMode() == unset {
+		if !removed {
+			again := "geminipc login"
+			if relay := s.lastRelay(); !sameRelay(relay, apiBase()) {
+				again += " --relay " + relay
+			}
+			fmt.Printf("Signed out on this computer. The address %s and its tunnel may still exist, because the sign-in server did not confirm that they are gone.\n"+
+				"To remove them, try again later: run %s and then geminipc logout.\n", visible(s.Address), again)
+		} else if s.connectionMode() == hosted && current.connectionMode() == unset {
 			relay := s.lastRelay()
 			fmt.Printf("Signed out of %s. This computer's address and tunnel were removed.\nTo sign in there again, run geminipc login --relay %s.\n", relay, relay)
 		} else if s.connectionMode() == hosted {
