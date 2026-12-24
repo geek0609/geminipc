@@ -294,7 +294,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				return readFile(a.Path, int(a.Offset), int(a.Limit), pol)
 			},
 		}, {
-			name: "download_link", about: "Get a link, valid for 15 minutes, to download any file (or folder as ZIP) from the " + computer + ", such as a PDF. Anyone with the link can open it.", readOnly: true, asks: true,
+			name: "download_link", about: "Get a link, valid for 15 minutes, to download any file (or folder as ZIP) from the " + computer + ", such as a PDF. Anyone with the link can open it. A ZIP can have up to 5,000 files and 500 MB before compression, so for more, pick a smaller folder.", readOnly: true, asks: true,
 			required: []string{"path"}, properties: object{"path": path},
 			run: func(a arguments) (string, error) {
 				if err := pol.checkPath(a.Path); err != nil {
@@ -315,7 +315,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				return s.newLink(a.Path, "GET"), nil
 			},
 		}, {
-			name: "upload_link", about: `Get a link, valid for 15 minutes, to upload a file to the ` + computer + ` with: curl -T FILE "LINK"`,
+			name: "upload_link", about: `Get a link, valid for 15 minutes, to upload a file to the ` + computer + ` with: curl -T FILE "LINK". Cloudflare refuses uploads over 100 MB.`,
 			required: []string{"path"}, properties: object{"path": text("Full path of the new file")},
 			run: func(a arguments) (string, error) {
 				if err := pol.checkPath(a.Path); err != nil {
