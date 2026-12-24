@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -121,5 +123,30 @@ func TestWebMCPWrongAddress(t *testing.T) {
 	}
 	if starts, _ := f.count(); starts != 1 {
 		t.Errorf("connected %d times", starts)
+	}
+}
+
+// A server that never ran is not started again, so nothing may promise that.
+func TestMCPServerThatCannotStart(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newMCPManager()
+	func() {
+		old := os.Stdout
+		os.Stdout = w
+		defer func() { os.Stdout = old }()
+		<-m.startAsync(map[string]mcpServer{"ends": {Command: exe, Args: []string{"-test.run=^$"}}})
+	}()
+	w.Close()
+	got, _ := io.ReadAll(r)
+	if !strings.Contains(string(got), "MCP server ends did not start: ends stopped (exit code 0)") ||
+		strings.Contains(string(got), "automatically") || !strings.Contains(string(got), "restart geminipc") {
+		t.Errorf("got %s", got)
 	}
 }

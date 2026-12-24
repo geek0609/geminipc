@@ -82,6 +82,7 @@ type mcpClient struct {
 	proc    *procHandle
 	out     *job // the newest stderr, and done once the server has stopped
 	writing sync.Mutex
+	started bool // it finished starting once, so the next call starts it again
 
 	mu      sync.Mutex
 	last    int
@@ -165,7 +166,7 @@ func (m *mcpManager) startAsync(servers map[string]mcpServer) <-chan struct{} {
 func (m *mcpManager) bootServer(name string, cfg mcpServer, gen uint64) {
 	tr, tools, err := openMCPTransport(name, cfg)
 	if err != nil {
-		logf("MCP server %s did not start: %v", name, err)
+		logf("MCP server %s did not start: %v. To try again, restart geminipc or change its settings", name, err)
 		return
 	}
 	h := &mcpHandle{
@@ -500,6 +501,7 @@ func openStdioMCP(name string, m mcpServer) (*mcpClient, []mcpTool, error) {
 		proc.kill()
 		return nil, nil, err
 	}
+	c.started = true
 	for i := range tools {
 		tools[i].client = c
 	}
@@ -676,7 +678,11 @@ func (c *mcpClient) stopped() error {
 	if last != "" {
 		last = ": " + last
 	}
-	return fmt.Errorf("%s stopped (%s)%.500s. It will restart automatically on the next call.", c.name, c.out.end, last)
+	err := fmt.Errorf("%s stopped (%s)%.500s", c.name, c.out.end, last)
+	if c.started {
+		err = fmt.Errorf("%w. It will restart automatically on the next call.", err)
+	}
+	return err
 }
 
 // call runs the tool, at most wait, and returns its result as the server sent it.
