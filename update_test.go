@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -92,5 +93,37 @@ func TestUpdateWhileOlderVersionsRun(t *testing.T) {
 	removeOldVersions(program)
 	if n := files(); n != 1 {
 		t.Errorf("%d files are left after the old versions closed", n)
+	}
+}
+
+func TestOldCloudflared(t *testing.T) {
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	for answer, want := range map[string]string{
+		"cloudflared version 2026.12.2 (built 2026-12-17T05:15 UTC)\n": "",
+		"cloudflared version 2025.12.0 (built 2025-12-01)":             "", // may be less than a year old
+		"cloudflared version 2025.11.1 (built 2025-11-07)":             "2025.11.1",
+		"cloudflared version 2024.2.1":                                 "2024.2.1",
+		"cloudflared version DEV (built unknown)":                      "",
+		"something else 2020.1.1":                                      "",
+		"":                                                             "",
+	} {
+		if got := oldCloudflared(answer, now); got != want {
+			t.Errorf("%q: got %q, want %q", answer, got, want)
+		}
+	}
+}
+
+func TestAnnounceOldCloudflared(t *testing.T) {
+	log := logged(t)
+	installFakeCloudflared(t)
+	t.Setenv("GEMINIPC_FAKE_CLOUDFLARED", time.Now().Format("2006.1")+".0")
+	announceOldCloudflared()
+	if got := log(); got != "" {
+		t.Errorf("a new version gave %q", got)
+	}
+	t.Setenv("GEMINIPC_FAKE_CLOUDFLARED", "2024.2.1 (built 2024-02-20)")
+	announceOldCloudflared()
+	if got := log(); !strings.Contains(got, "cloudflared 2024.2.1 is over a year old") || !strings.Contains(got, "the way you installed it") {
+		t.Errorf("got %q", got)
 	}
 }

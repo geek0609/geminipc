@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -8,8 +9,11 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,6 +57,43 @@ func announceUpdate() {
 	if v, err := latestVersion(); err == nil && semver.Compare(v, version) > 0 {
 		logf("geminipc %s is available (you have %s). To install it, run: geminipc update", v, version)
 	}
+}
+
+// announceOldCloudflared is needed because nothing updates cloudflared by itself: geminipc starts it with --no-autoupdate.
+func announceOldCloudflared() {
+	program, err := exec.LookPath("cloudflared")
+	if err != nil {
+		return // connecting says so
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	answer, err := exec.CommandContext(ctx, program, "--version").Output()
+	if err != nil {
+		return
+	}
+	if v := oldCloudflared(string(answer), time.Now()); v != "" {
+		how := "use the way you installed it"
+		if self, err := programFile(); err == nil && filepath.Dir(self) == filepath.Dir(program) {
+			how = "run the install command from the README again"
+		}
+		logf("cloudflared %s is over a year old, and Cloudflare no longer supports it. To update %s, %s", v, program, how)
+	}
+}
+
+var cloudflaredVersion = regexp.MustCompile(`^cloudflared version ((20\d\d)\.(\d{1,2})\.\d+)`)
+
+// oldCloudflared returns the version if it is over a year old. Cloudflare names versions after the year and month.
+func oldCloudflared(answer string, now time.Time) string {
+	m := cloudflaredVersion.FindStringSubmatch(answer)
+	if m == nil {
+		return ""
+	}
+	year, _ := strconv.Atoi(m[2])
+	month, _ := strconv.Atoi(m[3])
+	if end := time.Date(year+1, time.Month(month)+1, 1, 0, 0, 0, 0, time.UTC); now.Before(end) {
+		return ""
+	}
+	return m[1]
 }
 
 func update() error {

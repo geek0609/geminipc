@@ -23,7 +23,7 @@ curl -fsSL https://raw.githubusercontent.com/geek0609/geminipc/main/install.sh |
 
 The installers and `geminipc update` check the download against the checksum published with the release. The installers also install [cloudflared](https://github.com/cloudflare/cloudflared), which tunnels your computer to Gemini, if you don't have it, and check it against the checksum that GitHub shows for it. GitHub limits these requests. If it doesn't give the checksum, the installer says so and installs cloudflared unchecked, or keeps the copy you have.
 
-`geminipc update` doesn't update cloudflared. To update both, run the install command again. It leaves a cloudflared that you installed in another way alone.
+`geminipc update` doesn't update cloudflared. To update both, run the install command again. It leaves a cloudflared that you installed in another way alone. The geminipc window says so when your cloudflared is over a year old.
 
 ## Set up
 
