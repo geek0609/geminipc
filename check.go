@@ -30,7 +30,7 @@ var risks = []struct {
 	ask     *regexp.Regexp // with askInWindow on, the ones that match this as well wait for a key
 }{
 	{"deletes files for good (trash_file can be undone)", risk(atStart + `(?:rm|rmdir|rd|del|erase|ri|unlink|shred|remove-item|clear-content)(?:\.exe)?(?:[\s/]|$)|\bfind\s[^\n;|]*\s-delete\b|\brsync\s[^\n;|]*--delete|\brobocopy\s[^\n;|]*/(?:mir|purge)\b|\[(?:system\.)?io\.(?:file|directory)\]::delete`), wholeFolders},
-	{"erases or changes a disk", risk(atStart + `(?:mkfs\S*|diskpart|fdisk|parted|wipefs|format-volume|clear-disk|initialize-disk|remove-partition|format(?:\.com)?\s+[a-z]:|dd\s[^\n;|]*\bof=|(?:shred|blkdiscard)\s[^\n;|]*/dev/r?(?:sd|hd|vd|nvme|mmcblk|disk)|diskutil\s+(?:erase|partition|secureerase|zerodisk|reformat|apfs\s+(?:delete|erase)))|(?:>|\btee\s[^\n;|]*)\s*/dev/r?(?:sd|hd|vd|nvme|mmcblk|disk)`), regexp.MustCompile("")},
+	{"erases or changes a disk", risk(atStart + `(?:mkfs\S*|diskpart|fdisk|parted|wipefs|format-volume|clear-disk|initialize-disk|remove-partition|format(?:\.com)?\s+[a-z]:|dd\s[^\n;|]*\bof=|(?:shred|blkdiscard)\s(?:[^\n;|&]*[\s"'])?/dev/r?(?:sd|hd|vd|nvme|mmcblk|disk)|diskutil\s+(?:erase|partition|secureerase|zerodisk|reformat|apfs\s+(?:delete|erase)))|(?:>|\btee\s[^\n;|]*)\s*/dev/r?(?:sd|hd|vd|nvme|mmcblk|disk)`), regexp.MustCompile("")},
 	{"discards git work or rewrites history", risk(`\bgit\s[^\n;&|]*(?:\breset\s[^\n;&|]*--hard|\bclean\s[^\n;&|]*(?:-[a-z]*f|--force)|\bcheckout\s(?:[^\n;&|]*\s)?--(?:\s|$)|\bstash\s+(?:drop|clear)\b|\bbranch\s[^\n;&|]*(?-i:-D)\b|\bpush\b[^\n;&|]*(?:--force|--mirror|--delete|\s-f\b|\s\+))`), nil},
 	{"runs code straight from the internet or hidden code", risk(`\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n;]*\|\s*(?:sudo\s+)?(?:(?:ba|z|da)?sh|python3?|node|perl)\b|\b(?:iex|invoke-expression)\b|\bbase64\s[^\n;]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\b(?:powershell|pwsh)(?:\.exe)?\s[^\n;|]*-e(?:c|nc\w*)?\s`), nil},
 	{"restarts the computer or changes system settings", risk(atStart + `(?:shutdown|reboot|poweroff|halt|restart-computer|stop-computer|bcdedit|vssadmin\s+delete|reg(?:\.exe)?\s+(?:delete|import)|netsh\s+advfirewall|ufw\s+disable|set-mppreference)(?:\.exe)?(?:\s|$)`), nil},
@@ -45,6 +45,9 @@ const args = "(?:[\\\\\x60]\\r?\\n|[^\\n;|&])*"
 // pipes skips the rest of a pipeline. In PowerShell it can go on in the line after a |
 const pipes = `(?:[^\n;]|\|[^\S\n]*\n)*`
 
+// xargs runs the command after it. It lists the options with a value, or grep in xargs -0 grep rm would pass for one.
+const xargs = `(?:(?:sudo|doas)\s+(?:-u\s+\S+\s+|-\S+\s+)*)?xargs(?:\s+(?:-(?-i:[0-9a-zA-Z]*[adEILnPsJRS])|--(?:arg-file|delimiter|max-(?:args|chars|lines|procs)))\s+[^\s-]\S*|\s+-\S+)*(?:\s+(?:sudo|doas|command|nice|busybox))*`
+
 // wholeFolders matches deletes that go into folders. It has to stay narrower than the pattern beside it.
 // PowerShell also takes the start of -Recurse, longer dashes and a value such as -Recurse:$true.
 var wholeFolders = risk(
@@ -53,8 +56,9 @@ var wholeFolders = risk(
 		`|(?:\s|/[a-z])/s(?:[\s"'/);|&]|$))` +
 		`|` + atStart + `(?:rmdir|rd|del|erase)(?:/[a-z])*/s(?:[\s"'/);|&]|$)` +
 		`|\bfind\s[^\n;|]*\s-(?:delete\b|(?:exec|ok)(?:dir)?\s+(?:\S*/)?rm\s)` +
-		`|\b(?:get-childitem|gci|dir|ls)(?:\s` + args + `)?\s[-–—―]r(?:e(?:c(?:u(?:r(?:se?)?)?)?)?)?(?::[^\s;|]+)?(?:\s` + pipes + `)?\|\s*(?:` + pipes + `(?:[^\S\n]|[|{(]\s*))?(?:rm|rmdir|rd|del|erase|ri|remove-item)\b` +
-		`|\bfind\s[^\n;]*\|\s*(?:` + wrapped + `\s+)+(?:\S*/)?rm(?:\s|$)` +
+		`|\b(?:get-childitem|gci|dir|ls)(?:\s` + args + `)?\s[-–—―]r(?:e(?:c(?:u(?:r(?:se?)?)?)?)?)?(?:\s[^\n;]*\|(?:[^\n;]*(?:[^\S\n]|[|{(]))?|` + // on one line, any word can come before it, such as xargs
+		`(?::(?:[^$\s;|]|\$[^f\s;|])[^\s;|]*)?(?:\s` + pipes + `)?\|\s*(?:` + pipes + `[|{(]\s*)?)(?:rm|rmdir|rd|del|erase|ri|remove-item)\b` +
+		`|\bfind\s[^\n;]*\|\s*` + xargs + `\s+(?:\S*/)?rm(?:\s|$)` +
 		`|\brsync\s[^\n;|]*--delete|\brobocopy\s[^\n;|]*/(?:mir|purge)\b|\[(?:system\.)?io\.directory\]::delete`)
 
 // mustAsk reports whether a risky command is one of the riskiest.
