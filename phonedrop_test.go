@@ -1,7 +1,12 @@
 package main
 
 import (
+	"context"
+	"math/rand/v2"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -102,5 +107,102 @@ func TestNewQuestionReplacesALateAnswer(t *testing.T) {
 	}
 	if c.hasGrant("key") {
 		t.Error("the earlier answer counts for one more run")
+	}
+}
+
+// Whatever the order of dropped requests, repeated calls, answers, expiry, pausing and read-only,
+// each time that the user allows something it runs at most once, and nothing else does.
+func TestApprovalsInAnyOrder(t *testing.T) {
+	setWaits(t, 30*time.Millisecond, 0, 30*time.Second)
+	s, _, sent := withPhone(t)
+	go func() { // or the notifications wait for each other
+		for range sent {
+		}
+	}()
+	c := s.cockpit
+	keys := []string{"rm -r a", "rm -r b"}
+	var allowed, ran [2]atomic.Int64
+	var ids sync.Map // by question ID, which command it is about
+	folder := t.TempDir()
+	stop := time.Now().Add(time.Second)
+	var all sync.WaitGroup
+	loop := func(step func()) {
+		all.Go(func() {
+			for time.Now().Before(stop) {
+				step()
+				time.Sleep(time.Duration(rand.IntN(5)) * time.Millisecond)
+			}
+		})
+	}
+	open := func() (q *question) { // a random one, and remembers the IDs
+		c.logMu.Lock()
+		defer c.logMu.Unlock()
+		for _, q := range c.questions {
+			ids.Store(q.id, slices.IndexFunc(keys, func(k string) bool { return q.key == questionKey(askCommand, k, folder) }))
+		}
+		if len(c.questions) == 0 {
+			return nil
+		}
+		return c.questions[rand.IntN(len(c.questions))]
+	}
+	for range 6 {
+		loop(func() {
+			i := rand.IntN(len(keys))
+			ctx, cancel := context.WithTimeout(t.Context(), time.Duration(rand.IntN(60))*time.Millisecond)
+			defer cancel()
+			if _, err := s.askUser(askCommand, keys[i], folder, &callMeta{ctx: ctx, began: time.Now()}); err == nil {
+				ran[i].Add(1)
+			}
+		})
+	}
+	loop(func() { // the window
+		q := open()
+		if q == nil {
+			return
+		}
+		which, _ := ids.Load(q.id)
+		allow := rand.IntN(3) > 0
+		if allow {
+			allowed[which.(int)].Add(1) // before, because it runs at once
+		}
+		var answer error
+		if !allow {
+			answer = errAskRefused
+		}
+		c.logMu.Lock()
+		settled := c.settle(q, answer)
+		c.logMu.Unlock()
+		if allow && !settled {
+			allowed[which.(int)].Add(-1)
+		}
+	})
+	for range 2 {
+		loop(func() { // the phone, also for questions that ended
+			open()
+			ids.Range(func(id, which any) bool {
+				if rand.IntN(4) > 0 {
+					return true
+				}
+				allowed[which.(int)].Add(1)
+				if found, _ := c.answerFromPhone(id.(string), true); !found {
+					allowed[which.(int)].Add(-1)
+				}
+				return rand.IntN(8) > 0
+			})
+		})
+	}
+	loop(func() {
+		if rand.IntN(100) == 0 {
+			key := []string{"p", "r"}[rand.IntN(2)]
+			press(s, key+key)
+		}
+	})
+	all.Wait()
+	for i := range keys {
+		a, r := allowed[i].Load(), ran[i].Load()
+		t.Logf("%s: allowed %d times, ran %d times", keys[i], a, r)
+		if r > a || r == 0 {
+			t.Errorf("%s was allowed %d times and ran %d times", keys[i], a, r)
+		}
 	}
 }
