@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -230,6 +231,10 @@ func TestMCPResultText(t *testing.T) {
 		"secret in many parts":      {`{"content":[` + text("x hunt") + `,` + text("er2hu") + `,` + text("") + `,` + text("nter2") + `,` + text("y") + `]}`, "x " + redactPlaceholder + "\ny", 0},
 		"secret around an image":    {`{"content":[` + text("hunter2") + `,` + image + `,` + text("hunter2") + `]}`, redactPlaceholder + "\n" + attached, 1},
 		"secret once joined":        {`{"content":[` + text("first line") + `,` + text("second line") + `]}`, redactPlaceholder, 0},
+		"content is a text":         {`{"content":"a hunter2hunter2"}`, "a " + redactPlaceholder, 0},
+		"content is one block":      {`{"content":` + text("a") + `}`, "a", 0},
+		"content isn't blocks":      {`{"content":[null,"a",{"x":1},["hunter2hunter2"]]}`, "null\na\n[\"" + redactPlaceholder + "\"]", 1},
+		"two secrets in a row":      {`{"content":[` + text("hunter2") + `,` + text("hunter2hunter2") + `,` + text("hunter2") + `]}`, redactPlaceholder + redactPlaceholder, 0},
 		"structured secret":         {`{"structuredContent":{"a":"hunter2hunter2"}}`, `{"a":"` + redactPlaceholder + `"}`, 0},
 	} {
 		for _, isError := range []bool{false, true} {
@@ -380,5 +385,33 @@ func TestMCPToolWithoutSchema(t *testing.T) {
 	got := rpc(t, s, "tools/list", object{})
 	if strings.Contains(got, `chema":null`) || strings.Contains(got, "$ref") || strings.Count(got, `"inputSchema":{"type":"object"}`) != 2 || strings.Count(got, `"outputSchema":{"type":"object"}`) != 1 {
 		t.Errorf("got %s", got[strings.LastIndex(got, "recent_activity"):])
+	}
+}
+
+// Joining many short texts has to stay fast, also with long secrets that nearly match.
+func TestMCPManyTexts(t *testing.T) {
+	var values []string
+	for i := range 30 {
+		values = append(values, strings.Repeat("a", 3000)+fmt.Sprint(i))
+	}
+	texts := slices.Repeat([]string{"a"}, 100000)
+	began := time.Now()
+	got := joinTexts(texts, secretSet{values: values})
+	if took := time.Since(began); took > 10*time.Second || len(got) != 2*len(texts)-1 { // it took over 30 seconds
+		t.Errorf("%d bytes after %s", len(got), took)
+	}
+}
+
+// Schemas can be long, so ten of them may not fill the chat.
+func TestFindMCPToolsIsShort(t *testing.T) {
+	schema := fmt.Sprintf(`{"type":"object","description":"%s"}`, strings.Repeat("d", shortenLimit/2))
+	var tools []string
+	for i := range 6 {
+		tools = append(tools, fmt.Sprintf(`{"name":"t%d","inputSchema":%s}`, i, schema))
+	}
+	s := startWebMCP(t, &webMCP{tools: "[" + strings.Join(tools, ",") + "]"})
+	got, err := s.findMCPTools(json.RawMessage(`{"query":"web"}`))
+	if err != nil || len(got) > 2*shortenLimit || !strings.Contains(got, "mcp_web_t1 ") || !strings.HasSuffix(got, "of 6 matches; narrow query or server]") {
+		t.Errorf("%d bytes, %v: %s", len(got), err, got[max(0, len(got)-100):])
 	}
 }

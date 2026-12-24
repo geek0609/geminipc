@@ -734,12 +734,20 @@ func (t mcpTool) call(args json.RawMessage, wait time.Duration) any {
 func joinMCPText(result object, secrets secretSet, scrub func(any) any) {
 	blocks, ok := result["content"].([]any)
 	if !ok && result["content"] != nil {
-		return
+		blocks = []any{result["content"]}
 	}
 	var texts []string
 	images, others := 0, []any{}
 	for _, block := range blocks {
-		b, _ := block.(object)
+		b, ok := block.(object)
+		if !ok { // not allowed in MCP. As text, it can't keep a note of the user from being added
+			text, ok := block.(string)
+			if !ok {
+				text = jsonText(scrub(block))
+			}
+			texts = append(texts, text)
+			continue
+		}
 		if text, ok := b["text"].(string); ok && b["type"] == "text" {
 			texts = append(texts, text)
 			continue
@@ -751,11 +759,7 @@ func joinMCPText(result object, secrets secretSet, scrub func(any) any) {
 	}
 	text := joinTexts(texts, secrets)
 	if data := result["structuredContent"]; data != nil && strings.TrimSpace(text) == "" {
-		var out strings.Builder
-		enc := json.NewEncoder(&out)
-		enc.SetEscapeHTML(false)
-		enc.Encode(scrub(data)) // scrubbed first, because JSON may write a secret in another way
-		text = strings.TrimSpace(out.String())
+		text = jsonText(scrub(data)) // scrubbed first, because JSON may write a secret in another way
 	}
 	note := "[1 image is attached, but it may not arrive]"
 	if images > 1 {
@@ -770,20 +774,42 @@ func joinMCPText(result object, secrets secretSet, scrub func(any) any) {
 	result["content"] = others
 }
 
+func jsonText(value any) string {
+	var out strings.Builder
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	enc.Encode(value)
+	return strings.TrimSpace(out.String())
+}
+
 // joinTexts puts each text on a line of its own, unless a secret is split between them. That one is put
 // together, so that it can be hidden.
 func joinTexts(texts []string, secrets secretSet) string {
-	all, at := strings.Join(texts, ""), 0
+	all := strings.Join(texts, "")
+	starts, at := make([]int, len(texts)), 0
+	for i, text := range texts {
+		starts[i], at = at, at+len(text)
+	}
+	inSecret := make([]bool, len(texts)) // whether one goes on from the text before
+	for _, v := range secrets.values {
+		next := 0
+		for from := 0; next < len(starts); from++ {
+			found := strings.Index(all[from:], v)
+			if found < 0 {
+				break
+			}
+			from += found
+			for ; next < len(starts) && starts[next] < from+len(v); next++ {
+				inSecret[next] = inSecret[next] || starts[next] > from
+			}
+		}
+	}
 	var out strings.Builder
 	for i, text := range texts {
-		inSecret := slices.ContainsFunc(secrets.values, func(v string) bool {
-			return strings.Contains(all[max(at-len(v)+1, 0):min(at+len(v)-1, len(all))], v)
-		})
-		if i > 0 && text != "" && at > 0 && all[at-1] != '\n' && !inSecret {
+		if at := starts[i]; text != "" && at > 0 && all[at-1] != '\n' && !inSecret[i] {
 			out.WriteByte('\n')
 		}
 		out.WriteString(text)
-		at += len(text)
 	}
 	return out.String()
 }
@@ -913,6 +939,10 @@ func (s *server) findMCPTools(rawArgs json.RawMessage) (string, error) {
 	}
 	limit := min(len(hits), mcpSearchMaxHits)
 	for i := 0; i < limit; i++ {
+		if out.Len() > shortenLimit { // schemas can be long
+			limit = i
+			break
+		}
 		h := hits[i]
 		schemaBytes, _ := json.Marshal(h.tool.about["inputSchema"])
 		desc := truncateRunes(strings.ReplaceAll(h.desc, "\n", " "), 200)
