@@ -482,7 +482,7 @@ func tunnel(set *settings, connected func(base string)) error {
 			return errors.New("the tunnel did not start. Check the internet connection, or " + conn.tryAgain + "\n" + output)
 		}
 
-		if !since.IsZero() && time.Since(since) >= reconnectMax {
+		if !since.IsZero() && elapsed(since) >= reconnectMax {
 			delay = reconnectMin // it had been working, so this is a new problem
 		}
 		for {
@@ -497,7 +497,7 @@ func tunnel(set *settings, connected func(base string)) error {
 			next, err := conn.prepare(recover)
 			var refused relayError
 			isRefusal := errors.As(err, &refused) && (refused.Status == 401 || refused.Status == 403)
-			if online && !recover && isRefusal && !refused.fromRelay() {
+			if online && !recover && isRefusal && !refused.fromRelay() && set.Address != "" && set.TunnelToken != "" {
 				logf("%v. Trying the saved tunnel...", err)
 				next, err = tunnelPlan{hostname: set.Address, token: set.TunnelToken}, nil
 			}

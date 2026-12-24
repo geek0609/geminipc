@@ -624,12 +624,19 @@ func mcpFilterError() object {
 func (s *server) finishMCPResult(res any) any { return s.filterMCPResult(res, true) }
 func (s *server) redactMCPResult(res any) any { return s.filterMCPResult(res, false) }
 
+const linkFor = 15 * time.Minute
+
 // A link lets one file or folder ZIP be downloaded or uploaded for 15 minutes, without signing in.
 type link struct {
 	Path   string
 	Method string
 	Until  int64
 	Kind   string `json:",omitempty"` // "" = file, "zip" = directory archive
+
+	// The same limit on the steady clock, see clocks: which run of geminipc made the link, and the seconds since its start.
+	// After a restart only Until is left.
+	Run     int64
+	UntilUp int64
 }
 
 func (s *server) newLink(path, method string) string {
@@ -637,7 +644,8 @@ func (s *server) newLink(path, method string) string {
 }
 
 func (s *server) newLinkWithKind(path, method, kind string) string {
-	data, _ := json.Marshal(link{Path: path, Method: method, Until: time.Now().Add(15 * time.Minute).Unix(), Kind: kind})
+	until := time.Now().Add(linkFor)
+	data, _ := json.Marshal(link{Path: path, Method: method, Until: until.Unix(), Kind: kind, Run: s.started.UnixNano(), UntilUp: int64(until.Sub(s.started) / time.Second)})
 	text := base64.RawURLEncoding.EncodeToString(data)
 	name := filepath.Base(path)
 	if kind == "zip" {
@@ -659,12 +667,17 @@ func safeZipName(base string) string {
 	return clean
 }
 
+func (s *server) linkExpired(l link) bool {
+	steady, wall := clocks()
+	return wall.Unix() >= l.Until || l.Run == s.started.UnixNano() && int64(steady.Sub(s.started)/time.Second) >= l.UntilUp
+}
+
 // parseLink verifies the signed link token, method, and expiry.
 func (s *server) parseLink(w http.ResponseWriter, r *http.Request, method string) (link, bool) {
 	text, signature, _ := strings.Cut(r.PathValue("data"), ".")
 	data, _ := base64.RawURLEncoding.DecodeString(text)
 	var l link
-	if !same(signature, s.sign("link "+text)) || json.Unmarshal(data, &l) != nil || l.Method != method || l.Until < time.Now().Unix() {
+	if !same(signature, s.sign("link "+text)) || json.Unmarshal(data, &l) != nil || l.Method != method || s.linkExpired(l) {
 		http.Error(w, "This link has expired or is for another use. Get a new one with download_link or upload_link.", 403)
 		return link{}, false
 	}

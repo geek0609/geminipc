@@ -273,7 +273,7 @@ func (s *settings) signIn(relay string) error {
 
 	deadline := time.Now().Add(time.Duration(started.ExpiresIn) * time.Second)
 	wait := time.Duration(started.PollInterval) * time.Second
-	for time.Now().Before(deadline) {
+	for !passed(deadline) {
 		sleepPoll(wait)
 		var polled struct {
 			Status      string `json:"status"`
@@ -552,7 +552,7 @@ func deleteAccount(input io.Reader) error {
 		switch {
 		case !errors.As(err, &re):
 			return fmt.Errorf("could not confirm the deletion: %w. Run geminipc delete-account again. If it then says you are signed out, the deletion went through", err)
-		case re.Status == 401:
+		case re.Status == 401 && re.fromRelay():
 			return errors.New("the sign-in server no longer knows this sign-in. The account may already be deleted. To check, run geminipc login and then geminipc delete-account")
 		case re.Status == 404:
 			return errors.New("this sign-in server can't delete accounts yet. Its website says how to ask for it")
