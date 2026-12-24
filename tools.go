@@ -332,6 +332,9 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				if err != nil {
 					return "", err
 				}
+				if err := s.scrubber.checkSaved(func() string { return currentText(target, pol) }, a.Content); err != nil {
+					return "", err
+				}
 				if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 					return "", err
 				}
@@ -371,7 +374,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				if a.Path, err = pol.writeTarget(path); err != nil {
 					return "", err
 				}
-				if _, err := editFileWithUndo(a, s.undo, meta); err != nil {
+				if _, err := editFileWithUndo(a, s.undo, s.scrubber, meta); err != nil {
 					return "", err
 				}
 				return savedIn(path, a.Path), nil
@@ -439,11 +442,26 @@ func applyEdits(content string, edits []textEdit, multi bool) (string, error) {
 	return content, nil
 }
 
-func editFile(a arguments) (string, error) {
-	return editFileWithUndo(a, nil, nil)
+// currentText gives the text of a file, or "" if there is none that can be read.
+func currentText(path string, pol *pathPolicy) string {
+	file, _, err := openChecked(path, pol.matcher().check)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	r, _, err := textReader(file)
+	if err != nil {
+		return ""
+	}
+	text, _ := io.ReadAll(io.LimitReader(r, maxRead))
+	return string(text)
 }
 
-func editFileWithUndo(a arguments, undo *undoTape, meta *callMeta) (string, error) {
+func editFile(a arguments) (string, error) {
+	return editFileWithUndo(a, nil, nil, nil)
+}
+
+func editFileWithUndo(a arguments, undo *undoTape, scrubber *secretScrubber, meta *callMeta) (string, error) {
 	multi := len(a.Edits) > 0
 	edits := a.Edits
 	if !multi {
@@ -463,7 +481,13 @@ func editFileWithUndo(a arguments, undo *undoTape, meta *callMeta) (string, erro
 	if err != nil {
 		return "", err
 	}
-	updated, err := changeText(data, func(text string) (string, error) { return applyEdits(text, edits, multi) })
+	updated, err := changeText(data, func(text string) (string, error) {
+		changed, err := applyEdits(text, edits, multi)
+		if err != nil {
+			return "", err
+		}
+		return changed, scrubber.checkSaved(func() string { return text }, changed)
+	})
 	if err != nil {
 		return "", err
 	}

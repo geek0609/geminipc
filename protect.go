@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -445,19 +446,25 @@ type secretScrubber struct {
 	static  []string
 	dynamic []string // kept for session so late output from running jobs stays redacted
 	known   secretSet
+	hid     atomic.Bool
 }
 
 // secretSet is what the scrubber hid at one moment. It never changes, so it needs no lock.
 type secretSet struct {
 	values   []string // longest first
 	replacer *strings.Replacer
+	hid      *atomic.Bool // whether anything was hidden since the start
 }
 
 func (set secretSet) redact(s string) string {
 	if set.replacer == nil || s == "" {
 		return s
 	}
-	return set.replacer.Replace(s)
+	clean := set.replacer.Replace(s)
+	if clean != s {
+		set.hid.Store(true)
+	}
+	return clean
 }
 
 func (set secretSet) longest() int {
@@ -536,7 +543,7 @@ func (sc *secretScrubber) rebuildLocked() {
 	for _, v := range all {
 		pairs = append(pairs, v, redactPlaceholder)
 	}
-	sc.known = secretSet{all, strings.NewReplacer(pairs...)}
+	sc.known = secretSet{all, strings.NewReplacer(pairs...), &sc.hid}
 }
 
 func (sc *secretScrubber) snapshot() secretSet {
@@ -566,38 +573,13 @@ func (sc *secretScrubber) redact(s string) string {
 	return sc.snapshot().redact(s)
 }
 
-var secretKeySubstrings = []string{
-	"TOKEN", "SECRET", "KEY", "PASS", "PWD", "AUTH", "CRED",
-	"COOKIE", "PRIVATE", "BEARER", "PAT", "JWT", "API_KEY", "APIKEY",
-}
-
-func isSecretKeyName(k string) bool {
-	up := strings.ToUpper(k)
-	for _, sub := range secretKeySubstrings {
-		if strings.Contains(up, sub) {
-			return true
-		}
+// checkSaved refuses text in which Gemini saw the placeholder instead of a secret, because saving it
+// would destroy the secret. A file that has the placeholder itself can still be changed.
+func (sc *secretScrubber) checkSaved(before func() string, after string) error {
+	if sc == nil || !sc.hid.Load() || !strings.Contains(after, redactPlaceholder) || strings.Contains(before(), redactPlaceholder) {
+		return nil
 	}
-	return false
-}
-
-func isLikelySecretEnv(k, expanded string) bool {
-	if len(expanded) < 8 {
-		return false
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" && expanded == home {
-		return false
-	}
-	if cwd, err := os.Getwd(); err == nil && cwd != "" && expanded == cwd {
-		return false
-	}
-	if pathEnv := os.Getenv("PATH"); pathEnv != "" && expanded == pathEnv {
-		return false
-	}
-	if isSecretKeyName(k) {
-		return true
-	}
-	return len(expanded) >= 20 && !strings.ContainsAny(expanded, " \t\r\n/\\")
+	return errors.New("nothing was saved, because the text contains " + redactPlaceholder + ". geminipc shows you that instead of a secret, and saving it would replace the real secret. Leave it out, or use edit_file to change only the parts around it")
 }
 
 // collectSettingsSecrets extracts every secret worth redacting from settings and derived HMAC values.
@@ -623,31 +605,15 @@ func collectSettingsSecrets(set settings, clientSecret, refreshToken string) []s
 			secrets = append(secrets, c.Token)
 		}
 	}
-	addAuthValue := func(k, v string) {
-		expanded := os.ExpandEnv(v)
-		if isLikelySecretEnv(k, expanded) {
-			secrets = append(secrets, expanded)
-		}
-		// Headers like "Authorization: Bearer <token>" must also redact the bare <token>.
-		if scheme, rest, ok := strings.Cut(strings.TrimSpace(expanded), " "); ok {
-			switch strings.ToLower(scheme) {
-			case "bearer", "basic", "token":
-				tok := strings.TrimSpace(rest)
-				if len(tok) >= 8 {
-					secrets = append(secrets, tok)
-				}
-			}
-		}
-	}
 	if set.Phone != nil && len(set.Phone.Push) >= 8 {
 		secrets = append(secrets, set.Phone.Push)
 	}
 	for _, srv := range set.MCPServers {
 		for k, v := range srv.Env {
-			addAuthValue(k, v)
+			secrets = append(secrets, secretsIn(k, os.ExpandEnv(v))...)
 		}
 		for k, v := range srv.Headers {
-			addAuthValue(k, v)
+			secrets = append(secrets, secretsIn(k, os.ExpandEnv(v))...)
 		}
 	}
 	return secrets
