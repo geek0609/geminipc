@@ -169,6 +169,8 @@ func (c *cockpitState) takeNoteFor() (note string, putBack func()) {
 		c.noteMu.Unlock()
 		if newest {
 			logf("NOTE not delivered, because the connection dropped. It goes with the next tool call")
+		} else {
+			logf("NOTE not delivered, because the connection dropped. It is not sent again, because you wrote a newer one")
 		}
 	}
 }

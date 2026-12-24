@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -59,7 +61,55 @@ func TestNoteSurvivesADroppedConnection(t *testing.T) {
 			}
 		})
 	}
-	if !strings.Contains(log(), "NOTE not delivered") {
-		t.Error("the window does not say that it will be sent again")
+	for _, line := range []string{"It goes with the next tool call", "because you wrote a newer one"} {
+		if !strings.Contains(log(), line) {
+			t.Errorf("the window does not say: %s", line)
+		}
+	}
+}
+
+func TestNoteWithAResultWithoutContent(t *testing.T) {
+	res, _ := prependMCPNote(json.RawMessage(`{"structuredContent":{"a":1}}`), "hello").(json.RawMessage)
+	if !strings.Contains(string(res), "Note from user at terminal: hello") || !strings.Contains(string(res), `"a":1`) {
+		t.Errorf("%s", res)
+	}
+}
+
+// With several calls at once and dropped connections, each note arrives once and in order.
+func TestNotesWithSeveralCalls(t *testing.T) {
+	s := startServer(t)
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_jobs","arguments":{}}}`
+	arrived := make(chan string, 1000)
+	call := func(drop bool) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, "POST", "/mcp", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+s.accessToken())
+		w := httptest.NewRecorder()
+		if drop {
+			s.mcp(cancelOnWrite{w, cancel}, req)
+			return
+		}
+		s.mcp(w, req)
+		if _, rest, ok := strings.Cut(w.Body.String(), "Note from user at terminal: "); ok {
+			note, _, _ := strings.Cut(rest, "]")
+			arrived <- note
+		}
+	}
+	for i := range 50 {
+		want := fmt.Sprintf("note %d", i)
+		s.cockpit.setNote(want)
+		var calls sync.WaitGroup
+		for n := range 8 {
+			calls.Go(func() { call(n%2 == 0) })
+		}
+		calls.Wait()
+		call(false) // when each of the others came while a dropped one had the note
+		if len(arrived) != 1 {
+			t.Fatalf("%s arrived %d times", want, len(arrived))
+		}
+		if got := <-arrived; got != want {
+			t.Fatalf("got %s, want %s", got, want)
+		}
 	}
 }

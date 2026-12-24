@@ -524,7 +524,7 @@ func prependMCPNote(res any, note string) any {
 			return res
 		}
 		var content []map[string]json.RawMessage
-		if json.Unmarshal(fields["content"], &content) != nil {
+		if old := fields["content"]; old != nil && json.Unmarshal(old, &content) != nil {
 			return res
 		}
 		if len(content) > 0 {
