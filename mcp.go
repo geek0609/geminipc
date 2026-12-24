@@ -21,7 +21,7 @@ const (
 	mcpCrashWindow    = 60 * time.Second
 	mcpMaxCrashes     = 3
 	mcpBootWait       = 2 * time.Second
-	mcpConnectTimeout = 60 * time.Second
+	mcpConnectTimeout = 60 * time.Second // a first npx run downloads the server
 	mcpSearchMaxHits  = 10
 )
 
@@ -164,7 +164,7 @@ func (m *mcpManager) startAsync(servers map[string]mcpServer) <-chan struct{} {
 }
 
 func (m *mcpManager) bootServer(name string, cfg mcpServer, gen uint64) {
-	tr, tools, err := openMCPTransport(name, cfg)
+	tr, tools, err := openMCPTransport(name, cfg, mcpConnectTimeout)
 	if err != nil {
 		logf("MCP server %s did not start: %v. To try again, restart geminipc or change its settings", name, err)
 		return
@@ -360,11 +360,14 @@ func (h *mcpHandle) recordCrashLocked(dead mcpTransport, now time.Time) {
 }
 
 // acquireTransport returns a live transport, respawning a crashed stdio server up to
-// mcpMaxCrashes times per minute without racing concurrent callers.
-func (h *mcpHandle) acquireTransport() (mcpTransport, error) {
+// mcpMaxCrashes times per minute without racing concurrent callers. It gives up at until.
+func (h *mcpHandle) acquireTransport(until time.Time) (mcpTransport, error) {
 	h.callMu.Lock()
 	for h.respawning {
 		h.callMu.Unlock()
+		if !time.Now().Before(until) {
+			return nil, fmt.Errorf("%s is still starting, so the tool was not called. Try again in a moment", h.name)
+		}
 		time.Sleep(15 * time.Millisecond)
 		h.callMu.Lock()
 	}
@@ -390,7 +393,7 @@ func (h *mcpHandle) acquireTransport() (mcpTransport, error) {
 	h.callMu.Unlock()
 
 	logf("Restarting MCP server %s...", h.name)
-	tr, tools, err := openMCPTransport(h.name, h.cfg)
+	tr, tools, err := openMCPTransport(h.name, h.cfg, min(mcpConnectTimeout, time.Until(until)))
 
 	h.callMu.Lock()
 	h.respawning = false
@@ -428,23 +431,23 @@ func startMCP(servers map[string]mcpServer) map[string]mcpTool {
 	return m.snapshotTools()
 }
 
-func openMCPTransport(name string, m mcpServer) (mcpTransport, []mcpTool, error) {
+func openMCPTransport(name string, m mcpServer, wait time.Duration) (mcpTransport, []mcpTool, error) {
 	if m.isHTTP() {
 		c, err := newHTTPMCPClient(name, m)
 		if err != nil {
 			return nil, nil, err
 		}
-		tools, err := handshakeMCP(name, m, c)
+		tools, err := handshakeMCP(name, m, c, wait)
 		if err != nil {
 			c.close()
 			return nil, nil, err
 		}
 		return c, tools, nil
 	}
-	return openStdioMCP(name, m)
+	return openStdioMCP(name, m, wait)
 }
 
-func openStdioMCP(name string, m mcpServer) (*mcpClient, []mcpTool, error) {
+func openStdioMCP(name string, m mcpServer, wait time.Duration) (*mcpClient, []mcpTool, error) {
 	cmd := exec.Command(m.Command, m.Args...)
 	cmd.Dir = m.Cwd
 	// added to geminipc's own environment, because replacing it would lose PATH
@@ -496,7 +499,7 @@ func openStdioMCP(name string, m mcpServer) (*mcpClient, []mcpTool, error) {
 		close(c.out.done)
 	}()
 
-	tools, err := handshakeMCP(name, m, c)
+	tools, err := handshakeMCP(name, m, c, wait)
 	if err != nil {
 		proc.kill()
 		return nil, nil, err
@@ -508,11 +511,11 @@ func openStdioMCP(name string, m mcpServer) (*mcpClient, []mcpTool, error) {
 	return c, tools, nil
 }
 
-func handshakeMCP(name string, m mcpServer, tr mcpTransport) ([]mcpTool, error) {
-	until := time.Now().Add(mcpConnectTimeout) // a first npx run downloads the server
+func handshakeMCP(name string, m mcpServer, tr mcpTransport, wait time.Duration) ([]mcpTool, error) {
+	until := time.Now().Add(wait)
 	fail := func(err error) ([]mcpTool, error) {
 		if time.Now().After(until) {
-			err = errors.New("it did not finish starting within 60 seconds")
+			err = fmt.Errorf("%s did not finish starting within %.0f seconds", name, wait.Seconds())
 		}
 		return nil, err
 	}
@@ -692,18 +695,23 @@ func (t mcpTool) call(args json.RawMessage, wait time.Duration) any {
 	if len(args) == 0 || string(args) == "null" {
 		args = json.RawMessage("{}")
 	}
+	until := time.Now().Add(wait) // starting the server again counts too
 	var tr mcpTransport
 	var err error
 	if t.handle != nil {
-		tr, err = t.handle.acquireTransport()
+		tr, err = t.handle.acquireTransport(until)
 	} else if t.client != nil {
 		tr = t.client
 	} else {
 		err = errors.New("MCP server is unavailable")
 	}
+	left := time.Until(until)
+	if err == nil && left <= 0 {
+		err = fmt.Errorf("there was no time left, so %s was not called. Try again", t.name)
+	}
 	var raw json.RawMessage
 	if err == nil {
-		raw, err = tr.call("tools/call", object{"name": t.name, "arguments": args}, wait)
+		raw, err = tr.call("tools/call", object{"name": t.name, "arguments": args}, left)
 	}
 	if err != nil && t.handle != nil && tr != nil && !tr.alive() {
 		t.handle.callMu.Lock()

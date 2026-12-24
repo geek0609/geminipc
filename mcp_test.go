@@ -150,3 +150,43 @@ func TestMCPServerThatCannotStart(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 }
+
+// Starting a server again counts toward the wait, for the call that starts it and for others.
+func TestMCPRestartCountsTowardTheWait(t *testing.T) {
+	setWaits(t, askWait, askQuiet, 300*time.Millisecond)
+	f := &webMCP{sessions: true}
+	s := startWebMCP(t, f)
+	f.set(func() { f.session = "restarted" })
+	callTool(t, s, "mcp_web_do", nil)
+	f.set(func() { f.delay = 200 * time.Millisecond }) // two answers to start, one to run the tool
+
+	tool, _ := s.lookupMCPTool("mcp_web_do")
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			began := time.Now()
+			res := tool.call(nil, maxWait)
+			if took := time.Since(began); took > 390*time.Millisecond || !mcpResultIsError(res) {
+				t.Errorf("after %s: %s", took, res)
+			}
+		})
+	}
+	wg.Wait()
+	if _, calls := f.count(); calls != 0 {
+		t.Errorf("the tool ran %d times", calls)
+	}
+	f.set(func() { f.delay = 0 })
+	if got := callTool(t, s, "mcp_web_do", nil); got != "done" {
+		t.Errorf("with a fast start: %q", got)
+	}
+
+	// no time left, such as after a long question
+	_, before := f.count()
+	if res := tool.call(nil, 0); !mcpResultIsError(res) {
+		t.Errorf("with no time: %s", res)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if _, calls := f.count(); calls != before {
+		t.Error("the tool ran with no time left")
+	}
+}
