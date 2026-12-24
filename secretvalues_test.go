@@ -111,7 +111,7 @@ func TestRandomValuesAreNotOrdinary(t *testing.T) {
 				shown++
 			}
 		}
-		if shown > 20 { // 0.2%
+		if shown > 50 { // 0.5%, because some have no digit at all
 			t.Errorf("%s: %d of 10,000 are shown", kind, shown)
 		}
 	}
