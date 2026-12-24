@@ -2,6 +2,8 @@ package main
 
 import (
 	"net/url"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -80,6 +82,14 @@ func TestLimitsWithJumpingClocks(t *testing.T) {
 		}},
 		"secret link": {secretLinkTTL, func(t *testing.T, s *server) func() bool {
 			link := extractSecretURL(t, callTool(t, s, "request_secret", object{"env_var": "MY_SECRET", "reason": "test"}))
+			return func() bool { resp, _ := send(t, "GET", link, ""); return resp.StatusCode == 200 }
+		}},
+		"download link": {linkFor, func(t *testing.T, s *server) func() bool {
+			file := filepath.Join(t.TempDir(), "a.txt")
+			if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			link := s.newLink(file, "GET")
 			return func() bool { resp, _ := send(t, "GET", link, ""); return resp.StatusCode == 200 }
 		}},
 		"late question": {lateFor, func(t *testing.T, s *server) func() bool {
