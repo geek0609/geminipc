@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -332,8 +333,10 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				if err != nil {
 					return "", err
 				}
-				if err := s.scrubber.checkSaved(func() string { return currentText(target, pol) }, a.Content); err != nil {
-					return "", err
+				if s.scrubber.sawHidden(a.Content) {
+					if a.Content, err = s.scrubber.putBack(currentText(target, pol), a.Content); err != nil {
+						return "", err
+					}
 				}
 				if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 					return "", err
@@ -482,11 +485,15 @@ func editFileWithUndo(a arguments, undo *undoTape, scrubber *secretScrubber, met
 		return "", err
 	}
 	updated, err := changeText(data, func(text string) (string, error) {
-		changed, err := applyEdits(text, edits, multi)
+		if !slices.ContainsFunc(edits, func(e textEdit) bool { return scrubber.sawHidden(e.OldText + "\n" + e.NewText) }) || strings.Contains(text, redactPlaceholder) {
+			return applyEdits(text, edits, multi)
+		}
+		// Gemini copied old_text from what it saw
+		changed, err := applyEdits(scrubber.redact(text), edits, multi)
 		if err != nil {
 			return "", err
 		}
-		return changed, scrubber.checkSaved(func() string { return text }, changed)
+		return scrubber.putBack(text, changed)
 	})
 	if err != nil {
 		return "", err

@@ -528,7 +528,7 @@ func (set secretSet) redact(s string) string {
 		return s
 	}
 	clean := set.replacer.Replace(s)
-	if clean != s {
+	if clean != s && set.hid != nil {
 		set.hid.Store(true)
 	}
 	return clean
@@ -640,13 +640,11 @@ func (sc *secretScrubber) redact(s string) string {
 	return sc.snapshot().redact(s)
 }
 
-// checkSaved refuses text in which Gemini saw the placeholder instead of a secret, because saving it
-// would destroy the secret. A file that has the placeholder itself can still be changed.
-func (sc *secretScrubber) checkSaved(before func() string, after string) error {
-	if sc == nil || !sc.hid.Load() || !strings.Contains(after, redactPlaceholder) || strings.Contains(before(), redactPlaceholder) {
-		return nil
-	}
-	return errors.New("nothing was saved, because the text contains " + redactPlaceholder + ". geminipc shows you that instead of a secret, and saving it would replace the real secret. Leave it out, or use edit_file to change only the parts around it")
+// redactForLog doesn't count as hiding something from Gemini.
+func (sc *secretScrubber) redactForLog(s string) string {
+	set := sc.snapshot()
+	set.hid = nil
+	return set.redact(s)
 }
 
 // collectSettingsSecrets extracts every secret worth redacting from settings and derived HMAC values.

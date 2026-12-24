@@ -237,7 +237,7 @@ Add paths to the `denyPaths` array in `~/.geminipc.json` to block more. To let G
 
 Writing and editing through a symlink changes the file it leads to and keeps the link. The rules apply to that file.
 
-Gemini sees `[REDACTED]` instead of the secrets that geminipc knows: its own, those from `request_secret`, and what looks like a secret in the `env` and `headers` of your MCP servers. This is only a precaution, because a command can show a secret in another form. The file tools refuse to save `[REDACTED]` over a real secret.
+Gemini sees `[REDACTED]` instead of the secrets that geminipc knows: its own, those from `request_secret`, and what looks like a secret in the `env` and `headers` of your MCP servers. This is only a precaution, because a command can show a secret in another form. When Gemini saves such a file, geminipc puts the secrets back in their place. If it can't tell where one belongs, it saves nothing and tells Gemini what to do.
 
 **Shell commands and imported tools ignore these restrictions.** They can read anything you can.
 
