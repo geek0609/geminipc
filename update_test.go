@@ -96,6 +96,35 @@ func TestUpdateWhileOlderVersionsRun(t *testing.T) {
 	}
 }
 
+// Whatever fails, the program people have must stay in its place.
+func TestFailedUpdateKeepsProgram(t *testing.T) {
+	folder := t.TempDir()
+	program := filepath.Join(folder, "geminipc.exe")
+	check := func(what string) {
+		t.Helper()
+		if err := replaceProgram(program); err == nil {
+			t.Errorf("%s: no error", what)
+		}
+		if got, _ := os.ReadFile(program); string(got) != "current" {
+			t.Errorf("%s: the program is %q", what, got)
+		}
+	}
+	if err := os.WriteFile(program, []byte("current"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check("the new version is missing")
+
+	if err := os.WriteFile(program+".new", []byte("new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, old := range oldNames(program) { // a folder can't be replaced, like a program that runs on Windows
+		if err := os.MkdirAll(filepath.Join(old, "x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("all names are taken")
+}
+
 func TestOldCloudflared(t *testing.T) {
 	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
 	for answer, want := range map[string]string{
@@ -123,7 +152,32 @@ func TestAnnounceOldCloudflared(t *testing.T) {
 	}
 	t.Setenv("GEMINIPC_FAKE_CLOUDFLARED", "2024.2.1 (built 2024-02-20)")
 	announceOldCloudflared()
-	if got := log(); !strings.Contains(got, "cloudflared 2024.2.1 is over a year old") || !strings.Contains(got, "the way you installed it") {
+	if got := log(); !strings.Contains(got, "cloudflared 2024.2.1 is over a year old") || !strings.Contains(got, "such as winget, Homebrew or apt") {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestOwnCloudflared(t *testing.T) {
+	self, err := programFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ownCloudflared(self) { // any file next to geminipc
+		t.Error("a file next to geminipc is not taken as ours")
+	}
+	other := filepath.Join(t.TempDir(), "cloudflared")
+	if err := os.WriteFile(other, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if ownCloudflared(other) {
+		t.Error("a file in another folder is taken as ours")
+	}
+	link := filepath.Join(filepath.Dir(self), "cloudflared-test-link")
+	if err := os.Symlink(other, link); err != nil {
+		t.Skip("cannot make links:", err)
+	}
+	defer os.Remove(link)
+	if ownCloudflared(link) {
+		t.Error("a link of a package manager is taken as ours")
 	}
 }
