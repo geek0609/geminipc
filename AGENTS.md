@@ -45,6 +45,8 @@ go test ./...     # add -race on Linux or macOS; CI does
 - Do not repeat a tool call after a crash or timeout, because it may already have run.
 - Never hold the locks of two subsystems at once. Copy what you need and unlock. `logMu` is always taken last.
 - Selecting text in the classic Windows console blocks every write to it. After `startWindow`, write only with `writeStdout` or `logf`, which return at once, so that tools never wait for the window.
+- All requests come from cloudflared on this computer, so a stranger can't be told apart from the user before signing in. Keep nothing for such requests and limit their log lines.
+- For anything that ends after some time, use `elapsed` and `passed`. `time.Since` and `time.Now().After` stop counting while macOS or Linux sleeps.
 - `os.Exit` skips `defer`, so the terminal is restored in `stopAll`.
 - Don't make `Get-Content` or Python use UTF-8 by default on Windows. Files in the old encoding would lose text without a warning when a command reads them and writes them back. `TestPowerShellEncodings` has the cases.
 - Commands have no terminal on purpose, so that ones that ask a question fail instead of hanging.

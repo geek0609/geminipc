@@ -84,8 +84,12 @@ type server struct {
 	ignoredPhone *phoneSettings // from the settings file, guarded by phoneFileMu
 	lastActivity atomic.Pointer[time.Time]
 
-	mu    sync.Mutex
-	codes map[string]code
+	started time.Time // only set before serving
+
+	mu            sync.Mutex
+	usedCodes     map[string]time.Time // by code.id, until when it has to be remembered
+	refusalsBegan time.Time
+	refusals      int // logged since then
 }
 
 func newServer(base, key string) *server {
@@ -96,7 +100,8 @@ func newServer(base, key string) *server {
 	s := &server{
 		base:       base,
 		key:        key,
-		codes:      map[string]code{},
+		started:    time.Now(),
+		usedCodes:  map[string]time.Time{},
 		policy:     newPathPolicy(nil, nil),
 		mcpMgr:     newMCPManager(),
 		scrubber:   newSecretScrubber(),

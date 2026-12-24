@@ -107,10 +107,9 @@ func TestSignIn(t *testing.T) {
 		}
 		return f
 	}
-	s.mu.Lock()
-	s.codes["old"] = code{googleRedirect, "", time.Now().Add(-time.Second)}
-	s.mu.Unlock()
-	for _, bad := range []url.Values{form("client_secret", "wrong"), form("client_secret", ""), form("code_verifier", "wrong"), form("code", "wrong"), form("code", "old"),
+	old := startServer(t).newCode(googleRedirect, "") // from before a restart
+	forged := strings.Replace(s.newCode(googleRedirect, ""), ".", "x.", 1)
+	for _, bad := range []url.Values{form("client_secret", "wrong"), form("client_secret", ""), form("code_verifier", "wrong"), form("code", "wrong"), form("code", old), form("code", forged), form("code", "."), form("code", ""),
 		form("redirect_uri", "https://other.example"), {"grant_type": {"refresh_token"}, "refresh_token": {"wrong"}}} {
 		if status, _ := askToken(t, s, bad); status == 200 {
 			t.Errorf("accepted %v", bad)
