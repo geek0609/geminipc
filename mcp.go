@@ -549,16 +549,16 @@ func handshakeMCP(name string, m mcpServer, tr mcpTransport, wait time.Duration)
 			about := object{
 				"name":        full[:min(len(full), 63)],
 				"annotations": object{"readOnlyHint": ro, "destructiveHint": !ro},
+				"inputSchema": toolSchema(t["inputSchema"]),
 			}
 			for key, value := range t {
 				switch key {
 				case "title", "description":
 					about[key] = value
-				case "inputSchema", "outputSchema":
-					var schema map[string]json.RawMessage
-					json.Unmarshal(value, &schema)
-					delete(schema, "$schema") // it costs tokens in every chat, and Gemini does not need it
-					about[key] = schema
+				case "outputSchema":
+					if string(value) != "null" {
+						about[key] = toolSchema(value) // the same rules hold for it
+					}
 				}
 			}
 			tools = append(tools, mcpTool{serverName: name, name: tool, about: about, asks: m.AskInWindow && !ro})

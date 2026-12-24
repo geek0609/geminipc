@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -285,4 +287,84 @@ func resultText(t *testing.T, res any) (string, int) {
 		}
 	}
 	return first, others
+}
+
+func TestMCPSchemaRefs(t *testing.T) {
+	for name, step := range map[string][2]string{
+		"plain":              {fakeSchema, fakeSchema},
+		"null":               {`null`, `{"type":"object"}`},
+		"not an object":      {`true`, `{"type":"object"}`},
+		"no type":            {`{"$schema":"x"}`, `{"type":"object"}`},
+		"definition":         {`{"type":"object","properties":{"a":{"$ref":"#/$defs/A"}},"$defs":{"A":{"type":"string"}}}`, `{"type":"object","properties":{"a":{"type":"string"}}}`},
+		"at the top":         {`{"$ref":"#/definitions/A","definitions":{"A":{"type":"object","required":["x"]}}}`, `{"type":"object","required":["x"]}`},
+		"in lists":           {`{"type":"object","anyOf":[{"$ref":"#/$defs/A"}],"properties":{"l":{"items":{"$ref":"#/$defs/A"}}},"$defs":{"A":{"const":1}}}`, `{"type":"object","anyOf":[{"const":1}],"properties":{"l":{"items":{"const":1}}}}`},
+		"one after another":  {`{"type":"object","not":{"$ref":"#/$defs/A"},"$defs":{"A":{"$ref":"#/$defs/B"},"B":{"type":"null"}}}`, `{"type":"object","not":{"type":"null"}}`},
+		"to a property":      {`{"type":"object","properties":{"a":{"enum":[1]},"b":{"$ref":"#/properties/a"}}}`, `{"type":"object","properties":{"a":{"enum":[1]},"b":{"enum":[1]}}}`},
+		"into a list":        {`{"type":"object","anyOf":[{"enum":[1]},{"$ref":"#/anyOf/0"}]}`, `{"type":"object","anyOf":[{"enum":[1]},{"enum":[1]}]}`},
+		"names with slashes": {`{"type":"object","properties":{"a/b":{"enum":[1]},"m~n":{"enum":[2]},"x":{"$ref":"#/properties/a~1b"},"y":{"$ref":"#/properties/m~0n"}, "z":{"$ref":"#/properties/a%7E1b"}}}`, `{"type":"object","properties":{"a/b":{"enum":[1]},"m~n":{"enum":[2]},"x":{"enum":[1]},"y":{"enum":[2]},"z":{"enum":[1]}}}`},
+		"named like keys":    {`{"type":"object","properties":{"$ref":{"type":"string"},"$defs":{"$ref":"#/properties/$ref"},"definitions":{}}}`, `{"type":"object","properties":{"$ref":{"type":"string"},"$defs":{"type":"string"},"definitions":{}}}`},
+		"in values":          {`{"type":"object","default":{"$ref":"#/x"},"enum":[{"$ref":"#/x","$defs":1}]}`, `{"type":"object","default":{"$ref":"#/x"},"enum":[{"$ref":"#/x","$defs":1}]}`},
+		"with a description": {`{"type":"object","properties":{"a":{"$ref":"#/$defs/A","description":"mine","default":1}},"$defs":{"A":{"type":"string","description":"its"}}}`, `{"type":"object","properties":{"a":{"type":"string","description":"mine","default":1}}}`},
+		"with other rules":   {`{"type":"object","properties":{"a":{"$ref":"#/$defs/A","required":["y"],"title":"t"}},"$defs":{"A":{"type":"object","required":["x"]}}}`, `{"type":"object","properties":{"a":{"allOf":[{"type":"object","required":["x"]}],"required":["y"],"title":"t"}}}`},
+		"with its own allOf": {`{"type":"object","properties":{"a":{"$ref":"#/$defs/A","allOf":[{"minLength":2}]}},"$defs":{"A":{"allOf":[{"maxLength":3}]}}}`, `{"type":"object","properties":{"a":{"allOf":[{"allOf":[{"maxLength":3}]},{"minLength":2}]}}}`},
+		"loop":               {`{"type":"object","properties":{"n":{"$ref":"#/$defs/N"}},"$defs":{"N":{"type":"object","properties":{"next":{"$ref":"#/$defs/N","description":"d"}}}}}`, `{"type":"object","properties":{"n":{"type":"object","properties":{"next":{"type":"object","description":"d"}}}}}`},
+		"loop to the top":    {`{"type":"object","properties":{"a":{"$ref":"#"}}}`, `{"type":"object","properties":{"a":{"type":"object"}}}`},
+		"loop with itself":   {`{"$ref":"#/$defs/A","$defs":{"A":{"$ref":"#/$defs/A"}}}`, `{"type":"object"}`},
+		"missing":            {`{"type":"object","properties":{"a":{"$ref":"#/$defs/A","title":"t"},"b":{"$ref":"#/type/x"},"c":{"$ref":"#/required/7"}},"required":[]}`, `{"type":"object","properties":{"a":{"title":"t"},"b":{},"c":{}},"required":[]}`},
+		"other document":     {`{"type":"object","properties":{"a":{"$ref":"https://example.com/x#/$defs/A"},"b":{"$ref":"other.json"},"c":{"$ref":7}},"$defs":{"A":{"type":"string"}}}`, `{"type":"object","properties":{"a":{},"b":{},"c":{}}}`},
+		"true and false":     {`{"type":"object","properties":{"a":{"$ref":"#/$defs/T"},"b":{"$ref":"#/$defs/F"},"c":true},"$defs":{"T":true,"F":false}}`, `{"type":"object","properties":{"a":{},"b":{"not":{}},"c":true}}`},
+	} {
+		var got, want any
+		data, err := json.Marshal(toolSchema(json.RawMessage(step[0])))
+		if err != nil || json.Unmarshal(data, &got) != nil || json.Unmarshal([]byte(step[1]), &want) != nil {
+			t.Fatalf("%s: %s %v", name, data, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %s, want %s", name, data, step[1])
+		}
+	}
+	if data, _ := json.Marshal(toolSchema(json.RawMessage(fakeSchema))); string(data) != fakeSchema {
+		t.Errorf("a large number was changed: %s", data)
+	}
+}
+
+// Schemas that grow without end are cut, and always in the same way, because Gemini caches them.
+func TestMCPSchemaLimits(t *testing.T) {
+	defs, all := object{}, object{}
+	for i := range 12 { // each refers to all
+		all[fmt.Sprint(i)] = object{"$ref": fmt.Sprintf("#/$defs/%d", i)}
+	}
+	for i := range 12 {
+		defs[fmt.Sprint(i)] = object{"type": "object", "properties": all}
+	}
+	big := object{"type": "string", "description": strings.Repeat("d", 3*maxRefBytes)}
+	for name, step := range map[string]struct {
+		schema object
+		want   string
+	}{
+		"many loops": {object{"type": "object", "properties": all, "$defs": defs}, `"11":{"`},
+		"used once":  {object{"type": "object", "properties": object{"a": object{"$ref": "#/$defs/B"}}, "$defs": object{"B": big}}, `"dddd`},
+	} {
+		raw, _ := json.Marshal(step.schema)
+		began := time.Now()
+		got, _ := json.Marshal(toolSchema(raw))
+		if took := time.Since(began); took > 2*time.Second || len(got) > 2*len(raw)+maxRefBytes || strings.Contains(string(got), `"$ref"`) || !strings.Contains(string(got), step.want) {
+			t.Errorf("%s: %d bytes from %d after %s", name, len(got), len(raw), took)
+		}
+		for range 5 {
+			if again, _ := json.Marshal(toolSchema(raw)); string(again) != string(got) {
+				t.Errorf("%s: another result the second time", name)
+			}
+		}
+	}
+}
+
+// MCP requires an input schema, so null could make Gemini refuse the whole list.
+func TestMCPToolWithoutSchema(t *testing.T) {
+	s := startWebMCP(t, &webMCP{tools: `[{"name":"none"},{"name":"null","inputSchema":null,"outputSchema":null},
+		{"name":"ref","inputSchema":{"type":"object","properties":{"a":{"$ref":"#/$defs/A"}},"$defs":{"A":{"type":"string"}}},"outputSchema":{"$ref":"#/$defs/O","$defs":{"O":{"type":"object"}}}}]`})
+	got := rpc(t, s, "tools/list", object{})
+	if strings.Contains(got, `chema":null`) || strings.Contains(got, "$ref") || strings.Count(got, `"inputSchema":{"type":"object"}`) != 2 || strings.Count(got, `"outputSchema":{"type":"object"}`) != 1 {
+		t.Errorf("got %s", got[strings.LastIndex(got, "recent_activity"):])
+	}
 }
