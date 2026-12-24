@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 )
 
@@ -513,25 +512,19 @@ type secretScrubber struct {
 	static  []string
 	dynamic []string // kept for session so late output from running jobs stays redacted
 	known   secretSet
-	hid     atomic.Bool
 }
 
 // secretSet is what the scrubber hid at one moment. It never changes, so it needs no lock.
 type secretSet struct {
 	values   []string // longest first
 	replacer *strings.Replacer
-	hid      *atomic.Bool // whether anything was hidden since the start
 }
 
 func (set secretSet) redact(s string) string {
 	if set.replacer == nil || s == "" {
 		return s
 	}
-	clean := set.replacer.Replace(s)
-	if clean != s && set.hid != nil {
-		set.hid.Store(true)
-	}
-	return clean
+	return set.replacer.Replace(s)
 }
 
 func (set secretSet) longest() int {
@@ -610,7 +603,7 @@ func (sc *secretScrubber) rebuildLocked() {
 	for _, v := range all {
 		pairs = append(pairs, v, redactPlaceholder)
 	}
-	sc.known = secretSet{all, strings.NewReplacer(pairs...), &sc.hid}
+	sc.known = secretSet{all, strings.NewReplacer(pairs...)}
 }
 
 func (sc *secretScrubber) snapshot() secretSet {
@@ -638,13 +631,6 @@ func expandSecretVariants(values []string, minLen int) []string {
 
 func (sc *secretScrubber) redact(s string) string {
 	return sc.snapshot().redact(s)
-}
-
-// redactForLog doesn't count as hiding something from Gemini.
-func (sc *secretScrubber) redactForLog(s string) string {
-	set := sc.snapshot()
-	set.hid = nil
-	return set.redact(s)
 }
 
 // collectSettingsSecrets extracts every secret worth redacting from settings and derived HMAC values.

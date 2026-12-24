@@ -140,10 +140,6 @@ func TestPlaceholderIsPutBack(t *testing.T) {
 	write := func(path, content string) string {
 		return callTool(t, s, "write_file", object{"path": path, "content": content})
 	}
-	logf("a log line with %s", one)
-	if got := write(filepath.Join(dir, "docs.txt"), "[REDACTED]"); got != "Saved" { // nothing was hidden from Gemini yet
-		t.Error(got)
-	}
 	put(t, config, original)
 	seen := callTool(t, s, "read_file", object{"path": config})
 	if strings.Count(seen, redactPlaceholder) != 2 {
@@ -151,13 +147,14 @@ func TestPlaceholderIsPutBack(t *testing.T) {
 	}
 
 	for name, change := range map[string]func(string) string{
-		"nothing":          func(s string) string { return s },
-		"the first args":   func(s string) string { return strings.Replace(s, `"x"`, `"z"`, 1) },
-		"the second args":  func(s string) string { return strings.Replace(s, `"y"`, `"z"`, 1) },
-		"both args":        func(s string) string { return strings.NewReplacer(`"x"`, `"z"`, `"y"`, `"w"`).Replace(s) },
-		"a new first line": func(s string) string { return "\n" + s },
-		"indentation":      func(s string) string { return strings.ReplaceAll(s, "  ", "\t") },
-		"one removed":      func(s string) string { return strings.Replace(s, server("a", "x", redactPlaceholder)+",\n", "", 1) },
+		"nothing":           func(s string) string { return s },
+		"the first args":    func(s string) string { return strings.Replace(s, `"x"`, `"z"`, 1) },
+		"the second args":   func(s string) string { return strings.Replace(s, `"y"`, `"z"`, 1) },
+		"both args":         func(s string) string { return strings.NewReplacer(`"x"`, `"z"`, `"y"`, `"w"`).Replace(s) },
+		"a new first line":  func(s string) string { return "\n" + s },
+		"indentation":       func(s string) string { return strings.ReplaceAll(s, "  ", "\t") },
+		"one removed":       func(s string) string { return strings.Replace(s, server("a", "x", redactPlaceholder)+",\n", "", 1) },
+		"both keys renamed": func(s string) string { return strings.ReplaceAll(s, "API_KEY", "TOKEN") },
 		"a new entry": func(s string) string {
 			return strings.Replace(s, "\n  }\n}", ",\n"+server("c", "v", "none")+"\n  }\n}", 1)
 		},
@@ -184,11 +181,32 @@ func TestPlaceholderIsPutBack(t *testing.T) {
 		t.Errorf("saved %s", data)
 	}
 
+	// edit_file knows where it is, so entries that look alike are no problem
+	put(t, config, original)
+	entry := server("a", "x", redactPlaceholder) + ",\n"
+	if got := callTool(t, s, "edit_file", object{"path": config, "edits": []object{
+		{"old_text": "a\": {\n      \"args\": [\"x\"],\n      \"env\": {\n        \"API_KEY\": \"[REDACTED]\"", "new_text": "a\": {\n      \"env\": {\n        \"TOKEN\": \"[REDACTED]\""},
+		{"old_text": "\"b\"", "new_text": "\"c\""},
+	}}); got != "Saved" {
+		t.Error(got)
+	}
+	want := strings.NewReplacer(`"args": ["x"],`+"\n      ", "", `"API_KEY": "`+one, `"TOKEN": "`+one, `"b"`, `"c"`).Replace(original)
+	if data, _ := os.ReadFile(config); string(data) != want {
+		t.Errorf("saved %s", data)
+	}
+	put(t, config, original)
+	if got := callTool(t, s, "edit_file", object{"path": config, "old_text": entry, "new_text": ""}); got != "Saved" {
+		t.Error(got)
+	}
+	if data, _ := os.ReadFile(config); string(data) != strings.Replace(original, server("a", "x", one)+",\n", "", 1) {
+		t.Errorf("saved %s", data)
+	}
+
 	// only where it can't know
 	put(t, config, original)
 	const refused = "Error: nothing was saved. Line "
 	for _, got := range []string{
-		write(filepath.Join(dir, "sub", "new.json"), seen), write(config, strings.Replace(seen, `"API_KEY"`, `"OTHER"`, 1)),
+		write(config, "{\n  \"servers\": {\n"+server("b", "y", redactPlaceholder)+",\n"+server("a", "x", redactPlaceholder)+"\n  }\n}\n"), // in another order
 		callTool(t, s, "edit_file", object{"path": config, "old_text": `"y"`, "new_text": `"[REDACTED]"`}),
 		write(config, "{\n        \"API_KEY\": \"[REDACTED]\"\n}"),
 	} {
@@ -196,8 +214,23 @@ func TestPlaceholderIsPutBack(t *testing.T) {
 			t.Error(got)
 		}
 	}
-	if data, _ := os.ReadFile(config); string(data) != original || there(filepath.Join(dir, "sub")) {
+	if data, _ := os.ReadFile(config); string(data) != original {
 		t.Errorf("changed to %s", data)
+	}
+	// a key that the user changed meanwhile
+	changed := filepath.Join(dir, "changed.env")
+	put(t, changed, "API_KEY=new-one\nMODE=x\n")
+	if got := write(changed, "API_KEY=[REDACTED]\nMODE=y\n"); !strings.HasPrefix(got, refused) {
+		t.Error(got)
+	}
+	// nothing is lost in a file without secrets, but Gemini has to know
+	for _, got := range []string{
+		write(filepath.Join(dir, "sub", "new.md"), "# Setup\nAPI_KEY=[REDACTED]\n"),
+		callTool(t, s, "edit_file", object{"path": changed, "old_text": "x", "new_text": "[REDACTED]"}),
+	} {
+		if !strings.HasPrefix(got, "Saved. Line 2 now has the text [REDACTED]") {
+			t.Error(got)
+		}
 	}
 	// the file has that text itself
 	if got := write(notes, "still shown as [REDACTED]\n"); got != "Saved" {
