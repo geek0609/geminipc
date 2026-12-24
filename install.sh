@@ -82,14 +82,17 @@ install() {
   case ":$PATH:" in
     *":$folder:"*) echo "Installed. To start, run: geminipc" ;;
     *)
+      line='export PATH="$HOME/.local/bin:$PATH"'
       case $SHELL in
         */zsh) profile=$HOME/.zshrc ;;
         */bash) profile=$HOME/.bashrc
           # terminals on macOS start login shells, which skip .bashrc
           if [ "$os" = darwin ]; then profile=$HOME/.bash_profile; [ -f "$profile" ] || profile=$HOME/.profile; fi ;;
+        */fish) profile=${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish
+          mkdir -p "${profile%/*}"
+          line='contains -- "$HOME/.local/bin" $PATH; or set -gx PATH "$HOME/.local/bin" $PATH' ;;
         *) profile=$HOME/.profile ;;
       esac
-      line='export PATH="$HOME/.local/bin:$PATH"'
       grep -qsxF "$line" "$profile" || printf '\n%s\n' "$line" >>"$profile"
       echo "Installed. Open a new terminal, then run: geminipc"
       ;;
