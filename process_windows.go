@@ -29,9 +29,14 @@ func shell(command string) *exec.Cmd {
 	return exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", powershellSetup+"\n"+command)
 }
 
+// startMu is held while a program runs that Windows would not stop yet when geminipc closes.
+var startMu sync.Mutex
+
 // start runs a program that Windows stops, with everything it started, when geminipc closes for any reason.
 // Calling release lets what it left running stay open. Calling kill terminates the entire process tree.
 func start(cmd *exec.Cmd) (*procHandle, error) {
+	startMu.Lock()
+	defer startMu.Unlock()
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, err
@@ -93,10 +98,12 @@ func start(cmd *exec.Cmd) (*procHandle, error) {
 	}, nil
 }
 
-// stopAll restores the terminal first, runs cleanup hooks, and exits. Windows stops assigned jobs when geminipc closes.
+// stopAll restores the terminal first, runs cleanup hooks, then keeps startMu locked so nothing new can start while
+// geminipc closes. Windows stops everything that was started when it has closed.
 func stopAll() {
 	restoreTerminal()
 	runStopHooks()
+	startMu.Lock()
 	flushWindow(exitFlush)
 }
 

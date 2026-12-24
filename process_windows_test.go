@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 )
 
@@ -73,5 +74,21 @@ func TestPowerShellEncodings(t *testing.T) {
 				t.Errorf("saved %q", saved)
 			}
 		})
+	}
+}
+
+// Closing geminipc keeps startMu, so a command that is about to start can't be left running.
+func TestNothingStartsWhileClosing(t *testing.T) {
+	forgetJobs(t)
+	file := filepath.Join(t.TempDir(), "ran")
+	startMu.Lock()
+	done := make(chan *job)
+	go func() { j, _ := startJob("Set-Content '"+file+"' x", t.TempDir()); done <- j }()
+	time.Sleep(1500 * time.Millisecond)
+	ran, listed := there(file), len(runningJobs())
+	startMu.Unlock()
+	<-(<-done).done
+	if ran || listed != 0 || !there(file) {
+		t.Errorf("ran %v, %d jobs listed", ran, listed)
 	}
 }
