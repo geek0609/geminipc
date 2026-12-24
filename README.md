@@ -225,6 +225,8 @@ Run `geminipc mcp` to copy the MCP servers you use in Antigravity or Gemini CLI.
 
 Local processes and Streamable HTTP servers are supported. Use HTTPS for remote servers. Plain HTTP is limited to loopback addresses. If a local server crashes, geminipc can restart it on the next call without replaying the failed operation. If a remote one was restarted, geminipc connects to it again in the same way. A server that can't start at all is only tried again when you restart geminipc or change its settings.
 
+Gemini gets all the text of a result as one block, shortened like the output of commands. Images are passed on, but Gemini may not show them.
+
 For large tool collections, set `"mcpMode": "search"` in `~/.geminipc.json` to expose `find_mcp_tools` and `call_mcp_tool`. Imported tools are blocked in read-only mode unless you explicitly list their original names in that server's `readOnlyTools` array. Only allow tools you trust.
 
 Changes to computers, projects, MCP settings, denied paths, `askInWindow` and `activityLog` reload about every two seconds. So does removing the paired phone, but [not adding one](#answer-from-your-phone). Invalid JSON keeps the previous settings active. Gemini may need a reconnect to see newly advertised tools.

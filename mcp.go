@@ -729,6 +729,65 @@ func (t mcpTool) call(args json.RawMessage, wait time.Duration) any {
 	return raw
 }
 
+// joinMCPText puts all text of a tool result into one block, the first, so that one limit covers it.
+// Gemini reads neither structuredContent nor, sometimes, images, so the text stands in for them.
+func joinMCPText(result object, secrets secretSet, scrub func(any) any) {
+	blocks, ok := result["content"].([]any)
+	if !ok && result["content"] != nil {
+		return
+	}
+	var texts []string
+	images, others := 0, []any{}
+	for _, block := range blocks {
+		b, _ := block.(object)
+		if text, ok := b["text"].(string); ok && b["type"] == "text" {
+			texts = append(texts, text)
+			continue
+		}
+		if b["type"] == "image" {
+			images++
+		}
+		others = append(others, block)
+	}
+	text := joinTexts(texts, secrets)
+	if data := result["structuredContent"]; data != nil && strings.TrimSpace(text) == "" {
+		var out strings.Builder
+		enc := json.NewEncoder(&out)
+		enc.SetEscapeHTML(false)
+		enc.Encode(scrub(data)) // scrubbed first, because JSON may write a secret in another way
+		text = strings.TrimSpace(out.String())
+	}
+	note := "[1 image is attached, but it may not arrive]"
+	if images > 1 {
+		note = fmt.Sprintf("[%d images are attached, but they may not arrive]", images)
+	}
+	if images > 0 {
+		text = joinTexts([]string{text, note}, secretSet{})
+	}
+	if text != "" || len(texts) > 0 {
+		others = append([]any{object{"type": "text", "text": text}}, others...)
+	}
+	result["content"] = others
+}
+
+// joinTexts puts each text on a line of its own, unless a secret is split between them. That one is put
+// together, so that it can be hidden.
+func joinTexts(texts []string, secrets secretSet) string {
+	all, at := strings.Join(texts, ""), 0
+	var out strings.Builder
+	for i, text := range texts {
+		inSecret := slices.ContainsFunc(secrets.values, func(v string) bool {
+			return strings.Contains(all[max(at-len(v)+1, 0):min(at+len(v)-1, len(all))], v)
+		})
+		if i > 0 && text != "" && at > 0 && all[at-1] != '\n' && !inSecret {
+			out.WriteByte('\n')
+		}
+		out.WriteString(text)
+		at += len(text)
+	}
+	return out.String()
+}
+
 func (s *server) allMCPTools() map[string]mcpTool {
 	out := s.mcpMgr.snapshotTools()
 	if len(s.mcpTools) == 0 {
