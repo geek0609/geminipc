@@ -1,0 +1,125 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// webMCP is an MCP server over HTTP whose answers a test can change. Each initialize starts a new session.
+type webMCP struct {
+	mu       sync.Mutex
+	session  string        // the only one it knows
+	starts   int           // how often it was initialized
+	calls    int           // how often a tool ran
+	delay    time.Duration // before each answer
+	sessions bool
+	gone     bool // every request gets a 404
+	tools    string
+	result   string
+}
+
+func (f *webMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var m struct {
+		ID     json.RawMessage
+		Method string
+	}
+	json.NewDecoder(r.Body).Decode(&m)
+	f.mu.Lock()
+	delay := f.delay
+	f.mu.Unlock()
+	if m.ID != nil {
+		time.Sleep(delay)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.gone || f.sessions && m.Method != "initialize" && r.Header.Get("Mcp-Session-Id") != f.session {
+		http.Error(w, "Session not found", 404)
+		return
+	}
+	result := "{}"
+	switch m.Method {
+	case "initialize":
+		f.starts++
+		if f.sessions {
+			f.session = strings.Repeat("s", f.starts)
+			w.Header().Set("Mcp-Session-Id", f.session)
+		}
+	case "tools/list":
+		result = `{"tools":` + f.tools + `}`
+	case "tools/call":
+		f.calls++
+		result = f.result
+	}
+	if m.ID == nil {
+		w.WriteHeader(202)
+		return
+	}
+	reply(w, 200, object{"jsonrpc": "2.0", "id": m.ID, "result": json.RawMessage(result)})
+}
+
+func (f *webMCP) count() (starts, calls int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.starts, f.calls
+}
+
+func (f *webMCP) set(change func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change()
+}
+
+// startWebMCP starts geminipc with f as its MCP server web, which has a tool named do.
+func startWebMCP(t *testing.T, f *webMCP) *server {
+	t.Helper()
+	if f.tools == "" {
+		f.tools = `[{"name":"do","inputSchema":{"type":"object"}}]`
+	}
+	if f.result == "" {
+		f.result = `{"content":[{"type":"text","text":"done"}]}`
+	}
+	ts := httptest.NewServer(f)
+	t.Cleanup(ts.Close)
+	s := startServer(t)
+	<-s.mcpMgr.startAsync(map[string]mcpServer{"web": {URL: ts.URL}})
+	t.Cleanup(s.mcpMgr.stopAll)
+	return s
+}
+
+func TestWebMCPRestart(t *testing.T) {
+	f := &webMCP{sessions: true}
+	s := startWebMCP(t, f)
+	if got := callTool(t, s, "mcp_web_do", nil); got != "done" {
+		t.Fatalf("before the restart: %q", got)
+	}
+	f.set(func() { f.session = "restarted" })
+	if got := callTool(t, s, "mcp_web_do", nil); !strings.Contains(got, "not repeated") {
+		t.Errorf("the first call after the restart: %q", got)
+	}
+	if starts, calls := f.count(); starts != 1 || calls != 1 {
+		t.Errorf("after the refused call: %d starts, %d calls", starts, calls)
+	}
+	got := callTool(t, s, "mcp_web_do", nil)
+	if starts, calls := f.count(); got != "done" || starts != 2 || calls != 2 {
+		t.Errorf("the next call: %q, %d starts, %d calls", got, starts, calls)
+	}
+}
+
+func TestWebMCPWrongAddress(t *testing.T) {
+	f := &webMCP{}
+	s := startWebMCP(t, f)
+	f.set(func() { f.gone = true })
+	for range mcpMaxCrashes + 1 {
+		if got := callTool(t, s, "mcp_web_do", nil); !strings.Contains(got, "HTTP 404") || !strings.Contains(got, "url") {
+			t.Errorf("got %q", got)
+		}
+	}
+	if starts, _ := f.count(); starts != 1 {
+		t.Errorf("connected %d times", starts)
+	}
+}

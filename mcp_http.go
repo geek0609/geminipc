@@ -178,6 +178,14 @@ func (c *httpMCPClient) call(method string, params object, wait time.Duration) (
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 			msg = fmt.Sprintf("%s refused redirect (HTTP %d)", c.name, resp.StatusCode)
 		}
+		if resp.StatusCode == 404 {
+			if resp.Request.Header.Get("Mcp-Session-Id") != "" {
+				c.close() // so that the next call starts a new session
+				msg = fmt.Sprintf("%s no longer knows this session (HTTP 404), probably because it was restarted. The call was not repeated. geminipc connects again on the next call", c.name)
+			} else {
+				msg += ". Check its url in ~/.geminipc.json"
+			}
+		}
 		c.setLastErr(msg)
 		return nil, errors.New(msg)
 	}
