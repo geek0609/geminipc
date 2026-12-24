@@ -729,10 +729,19 @@ func TestMain(m *testing.M) {
 		fakeAwake()
 		os.Exit(0)
 	}
+	if os.Getenv("GEMINIPC_FAKE_OPEN") == "1" {
+		fmt.Println("open")
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}
 	if folder := os.Getenv("GEMINIPC_FAKE_CLOUD"); folder != "" {
 		os.Exit(fakeCloud(folder, os.Args[1:]))
 	}
 	if mode := os.Getenv("GEMINIPC_FAKE_CLOUDFLARED"); mode != "" {
+		if len(os.Args) == 2 && os.Args[1] == "--version" {
+			fmt.Println("cloudflared version", mode)
+			os.Exit(0)
+		}
 		fmt.Fprintf(os.Stderr, "started with %q, has token %v, post-quantum %s\n", os.Args[1:], os.Getenv("TUNNEL_TOKEN") == "token", os.Getenv("TUNNEL_POST_QUANTUM"))
 		if mode == "connects" {
 			fmt.Fprintln(os.Stderr, "INF Registered tunnel connection connIndex=0")

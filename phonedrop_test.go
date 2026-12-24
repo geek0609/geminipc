@@ -114,11 +114,8 @@ func TestNewQuestionReplacesALateAnswer(t *testing.T) {
 // each time that the user allows something it runs at most once, and nothing else does.
 func TestApprovalsInAnyOrder(t *testing.T) {
 	setWaits(t, 30*time.Millisecond, 0, 30*time.Second)
-	s, _, sent := withPhone(t)
-	go func() { // or the notifications wait for each other
-		for range sent {
-		}
-	}()
+	s := askingServer(t)
+	s.phone = &phoneSettings{Push: "\x7f"} // can answer, but notifications fail at once, or they would outlive the test
 	c := s.cockpit
 	keys := []string{"rm -r a", "rm -r b"}
 	var allowed, ran [2]atomic.Int64

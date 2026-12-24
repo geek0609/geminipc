@@ -205,6 +205,7 @@ func runWith(flags runFlags) error {
 	removeOldVersion()
 	removeOldSetups(setupFolderAge)
 	go announceUpdate()
+	go announceOldCloudflared()
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
