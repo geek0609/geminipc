@@ -355,7 +355,7 @@ func trashFile(src string, pol *pathPolicy, undo *undoTape) (msg string, undoID 
 	dst := filepath.Join(trashDir, time.Now().Format("20060102-150405")+"-"+rand.Text()[:6]+"-"+filepath.Base(abs))
 	left, err := movePath(abs, dst)
 	if err != nil {
-		return "", 0, fmt.Errorf("could not move this to the trash. Nothing was changed. If a program or a running command uses it, close that and try again (%w)", err)
+		return "", 0, fmt.Errorf("could not move this to the trash. Nothing was changed (%w)", err)
 	}
 	id := undo.recordTrash(abs, dst, info.Size(), left != nil)
 	if left != nil {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -24,6 +25,7 @@ func useHome(t *testing.T) string {
 
 func TestPlainErrors(t *testing.T) {
 	home := useHome(t)
+	t.Chdir(t.TempDir()) // a path that is handled wrong may not reach the source code
 	s := startServer(t)
 	put(t, filepath.Join(home, "file.txt"), "x")
 	missing, file := filepath.Join(home, "missing"), filepath.Join(home, "file.txt")
@@ -44,7 +46,10 @@ func TestPlainErrors(t *testing.T) {
 		{"run_command", object{"command": "echo x", "cwd": missing}, "there is no such file or folder: " + missing + "."},
 		{"run_command", object{"command": "echo x", "cwd": file}, "commands can't start in " + file},
 		{"read_file", object{"path": filepath.Join(home, ".ssh", "id")}, "allowPaths in ~/.geminipc.json"},
-		{"check_command", object{"job": "one"}, "job has to be a number, not a string"},
+		{"read_file", object{"path": filepath.Join(missing, "a", "b.txt")}, "there is no such file or folder: " + filepath.Join(missing, "a", "b.txt") + "."},
+		{"read_file", object{"path": filepath.Join(home, strings.Repeat("n", 300))}, badName},
+		{"trash_file", object{"path": ""}, "path is missing"},
+		{"check_command", object{"job": "one"}, "job has to be a number"},
 	} {
 		if got := callTool(t, s, x.tool, x.args); !strings.HasPrefix(got, "Error: ") || !strings.Contains(got, x.want) {
 			t.Errorf("%s %v: %s", x.tool, x.args, got)
@@ -62,9 +67,12 @@ func TestPlainErrors(t *testing.T) {
 		"no permission: " + name:                                                        at(fs.ErrPermission),
 		"write " + at(nil).(*fs.PathError).Path + ": strange":                           at(errors.New("strange")),
 		"the program no-such-program-here was not found. Check its name, or install it": noProgram,
-		"could not reach https://x (no answer. Check the internet connection and the address, then try again)": fmt.Errorf("could not reach https://x (%w)",
+		"could not reach https://x (no answer from x. Check the internet connection and the address, then try again)": fmt.Errorf("could not reach https://x (%w)",
 			&url.Error{Op: "Post", URL: "https://x/v1", Err: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "x"}}}),
-		"something else": errors.New("something else"),
+		"this drive or network folder can't be reached: " + name: at(errsOffline[0]),
+		"the value has to be an object":                          fmt.Errorf("%w", json.Unmarshal([]byte("[]"), &struct{}{})),
+		errsOffline[2].Error():                                   fmt.Errorf("%w", errsOffline[2]), // a connection, not a drive
+		"something else":                                         errors.New("something else"),
 	} {
 		if got := plain(err); !strings.HasPrefix(got, want) {
 			t.Errorf("got  %s\nwant %s", got, want)
@@ -72,7 +80,7 @@ func TestPlainErrors(t *testing.T) {
 	}
 
 	_, err := (&http.Client{Timeout: time.Nanosecond}).Get("http://127.0.0.1:1/")
-	if got := plain(err); !strings.HasPrefix(got, "no answer.") {
+	if got := plain(err); !strings.HasPrefix(got, "no answer from 127.0.0.1:1.") {
 		t.Error(got)
 	}
 	taken, err := net.Listen("tcp", "127.0.0.1:0")

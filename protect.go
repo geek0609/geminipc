@@ -15,8 +15,21 @@ import (
 )
 
 var errPathBlocked = errors.New("geminipc blocks this path, because it can hold passwords, keys or settings. Don't look for a way around it. " +
-	"Only the user can allow it, by adding it to allowPaths in ~/.geminipc.json. " +
-	"That doesn't lift their own denyPaths or open the files of geminipc and cloudflared")
+	"The user can allow most of these paths with allowPaths in ~/.geminipc.json")
+
+// errUnusualPath is errPathBlocked for a path that is refused because of its form, whatever it leads to.
+var errUnusualPath error = unusualPathError{}
+
+type unusualPathError struct{}
+
+func (unusualPathError) Is(target error) bool { return target == errPathBlocked }
+
+func (unusualPathError) Error() string {
+	if runtime.GOOS == "windows" {
+		return `geminipc can't use this path. Use a normal one, such as C:\Users\me\file.txt. A file name can't have : in it`
+	}
+	return "geminipc can't use this path. Use the normal path of the file"
+}
 
 const (
 	redactPlaceholder = "[REDACTED]"
@@ -199,7 +212,7 @@ func realPath(p string) (string, error) {
 	}
 	clean := filepath.Clean(stripWindowsLongPrefix(abs))
 	if unusualPath(clean) {
-		return "", errPathBlocked
+		return "", errUnusualPath
 	}
 	resolved := resolveSymlinks(clean)
 	if runtime.GOOS == "windows" {
@@ -320,10 +333,13 @@ func (m pathMatcher) matches(target string) bool {
 }
 
 func (m pathMatcher) check(path string) error {
-	if m.isDenied(path) {
-		return errPathBlocked
+	if !m.isDenied(path) {
+		return nil
 	}
-	return nil
+	if _, err := realPath(path); err == errUnusualPath {
+		return err
+	}
+	return errPathBlocked
 }
 
 func (m pathMatcher) isDenied(path string) bool {

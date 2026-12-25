@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,8 +48,8 @@ func explained(err error) (raw, said string) {
 		return file.Error(), explainFile(file.Err, file.Path)
 	case errors.As(err, &link):
 		path := link.Old
-		if _, err := os.Lstat(path); err == nil && errors.Is(link.Err, fs.ErrNotExist) {
-			path = link.New // the folder it goes to is missing
+		if _, err := os.Lstat(path); err == nil && errors.Is(link.Err, fs.ErrNotExist) || strings.Contains(path, ".geminipc-trash") {
+			path = link.New // the folder it goes to is missing, or it comes back from the trash
 		}
 		return link.Error(), explainFile(link.Err, path)
 	case errors.As(err, &program) && errors.Is(program.Err, exec.ErrNotFound):
@@ -56,25 +57,32 @@ func explained(err error) (raw, said string) {
 	case errors.As(err, &dns), errors.As(err, &web) && web.Timeout():
 		// all of what the system said, from the outermost part on
 		var dial *net.OpError
+		host := ""
+		if dns != nil {
+			host = dns.Name
+		}
 		switch {
 		case errors.As(err, &web):
 			raw = web.Error()
+			if u, err := url.Parse(web.URL); err == nil { // only the host, because the rest can have a key in it
+				host = u.Host
+			}
 		case errors.As(err, &dial):
 			raw = dial.Error()
 		default:
 			raw = dns.Error()
 		}
-		return raw, "no answer. Check the internet connection and the address, then try again"
+		return raw, "no answer from " + host + ". Check the internet connection and the address, then try again"
 	case errors.As(err, &number):
 		return number.Error(), explainFile(number, "")
 	case errors.As(err, &kind):
-		return kind.Error(), fmt.Sprintf("%s has to be %s, not a %s", kind.Field, jsonKind(kind.Type), kind.Value)
+		return kind.Error(), fmt.Sprintf("%s has to be %s", cmp.Or(kind.Field, "the value"), jsonKind(kind.Type))
 	}
 	return "", ""
 }
 
-// stagedName is the end of the temporary names from stageFile. The user knows the file without it.
-var stagedName = regexp.MustCompile(`\.[A-Z2-7]{8}\.part$`)
+// stagedName is the end of the temporary names from stageFile and settings.save. The user knows the file without it.
+var stagedName = regexp.MustCompile(`\.[A-Z2-7]{8}\.(part|tmp)$`)
 
 func explainFile(cause error, path string) string {
 	about := ""
@@ -86,6 +94,10 @@ func explainFile(cause error, path string) string {
 	}
 	missing := errors.Is(cause, fs.ErrNotExist)
 	switch {
+	case path != "" && (is(errsOffline) || missing && noDrive(path)): // without a path it is a connection, not a drive
+		return "this drive or network folder can't be reached" + about + ". Check the path, and that it is connected"
+	case path != "" && is(errsBadName):
+		return badName + about
 	case is(errsNotFolder), missing && leadsThroughFile(path):
 		return "this path, or a part of it, is a file and not a folder" + about
 	case missing:
@@ -117,13 +129,23 @@ func leadsThroughFile(path string) bool {
 	return false
 }
 
+// noDrive finds a drive letter that isn't there.
+func noDrive(path string) bool {
+	drive := filepath.VolumeName(path)
+	if len(drive) != 2 {
+		return false
+	}
+	_, err := os.Stat(drive + `\`)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
 func jsonKind(t reflect.Type) string {
 	switch t.Kind() {
 	case reflect.String:
 		return "text"
 	case reflect.Bool:
 		return "true or false"
-	case reflect.Float64:
+	case reflect.Float64, reflect.Int:
 		return "a number"
 	case reflect.Slice:
 		return "a list"
