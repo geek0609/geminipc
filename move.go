@@ -476,8 +476,12 @@ func (s *server) makeMoves(a arguments, pol *pathPolicy, tried *atomic.Int64) mo
 		if n > 0 {
 			parts[0] += " Only these were not moved:"
 		}
-		for i, at := range failed {
+		shown := min(len(failed), 30)
+		for i, at := range failed[:shown] {
 			parts = append(parts, fmt.Sprintf("#%d %s: %s", at+1, inOneLine(a.Moves[at].From), reasons[i]))
+		}
+		if more := failed[shown:]; len(more) > 0 {
+			parts = append(parts, fmt.Sprintf("and %d more: %s. To see why, send those again", len(more), numberRanges(more)))
 		}
 	}
 	if stopped != "" {
@@ -488,6 +492,24 @@ func (s *server) makeMoves(a arguments, pol *pathPolicy, tried *atomic.Int64) mo
 	return r
 }
 
+// numberRanges gives positions as #1-3, #5.
+func numberRanges(at []int) string {
+	var out []string
+	for i := 0; i < len(at); {
+		n := 1
+		for i+n < len(at) && at[i+n] == at[i]+n {
+			n++
+		}
+		text := fmt.Sprintf("#%d", at[i]+1)
+		if n > 1 {
+			text += fmt.Sprintf("-%d", at[i]+n)
+		}
+		out = append(out, text)
+		i += n
+	}
+	return strings.Join(out, ", ")
+}
+
 // summary is for a call that moved everything.
 func (m *mover) summary(id int) string {
 	text := fmt.Sprintf("Moved all %d (#u%d)", len(m.moved), id)
@@ -495,10 +517,14 @@ func (m *mover) summary(id int) string {
 		text = fmt.Sprintf("Moved to %s (#u%d)", m.moved[0].to, id)
 	}
 	if len(m.folders) > 0 {
+		base, err := realPath(m.base) // m.folders are real paths too
+		if err != nil {
+			base = m.base
+		}
 		names := make([]string, len(m.folders))
 		for i, dir := range m.folders {
 			names[i] = inOneLine(dir)
-			if rel, err := filepath.Rel(m.base, dir); err == nil && filepath.IsLocal(rel) {
+			if rel, err := filepath.Rel(base, dir); err == nil && filepath.IsLocal(rel) {
 				names[i] = inOneLine(rel)
 			}
 		}

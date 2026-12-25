@@ -555,3 +555,20 @@ func TestUndoMovesInOrder(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestManyFailedMovesStayShort(t *testing.T) {
+	home := tempHome(t)
+	s := startServer(t)
+	put(t, filepath.Join(home, "0"), "")
+	var list []object
+	for i := range 1000 {
+		list = append(list, object{"from": fmt.Sprint(i % 500), "to": "new/"})
+	}
+	got := callTool(t, s, "move_file", object{"path": home, "moves": list})
+	if len(got) > 6000 || !strings.HasPrefix(got, "Error: moved 1 of 1000 (#u1). Only these were not moved:\n#2 1: ") || !strings.HasSuffix(got, "\nand 969 more: #32-1000. To see why, send those again") {
+		t.Errorf("%d bytes: %s", len(got), got)
+	}
+	if got := numberRanges([]int{0, 2, 3, 4, 9}); got != "#1, #3-5, #10" {
+		t.Error(got)
+	}
+}
