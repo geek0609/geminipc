@@ -104,7 +104,7 @@ func TestEditHintIsFast(t *testing.T) {
 		err := withHint(&editMiss{old: x[1]}, x[0], secretSet{})
 		took := time.Since(began)
 		t.Logf("%s: %v, %.300s", name, took.Round(time.Millisecond), err)
-		if took > 5*time.Second { // about 0.2 s here, but much slower with -race
+		if took > 20*time.Second { // at most about 0.5 s, but 5 s with -race on the Macs of GitHub
 			t.Errorf("%s took %v", name, took)
 		}
 	}
