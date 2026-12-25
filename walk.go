@@ -133,16 +133,21 @@ type foundFile struct {
 	in        listing
 }
 
+type folderToRead struct{ path, rel, place string }
+
+func (f folderToRead) join(name string) (path, rel string) {
+	return filepath.Join(f.path, name), strings.TrimPrefix(f.rel+"/"+name, "/")
+}
+
 // files calls look for everything that is not a folder, several at once, and then the functions that look
 // returned, one by one and in order, until one returns false. look has to ask entry whether f is blocked.
 // Folders at the top come first, and those of programs last, because the time may not be enough for all.
 func (w *walk) files(root string, look func(f foundFile) (then func() bool)) error {
-	type folder struct{ path, rel, place string }
 	real, err := realPath(root)
 	if err != nil {
 		return err
 	}
-	now, later := []folder{{real, "", normalizeCaseForFS(real)}}, []folder(nil)
+	now, later := []folderToRead{{real, "", normalizeCaseForFS(real)}}, []folderToRead(nil)
 	stop := func(done int) error {
 		for _, f := range slices.Concat(now[done:], later) {
 			w.left = append(w.left, f.rel)
@@ -158,10 +163,17 @@ func (w *walk) files(root string, look func(f foundFile) (then func() bool)) err
 		}
 		folders := now[:min(len(now), 32)]
 		lists, errs := make([]listing, len(folders)), make([]error, len(folders))
-		together(len(folders), func(i int) { lists[i], errs[i] = w.policy.list(folders[i].path, folders[i].place) })
+		together(len(folders), func(i int) {
+			if !w.late() {
+				lists[i], errs[i] = w.policy.list(folders[i].path, folders[i].place)
+			}
+		})
+		if w.timeUp() {
+			return stop(0) // some were not read
+		}
 
-		type fileIn struct {
-			foundFile
+		type fileIn struct { // small, because a folder can have a million files
+			fs.DirEntry
 			folder int
 		}
 		var files []fileIn
@@ -173,23 +185,20 @@ func (w *walk) files(root string, look func(f foundFile) (then func() bool)) err
 			}
 			for _, d := range lists[i].entries {
 				w.entries++
-				path, rel := filepath.Join(at.path, d.Name()), d.Name()
-				if at.rel != "" {
-					rel = at.rel + "/" + rel
-				}
 				if !d.IsDir() {
-					files = append(files, fileIn{foundFile{d, path, rel, lists[i]}, i})
+					files = append(files, fileIn{d, i})
 					continue
 				}
+				path, rel := at.join(d.Name())
 				place, blocked := w.policy.entry(lists[i], d)
 				switch {
 				case blocked:
 				case ignoredFolders[d.Name()] && !w.all:
 					w.ignored++
 				case searchLast(at.path, d.Name()):
-					later = append(later, folder{path, rel, place})
+					later = append(later, folderToRead{path, rel, place})
 				default:
-					now = append(now, folder{path, rel, place})
+					now = append(now, folderToRead{path, rel, place})
 				}
 			}
 		}
@@ -198,7 +207,15 @@ func (w *walk) files(root string, look func(f foundFile) (then func() bool)) err
 				return stop(part[0].folder)
 			}
 			then := make([]func() bool, len(part))
-			together(len(part), func(i int) { then[i] = look(part[i].foundFile) })
+			together(len(part), func(i int) {
+				if w.late() { // opening files on a slow drive can take long too
+					then[i] = func() bool { return !w.timeUp() }
+					return
+				}
+				d := part[i]
+				path, rel := folders[d.folder].join(d.Name())
+				then[i] = look(foundFile{d.DirEntry, path, rel, lists[d.folder]})
+			})
 			for i, use := range then {
 				if use != nil && !use() {
 					return stop(part[i].folder)
@@ -224,8 +241,10 @@ func together(n int, f func(i int)) {
 	wg.Wait()
 }
 
+func (w *walk) late() bool { return time.Now().After(w.deadline) }
+
 func (w *walk) timeUp() bool {
-	if time.Now().After(w.deadline) {
+	if w.late() {
 		w.stopped = fmt.Sprintf("after %v", searchTimeout)
 	} else if w.entries > maxSearchEntries {
 		w.stopped = fmt.Sprintf("after %d files and folders", maxSearchEntries)
@@ -239,8 +258,10 @@ func (w *walk) unfinished(root string) string {
 		return ""
 	}
 	var names []string
+	listed := map[string]bool{"": true}
 	for _, rel := range w.left {
-		if name, _, _ := strings.Cut(rel, "/"); name != "" && !slices.Contains(names, name) {
+		if name, _, _ := strings.Cut(rel, "/"); !listed[name] {
+			listed[name] = true
 			names = append(names, name)
 		}
 	}

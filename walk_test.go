@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -219,5 +220,23 @@ func TestSearchLast(t *testing.T) {
 	}
 	if searchLast(project, "Library") != (runtime.GOOS == "darwin") {
 		t.Error("Library")
+	}
+}
+
+// On a slow drive, 64 files can take much longer than the time that is left.
+func TestSearchStopsOnSlowDrive(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 64 {
+		put(t, filepath.Join(dir, "Downloads", fmt.Sprint(i)), "")
+	}
+	w := walk{deadline: time.Now().Add(500 * time.Millisecond)}
+	var looked, used atomic.Int32
+	err := w.files(dir, func(foundFile) func() bool {
+		looked.Add(1)
+		time.Sleep(200 * time.Millisecond)
+		return func() bool { used.Add(1); return true }
+	})
+	if err != nil || looked.Load() == 64 || used.Load() == 0 || w.stopped == "" || len(w.left) != 1 || w.left[0] != "Downloads" {
+		t.Error(err, looked.Load(), used.Load(), w.stopped, w.left)
 	}
 }
