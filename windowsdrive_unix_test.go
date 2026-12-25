@@ -51,6 +51,13 @@ func TestDenyPathsOnWindowsDrive(t *testing.T) {
 		if got := callTool(t, s, "read_file", object{"path": filepath.Join(dir, "LONGFO~1", "a.txt")}); got != "fine" {
 			t.Error(got)
 		}
+		if got := callTool(t, s, "grep_files", object{"path": filepath.Join(dir, "LONGFO~1"), "query": "fine"}); got != "a.txt:1: fine" {
+			t.Error(got)
+		}
+		if got := callTool(t, s, "grep_files", object{"path": filepath.Join(dir, "SECRET~1"), "query": "hidden"}); got != blocked {
+			t.Error(got)
+		}
+		os.RemoveAll(filepath.Join(dir, "Long Folder Name"))
 	} else {
 		t.Log("no short names here")
 	}
