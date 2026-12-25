@@ -433,22 +433,24 @@ func savedIn(path, target string) string {
 	return "Saved in " + target + ", which this link leads to"
 }
 
+var crlfEnds = strings.NewReplacer("\r\n", "\r\n", "\n", "\r\n") // leaves \r\n that is already there
+
 // applyEdits tells replacing about each change right before it is made, if that isn't nil.
 func applyEdits(content string, edits []textEdit, multi bool, replacing func(before, oldText, newText, after string) error) (string, error) {
-	crlf := strings.NewReplacer("\r\n", "\r\n", "\n", "\r\n") // leaves \r\n that is already there
 	for i, e := range edits {
 		oldText, newText := e.OldText, e.NewText
 		n := strings.Count(content, oldText)
 		// git for Windows checks files out with \r\n, but old_text usually comes with \n
 		if strings.Contains(content, "\r\n") && (n == 0 || !strings.Contains(oldText, "\n")) {
-			oldText, newText = crlf.Replace(oldText), crlf.Replace(newText)
+			oldText, newText = crlfEnds.Replace(oldText), crlfEnds.Replace(newText)
 			n = strings.Count(content, oldText)
 		}
 		if n != 1 {
+			miss := &editMiss{old: e.OldText, times: n}
 			if multi {
-				return "", fmt.Errorf("edit #%d: old_text appears %d times, not once. Copy it exactly from the file, with enough lines to be unique", i+1, n)
+				miss.number = i + 1
 			}
-			return "", fmt.Errorf("old_text appears %d times, not once. Copy it exactly from the file, with enough lines to be unique", n)
+			return "", miss
 		}
 		before, after, _ := strings.Cut(content, oldText)
 		if replacing != nil {
@@ -504,13 +506,14 @@ func editFileWithUndo(a arguments, undo *undoTape, scrubber *secretScrubber, met
 	if err != nil {
 		return "", err
 	}
-	updated, err := changeText(data, func(text string) (string, error) {
+	updated, err := changeText(data, func(text string) (changed string, err error) {
+		defer func() { err = withHint(err, text, scrubber.snapshot()) }()
 		if !slices.ContainsFunc(edits, func(e textEdit) bool {
 			return strings.Contains(e.OldText, redactPlaceholder) || strings.Contains(e.NewText, redactPlaceholder)
 		}) {
 			return applyEdits(text, edits, multi, nil)
 		}
-		changed, err := scrubber.editAndPutBack(text, edits, multi)
+		changed, err = scrubber.editAndPutBack(text, edits, multi)
 		if err == nil {
 			note = placeholderNote(text, changed)
 		}
