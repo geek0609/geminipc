@@ -71,6 +71,12 @@ func canonicalPaths(paths ...string) (out []string) {
 	return out
 }
 
+// throughLink reports whether a path goes through a link. A short name on Windows, such as RUNNER~1, is none.
+func throughLink(path, canonical string) bool {
+	path = filepath.Clean(path)
+	return normalizeCaseForFS(path) != canonical && normalizeCaseForFS(longName(path)) != canonical
+}
+
 // placesFor returns nil when it can't tell where the project or the home folder is.
 func placesFor(cwd string) *places {
 	home, err := os.UserHomeDir()
@@ -83,7 +89,7 @@ func placesFor(cwd string) *places {
 		return nil
 	}
 	direct, err := filepath.Abs(cwd)
-	p := &places{project: project, linked: err != nil || normalizeCaseForFS(direct) != project, inSystem: systemFolders()}
+	p := &places{project: project, linked: err != nil || throughLink(direct, project), inSystem: systemFolders()}
 	p.keep = append(slices.Clone(p.inSystem), homes[0])
 	p.protected = p.hitsKept(project) || within(project, p.inSystem)
 	for _, name := range mainFolders {
@@ -334,7 +340,7 @@ func (d *deletes) targets(w word, shell shellKind, folders []string, recursive b
 				full = filepath.Join(folder, folderPart)
 			}
 			canonical, err := canonicalPath(full)
-			t := target{path: canonical, names: names, link: canonical != normalizeCaseForFS(filepath.Clean(full))}
+			t := target{path: canonical, names: names, link: throughLink(full, canonical)}
 			if err != nil || !direct && folder == "" {
 				t = target{}
 			} else if names == nil {

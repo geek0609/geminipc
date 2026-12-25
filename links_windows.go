@@ -89,3 +89,16 @@ func handlePath(h windows.Handle) (string, error) {
 		buf = make([]uint16, n+1)
 	}
 }
+
+// longName replaces short names such as RUNNER~1 in a path that exists, without following links.
+func longName(path string) string {
+	from, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return path
+	}
+	buf := make([]uint16, 32768)
+	if n, err := windows.GetLongPathName(from, &buf[0], uint32(len(buf))); err == nil && n > 0 && int(n) < len(buf) {
+		return windows.UTF16ToString(buf[:n])
+	}
+	return path
+}

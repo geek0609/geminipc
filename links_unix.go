@@ -16,3 +16,6 @@ func copySymlink(target, dst string, _ os.FileInfo) error { return os.Symlink(ta
 const openNoWait = syscall.O_NONBLOCK
 
 func evalLinks(path string) (string, error) { return filepath.EvalSymlinks(path) }
+
+// longName is for Windows.
+func longName(path string) string { return path }
