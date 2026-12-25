@@ -27,7 +27,7 @@ func (unusualPathError) Is(target error) bool { return target == errPathBlocked 
 
 func (unusualPathError) Error() string {
 	if runtime.GOOS == "windows" {
-		return `geminipc can't use this path. Use a normal one, such as C:\Users\me\file.txt. A file name can't have : in it`
+		return `geminipc can't use this path. Use a normal one, such as C:\Users\me\file.txt. A file name can't have : in it, and a folder name can't end in a space or dot`
 	}
 	return "geminipc can't use this path. Use the normal path of the file"
 }
