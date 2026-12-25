@@ -242,7 +242,7 @@ func (d *deletes) run(command string, shell shellKind, folders []string) string 
 			if folders = d.changeFolder(words, shell, folders); p.after == "(" || strings.Contains(p.text, "sudo") {
 				folders = []string{""} // sudo cd changes nothing here
 			}
-			if info, err := os.Stat(folders[0]); i == 0 && shell != cmdShell && !slices.Contains([]string{"|", "|&", "&"}, p.after) && err == nil && info.IsDir() {
+			if info, err := os.Stat(folders[0]); i == 0 && shell != cmdShell && slices.Contains([]string{"", ";", "\n", "&&", "||"}, p.after) && err == nil && info.IsDir() {
 				seen = nil // nothing before it could make it fail
 			}
 			seen = append(seen, folders...)
