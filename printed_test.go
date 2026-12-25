@@ -46,6 +46,13 @@ func TestTextIsNotACommand(t *testing.T) {
 		"Get-Command iex",
 		"Get-Help Invoke-Expression",
 		"echo '$(rm -rf x)'",
+		`echo "git reset --hard" >> notes.md`,
+		`echo "rm -rf x" | tee -a notes.md`,
+		`Add-Content notes.md "rm -rf x"`,
+		"sed 's/rm -rf//' a.sh",
+		`sed -i "s/rm -rf x/trash x/g" a.sh b.sh`,
+		"sed -n '/rm -rf/p' a.sh",
+		"cat > notes.md <<'EOF'\nrm -rf x\nEOF",
 	} {
 		if why := whyRisky(c, project); why != "" {
 			t.Errorf("%s seen as risky: %s", c, why)
@@ -54,6 +61,15 @@ func TestTextIsNotACommand(t *testing.T) {
 	// here the text can run, or bash and PowerShell read the quotes differently
 	for _, c := range []string{
 		`echo "rm -rf x" | sh`,
+		`echo "rm -rf x" > a.txt; sh a.txt`,
+		`echo "rm -rf x" > a.txt; sudo sh a.txt`,
+		`echo "rm -rf x" > a.txt; env bash a.txt`,
+		`echo "rm -rf x" > a.txt; ssh h < a.txt`,
+		`echo "rm -rf x" > a.txt; cat a.txt | sh`,
+		`echo "rm -rf x" | tee a.txt | sh`,
+		"echo hi | sed 's/hi/rm -rf x/e'",
+		"sed 's/a/rm -rf x/w a.sh' b",
+		"awk 'BEGIN{system(\"rm -rf x\")}'",
 		"echo 'rm -rf x' | bash",
 		`echo "rm -rf x" |& sh`,
 		`echo "rm -rf x" | sudo sh`,
@@ -137,7 +153,6 @@ func TestTextIsNotACommand(t *testing.T) {
 		`find . -exec sh -c 'rm -rf "$1"' _ {} \;`,
 		"@'\nrm -r x\n'@ | iex",
 		"cat <<EOF | sh\nrm -rf x\nEOF",
-		"cat > notes.md <<'EOF'\nrm -rf x\nEOF",
 		"echo @'\nit's\n'@; rm -r x",
 		"sh <<'EOF'\nrm -rf x\nEOF",
 		`git grep -O"rm -rf x" a`,

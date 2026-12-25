@@ -87,11 +87,7 @@ func placesFor(cwd string) *places {
 	p.keep = append(slices.Clone(p.inSystem), homes[0])
 	p.protected = p.hitsKept(project) || within(project, p.inSystem)
 	for _, name := range mainFolders {
-		folder := filepath.Join(home, name)
-		p.keep = append(p.keep, normalizeCaseForFS(filepath.Join(homes[0], name)))
-		if _, err := os.Readlink(folder); err == nil {
-			p.keep = append(p.keep, canonicalPaths(folder)...)
-		}
+		p.keep = append(p.keep, canonicalPaths(filepath.Join(home, name))...)
 	}
 	temp := []string{os.TempDir()}
 	if runtime.GOOS != "windows" {
@@ -117,36 +113,39 @@ type target struct {
 	path  string // "" when it can't be told
 	names []string
 	file  bool
+	link  bool // the path goes through a link
 }
 
 func (p *places) level(t target) level {
 	if p == nil || t.path == "" {
 		return needsKey
 	}
-	insideTemp := slices.ContainsFunc(p.temp, func(temp string) bool { return within(t.path, []string{temp}) && (t.path != temp || t.names != nil) })
+	where := p.where(t)
 	if slices.ContainsFunc(t.names, func(name string) bool { return !specificName.MatchString(name) }) {
 		t.names = nil // everything in the folder, so the folder itself
-	}
-	where := outside
-	switch {
-	case insideTemp:
-		where = inTemp
-	case within(t.path, []string{p.project}) && (within(p.project, p.inSystem) || !within(t.path, p.inSystem)):
-		where = inProject
-		if p.protected {
-			where = inProtected
-		}
 	}
 	what := otherFolder
 	switch {
 	case t.file:
 		what = namedFile
-	case p.hitsKept(t.path) && (t.path != p.project || t.names == nil || p.protected), t.path == p.project && t.names == nil && !insideTemp:
+	case p.hitsKept(t.path) && (t.path != p.project || t.names == nil || p.protected), t.path == p.project && t.names == nil && where != inTemp:
 		what = protectedFolder
 	case p.canRebuild(t):
 		what = rebuildable
 	}
 	return deleteLevels[what][where]
+}
+
+func (p *places) where(t target) int {
+	switch {
+	case slices.ContainsFunc(p.temp, func(temp string) bool { return within(t.path, []string{temp}) && (t.path != temp || t.names != nil) }):
+		return inTemp
+	case !within(t.path, []string{p.project}) || within(t.path, p.inSystem) && !within(p.project, p.inSystem):
+		return outside
+	case p.protected:
+		return inProtected
+	}
+	return inProject
 }
 
 // specificName leaves out wildcards for everything, such as * and *.* and [!a]*
@@ -166,42 +165,56 @@ func (p *places) canRebuild(t target) bool {
 	return inside && slices.ContainsFunc(strings.Split(filepath.ToSlash(rest), "/"), known)
 }
 
-// The rest of this file finds the targets of a command.
-
+// deletes finds the targets of a command.
 type deletes struct {
-	places *places
-	loops  bool // a cd in a loop can go anywhere
-	reset  bool // the command changes a variable such as HOME
-	level  level
+	places    *places
+	reset     bool // the command changes a variable such as HOME
+	linked    bool // the folder was reached through a link, so .. depends on the shell
+	makesLink bool
+	level     level
 }
 
 var (
-	loopWords    = risk(`\b(?:for|while|until|foreach|foreach-object|do)\b|%\s*\{`)
+	loopsDir     = risk(`(?s)(?:\b(?:for|while|until|foreach|foreach-object|do)\b|%\s*\{).*\b(?:cd|chdir|pushd|popd|set-location|sl|push-location|pop-location)\b`)
 	changesNames = risk(`\b(?:home|userprofile|te?mp|tmpdir|pwd|cd)\}?\s*[+?]?=|\b(?:read|unset|set|export|set-item|si|set-variable|sv|for|foreach)\s+(?:-\S+\s+)*[("'$]*(?:env:)?(?:home|userprofile|te?mp|tmpdir|pwd)\b`)
-	makesLink    = risk(`^(?:sudo\s+)?(?:ln|mklink|subst|mount)\s|\bmklink\b|\b(?:junction|symboliclink)\b`)
-	// filters that pass on some of the lines or files they get
-	lineFilter = regexp.MustCompile(`^(?:[ef]?grep(?:\s+-[viEFwz]+)*\s+(?:"[^"]*"|'[^']*'|[^\s"'-]\S*)|sort(?:\s+-[a-np-z]+)*|(?:head|tail)(?:\s+-n?\s*\d+)?)$`)
-	fileFilter = risk(`^(?:where-object|where|\?|sort-object|sort|select-object|select)(?:\s|$)`)
-	eachBlock  = risk(`^(?:%|foreach-object|foreach)$`)
-	pipedItem  = risk(`^["']?\$(?:_|psitem)(?:\.(?:fullname|pspath))?["']?$`)
+	// both blocks are written without braces first. A condition can't run anything without the characters that are left out
+	whereBlock = risk(`(\|\s*(?:where-object|where|\?)\s*)\{\s*\$_[^{}();|&\n]*\}`)
+	eachBlock  = risk(`(\|\s*)(?:%|foreach-object|foreach)\s*\{\s*([^{}();|&\n]*?)\s*\}`)
+	makesLink  = risk(`^(?:ln|mklink|subst|mount)\s|\bmklink\b|\b(?:junction|symboliclink)\b`)
+	changesDir = regexp.MustCompile(`^(?:cd|chdir|pushd|popd|set-location|sl|push-location|pop-location)$`)
+
+	// words in front of a command that don't change what it deletes
+	prefix = map[shellKind]*regexp.Regexp{
+		bashShell:  regexp.MustCompile(`^(?:(?:sudo(?:\s+-(?:[nEH]|u\s+\w+))*|doas|nohup|time|command|exec|env|if|elif|while|until|then|do|else|!|timeout\s+\d\w*|\w+=[^\s"']*)\s+)+`),
+		powerShell: risk(`^(?:\$[\w:]+\s*=\s*|(?:sudo|if|do|else)\s+)+`),
+		cmdShell:   risk(`^(?:@|else\s+|if\s+(?:not\s+)?exist\s+(?:"[^"]*"|[^\s"]+)\s+)+`),
+	}
+
+	// what passes on some of the files that it gets, what stands for one of them, and what deletes them
+	passesOn  = risk(`^(?:[ef]?grep(?:\s+-[viEFwz]+)*\s+(?:"[^"]*"|'[^']*'|[^\s"'-]\S*)|(?:where-object|where|\?|sort-object|sort)(?:\s[^{]*)?)$`)
+	pipedItem = risk(`\s["']?(?:\{\}|\$(?:_|psitem)(?:\.(?:fullname|pspath))?)["']?(?:\s|$)`)
+	xargsRm   = regexp.MustCompile(`^xargs(?:\s+(?:-[0rt]+|-[nP]\s*\d+|-I\s*(?:\{\}|'\{\}'|"\{\}")|--null|--no-run-if-empty))*\s+(?:sudo\s+)?(?:/(?:usr/)?bin/)?rm(?:\s|$)`)
 )
 
 // judgeDeletes returns how much the deletes in a command matter, and the command without the ones it understood
 // and without harmless changes to permissions. What the patterns still find in that was not understood.
 func judgeDeletes(command string, where *places) (level, string) {
-	d := &deletes{places: where, loops: loopWords.MatchString(command), reset: changesNames.MatchString(command)}
+	d := &deletes{places: where, reset: changesNames.MatchString(command)}
 	shell, folder := bashShell, ""
 	if runtime.GOOS == "windows" {
 		shell = powerShell
+		command = eachBlock.ReplaceAllString(whereBlock.ReplaceAllString(command, "$1"), "$1$2")
+	} else {
+		command = expandBraces(command)
 	}
-	if d.places != nil {
-		folder = d.places.project
+	if where != nil && !loopsDir.MatchString(command) { // a cd in a loop can go anywhere
+		folder, d.linked = where.project, where.linked
 	}
 	rest := d.run(command, shell, []string{folder})
 	return d.level, rest
 }
 
-// run goes through a command. folders are those it may run in, because a cd can fail or be skipped.
+// run goes through a command and leaves out what it understood. folders are those it may run in, because a cd can fail or be skipped.
 func (d *deletes) run(command string, shell shellKind, folders []string) string {
 	parts, ok := splitCommand(command, shell)
 	if !ok {
@@ -209,58 +222,46 @@ func (d *deletes) run(command string, shell shellKind, folders []string) string 
 	}
 	seen := slices.Clone(folders)
 	var out strings.Builder
-	var blocks []string // what is in front of each open ( and {
-	var piped []target  // what the pipeline passes on; nil when that can't be told
-	linked := false
+	var piped []target // what the pipeline passes on; nil when that can't be told
 	for i, p := range parts {
-		text := strings.TrimSpace(p.text)
-		if shell == powerShell {
-			text = powerAssignment.ReplaceAllString(text, "")
+		text := prefix[shell].ReplaceAllString(strings.TrimSpace(p.text), "")
+		pipe := p.before == "|" || p.before == "|&"
+		getsPiped := pipe && piped != nil && (shell == powerShell || xargsRm.MatchString(text))
+		if getsPiped {
+			text = pipedItem.ReplaceAllString(xargsRm.ReplaceAllString(text, "rm ")+" ", " ")
 		}
-		if last := len(blocks) - 1; last >= 0 && (p.before == "}" || p.before == ")") {
-			if p.before == "}" && eachBlock.MatchString(blocks[last]) {
-				piped = nil // what it passes on is made in the block
-			}
-			blocks = blocks[:last]
-		}
-		inEach := len(blocks) == 1 && eachBlock.MatchString(blocks[0])
-		closed := i > 0 && text == "" && (p.before == "}" || p.before == ")")
-		words, clear := shell.words(text, d.lookup(shell, folders))
-		words = withoutPrefix(words)
-		hit, understood := []target(nil), false
-		isCd, name := false, ""
-		if clear && len(words) > 0 {
+		words, clear := d.words(text, shell, folders)
+		name, understood, isCd := "", false, false
+		if clear && len(words) > 0 && !words[0].unknown {
 			name = words[0].program()
-			switch {
-			case slices.Contains([]string{"cd", "chdir", "pushd", "popd", "set-location", "sl", "push-location", "pop-location"}, name):
-				isCd = true
-				if folders = d.changeFolder(words, shell, folders, seen); p.after == "(" {
-					folders = []string{""}
-				}
-				seen = append(seen, folders...)
-			case linked || p.after == "(" || p.after == "{":
-			case shell.runs(name) != anyShell:
-				if inner, ok := innerCommand(words, text, shell, shell.runs(name)); ok {
-					left := withoutText(d.run(inner, shell.runs(name), folders))
+		}
+		var hit []target
+		switch {
+		case name == "":
+		case changesDir.MatchString(name):
+			isCd = true
+			if folders = d.changeFolder(words, shell, folders); p.after == "(" || strings.Contains(p.text, "sudo") {
+				folders = []string{""} // sudo cd changes nothing here
+			}
+			if info, err := os.Stat(folders[0]); i == 0 && shell != cmdShell && !slices.Contains([]string{"|", "|&", "&"}, p.after) && err == nil && info.IsDir() {
+				seen = nil // nothing before it could make it fail
+			}
+			seen = append(seen, folders...)
+		case d.makesLink || p.after == "(" || p.after == "{":
+		case name == "chmod", name == "chown", name == "icacls", name == "takeown":
+			understood = d.harmlessPermissions(words, shell, folders)
+		case slices.Contains(deleteNames, name):
+			if hit, understood = d.deleteTargets(words, shell, folders); getsPiped {
+				hit = append(hit, piped...)
+			}
+			understood = understood && len(hit) > 0
+		case name == "find" && shell == bashShell:
+			hit, understood = d.findTargets(words[1:], folders, true)
+		default:
+			for _, s := range innerShells {
+				if m := s.pattern.FindStringSubmatch(text); m != nil && s.outer == shell {
+					left := withoutText(d.run(strings.Trim(m[1], `"'`), s.inner, folders))
 					understood = !risks[deleteRisk].pattern.MatchString(left) && !risks[permissionRisk].pattern.MatchString(left)
-				}
-			case name == "chmod", name == "chown", name == "icacls", name == "takeown":
-				understood = d.harmlessPermissions(words, folders)
-			case name == "xargs":
-				if flags := xargsRm.FindString(text); flags != "" && shell == bashShell && len(blocks) == 0 && piped != nil {
-					if rest, _ := shell.words("rm "+text[len(flags):], d.lookup(shell, folders)); len(rest) > 0 {
-						rest = slices.DeleteFunc(rest, func(w word) bool { return w.text == "{}" })
-						hit, understood = deleteTargets(rest, shell, folders, true)
-						hit = append(hit, piped...)
-					}
-				}
-			default:
-				item := func(w word) bool { return pipedItem.MatchString(w.raw) }
-				if piped != nil && (inEach && p.before == "{" && slices.ContainsFunc(words, item) || len(blocks) == 0 && strings.HasPrefix(p.before, "|")) {
-					hit, understood = deleteTargets(slices.DeleteFunc(slices.Clone(words), item), shell, folders, true)
-					hit = append(hit, piped...)
-				} else {
-					hit, understood = deleteTargets(words, shell, folders, false)
 				}
 			}
 		}
@@ -271,435 +272,185 @@ func (d *deletes) run(command string, shell shellKind, folders []string) string 
 			p.text = " text "
 		}
 		out.WriteString(p.text + p.after)
-		linked = linked || makesLink.MatchString(text)
+		d.makesLink = d.makesLink || makesLink.MatchString(text)
 
-		if len(blocks) == 0 && !closed {
-			isPipe := p.before == "|" || p.before == "|&"
-			switch {
-			case !isPipe && clear:
-				piped = listedTargets(words, shell, folders)
-			case !isPipe, shell == bashShell && !lineFilter.MatchString(text),
-				shell != bashShell && !fileFilter.MatchString(text) && !(p.after == "{" && eachBlock.MatchString(text)):
-				piped = nil
-			}
+		if !pipe && clear {
+			piped = d.listedTargets(words, shell, folders)
+		} else if !pipe || !passesOn.MatchString(text) {
+			piped = nil
 		}
-		switch p.after {
-		case "(", "{":
-			blocks = append(blocks, text)
-		case "&&":
-			if isCd && p.before != "||" {
-				break // the next command only runs if it worked
-			}
-			if isCd {
-				folders = seen
-			}
-		default:
-			folders = seen
+		if p.after != "&&" || isCd && (p.before == "||" || shell == cmdShell) {
+			folders = seen // after && the next command only runs if this one worked, but in cmd a cd to another drive does nothing
 		}
 	}
 	return out.String()
 }
 
-func (d *deletes) changeFolder(words []word, shell shellKind, folders, seen []string) []string {
-	args := slices.DeleteFunc(slices.Clone(words[1:]), func(w word) bool {
-		return slices.Contains([]string{"--", "/d", "-path", "-literalpath"}, strings.ToLower(w.text))
-	})
-	switch {
-	case strings.HasPrefix(words[0].program(), "pop"), len(args) == 1 && args[0].text == "-":
-		return seen
-	case len(args) == 0 && shell != bashShell:
-		return folders
-	case len(args) == 0:
-		args = []word{{text: "~"}}
-	case len(args) > 1:
+func (d *deletes) changeFolder(words []word, shell shellKind, folders []string) (out []string) {
+	args, _, _, ok := shell.arguments(words)
+	if !ok || len(args) != 1 { // it goes to the home folder or back
 		return []string{""}
 	}
-	var out []string
-	for _, t := range args[0].targets(shell, folders, true) {
-		if t.names != nil || d.loops && !filepath.IsAbs(expandHome(args[0].text)) || d.places != nil && d.places.linked && strings.Contains(args[0].text, "..") {
+	for _, t := range d.targets(args[0], shell, folders, true) {
+		if t.names != nil {
 			t.path = ""
 		}
+		d.linked = d.linked || t.link
 		out = append(out, t.path)
 	}
 	return out
 }
 
-// lookup returns the values of the few variables that are the same in the command as here.
-func (d *deletes) lookup(shell shellKind, folders []string) func(string) (string, bool) {
-	return func(name string) (string, bool) {
-		name = strings.ToUpper(name)
-		variable, env := strings.CutPrefix(name, "ENV:")
-		switch {
-		case d.reset, shell == bashShell && runtime.GOOS == "windows", shell == powerShell && !env && name != "HOME" && name != "PWD":
-			return "", false
-		case !env && (name == "PWD" || name == "CD"):
-			return folders[0], len(folders) == 1 && folders[0] != ""
-		case shell == powerShell && name == "HOME":
-			home, err := os.UserHomeDir()
-			return home, err == nil
-		}
-		return os.Getenv(variable), slices.Contains([]string{"HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR"}, variable)
-	}
-}
-
-type word struct {
-	text, raw string
-	start     int
-	quoted    bool // all of it
-	listed    bool // after a comma in PowerShell
-	unknown   bool
-}
-
-func (w word) program() string {
-	name := strings.ToLower(w.text[strings.LastIndexAny(w.text, `/\`)+1:])
-	return strings.TrimSuffix(name, ".exe")
-}
-
-var (
-	bashName  = regexp.MustCompile(`^\$(?:\{(\w+)\}|([A-Za-z_]\w*))`)
-	powerName = regexp.MustCompile(`(?i)^\$(?:\{((?:env:)?\w+)\}|((?:env:)?[a-z_]\w*))`)
-	cmdName   = regexp.MustCompile(`^%()(\w+)%`)
-)
-
-// words splits a simple command and fills in the variables. It reports false when it isn't sure.
-func (shell shellKind) words(text string, lookup func(string) (string, bool)) (words []word, ok bool) {
-	var w word
-	var value strings.Builder
-	in, quote, comma := false, byte(0), false
-	end := func(i int) {
-		if in {
-			w.text, w.raw = value.String(), text[w.start:i]
-			w.quoted = len(w.raw) > 1 && (w.raw[0] == '"' || w.raw[0] == '\'') && strings.Count(w.raw, w.raw[:1]) == 2 && w.raw[len(w.raw)-1] == w.raw[0]
-			if strings.HasPrefix(w.text, "~") {
-				_, known := lookup("HOME")
-				w.unknown = w.unknown || !known
-			}
-			words = append(words, w)
-		}
-		in, w = false, word{}
-		value.Reset()
-	}
-	for i := 0; i < len(text); i++ {
-		c := text[i]
-		if quote == 0 && (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ',' && shell == powerShell) {
-			end(i)
-			comma = comma || c == ','
-			continue
-		}
-		if quote == 0 && (c == '>' || c == '<' || c == '&') {
-			m := nowhere.FindString(text[i:])
-			if in && len(text[w.start:i]) == 1 { // 2>
-				in = false
-				value.Reset()
-			}
-			end(i)
-			if c == '&' {
-				continue
-			}
-			if m == "" {
-				return nil, false
-			}
-			i += len(strings.TrimRight(m, " \t\r\n;&|")) - 1
-			continue
-		}
-		if !in {
-			in, w, comma = true, word{start: i, listed: comma}, false
-		}
-		names := map[shellKind]*regexp.Regexp{bashShell: bashName, powerShell: powerName, cmdShell: cmdName}[shell]
-		switch {
-		case c == quote:
-			quote = 0
-		case quote == 0 && (c == '"' || c == '\'' && shell != cmdShell):
-			quote = c
-		case c == '$' && shell != cmdShell || c == '%' && shell == cmdShell:
-			m := names.FindStringSubmatch(text[i:])
-			if quote == '\'' || m == nil {
-				w.unknown = true
-				value.WriteByte(c)
-				continue
-			}
-			found, known := lookup(m[1] + m[2])
-			i += len(m[0]) - 1
-			after := text[i+1:]
-			w.unknown = w.unknown || !known || shell == bashShell && quote == 0 && strings.ContainsAny(found, " \t\n*?[") ||
-				shell == powerShell && after != "" && strings.IndexByte(".[:", after[0]) >= 0
-			value.WriteString(found)
-		case c == '\\' && shell == bashShell && quote != '\'':
-			if quote == '"' {
-				w.unknown = true
-			}
-			if i++; i < len(text) {
-				value.WriteByte(text[i])
-			}
-		case c == '^' && shell == cmdShell, c == '@' && shell == powerShell && value.Len() == 0:
-			w.unknown = true
-			value.WriteByte(c)
-		default:
-			value.WriteByte(c)
-		}
-	}
-	end(len(text))
-	return words, quote == 0
-}
-
-var powerAssignment = regexp.MustCompile(`^\$[\w:]+\s*=\s*`)
-
-var assignment = regexp.MustCompile(`^\w+=`)
-
-// withoutPrefix skips words in front of a command that don't change what it deletes.
-func withoutPrefix(words []word) []word {
-	for len(words) > 1 {
-		name := strings.ToLower(words[0].raw)
-		if !slices.Contains([]string{"sudo", "doas", "nohup", "time", "command", "exec", "env", "if", "then", "do", "else", "!", "."}, name) && !assignment.MatchString(name) {
-			break
-		}
-		if words = words[1:]; words[0].raw == "-n" && name == "sudo" && len(words) > 1 {
-			words = words[1:]
-		}
-	}
-	return words
-}
-
-// runs returns the shell that a program starts, or anyShell.
-func (shell shellKind) runs(name string) shellKind {
-	switch name {
-	case "sh", "bash", "zsh", "dash", "ksh":
-		return bashShell
-	case "powershell", "pwsh":
-		return powerShell
-	case "cmd":
-		return cmdShell
-	}
-	return anyShell
-}
-
-var (
-	shellOption = map[shellKind]*regexp.Regexp{
-		bashShell: regexp.MustCompile(`^-[a-z]*$`), powerShell: risk(`^-(?:noprofile|nop|noninteractive|nologo|executionpolicy|ep|bypass|c|command)$|^bypass$`), cmdShell: risk(`^/[a-z]$`)}
-	shellStart = map[shellKind]*regexp.Regexp{
-		bashShell: regexp.MustCompile(`^-[a-z]*c$`), powerShell: risk(`^-c(?:ommand)?$`), cmdShell: risk(`^/[ck]$`)}
-)
-
-// innerCommand returns what a shell is told to run, such as rm x for bash -c "rm x".
-func innerCommand(words []word, text string, outer, inner shellKind) (string, bool) {
-	for i := 1; i+1 < len(words); i++ {
-		if !shellStart[inner].MatchString(words[i].raw) {
-			if !shellOption[inner].MatchString(words[i].raw) {
-				return "", false
-			}
-			continue
-		}
-		rest := words[i+1:]
-		command := text[rest[0].start:]
-		if len(rest) == 1 && rest[0].quoted {
-			quote := command[0]
-			command = strings.TrimSpace(command)
-			command = command[1 : len(command)-1]
-			// the outer shell changes these first
-			return command, quote == '\'' || !strings.Contains(command, "$") && (outer != bashShell || !strings.Contains(command, `\`))
-		}
-		return command, inner != bashShell && !strings.ContainsAny(command, "$'")
-	}
-	return "", false
-}
-
 // targets returns what a path means in each of the folders. A wildcard gives the folder with the names in it.
-func (w word) targets(shell shellKind, folders []string, recursive bool) (out []target) {
-	windows := runtime.GOOS == "windows"
-	path := w.text
-	if path == "~" || strings.HasPrefix(path, "~/") || windows && strings.HasPrefix(path, `~\`) {
-		path = expandHome(path)
+func (d *deletes) targets(w word, shell shellKind, folders []string, recursive bool) (out []target) {
+	const separator = string(filepath.Separator)
+	paths := []string{w.text}
+	if shell == powerShell {
+		paths = strings.Split(w.text, ",")
 	}
-	volume := filepath.VolumeName(path)
-	split := func(r rune) bool { return r == '/' || windows && r == '\\' }
-	pieces := strings.FieldsFunc(path[len(volume):], split)
-	rooted := path != "" && len(path) > len(volume) && split(rune(path[len(volume)]))
-	var names []string
-	for i, piece := range pieces {
-		if piece == ".." && i > 0 && pieces[i-1] != ".." { // after a link, this leads somewhere else
-			w.unknown = true
+	for _, path := range paths {
+		path = filepath.FromSlash(path)
+		unknown := w.unknown || path == "" || d.linked && strings.Contains(path, "..")
+		if path == "~" || strings.HasPrefix(path, "~"+separator) {
+			unknown = unknown || d.reset
+			path = expandHome(path)
 		}
-		if names == nil && strings.ContainsAny(piece, "*?[") {
-			w.unknown = w.unknown || slices.Contains(pieces[i:], "..")
-			names, pieces = pieces[len(pieces)-1:], pieces[:i]
-			break
-		}
-	}
-	for _, folder := range folders {
-		bad := w.unknown || path == "" || strings.HasPrefix(path, "~") ||
-			windows && (volume != "" && !rooted || strings.Contains(path[len(volume):], ":") || shell == bashShell && rooted) ||
-			!windows && shell != bashShell && strings.Contains(path, `\`)
-		full := filepath.Join(pieces...)
-		switch {
-		case rooted && volume == "":
-			full = filepath.VolumeName(folder) + string(filepath.Separator) + full
-			bad = bad || windows && folder == ""
-		case rooted:
-			full = volume + string(filepath.Separator) + full
-		default:
-			bad = bad || folder == ""
-			full = filepath.Join(folder, full)
-		}
-		canonical, err := canonicalPath(full)
-		if bad || err != nil {
+		direct := filepath.IsAbs(path)
+		unknown = unknown || path[0] == '~' ||
+			strings.Contains(leadingDots.ReplaceAllString(path, ""), "..") || // after a link, this leads somewhere else
+			runtime.GOOS == "windows" && (path[0] == '\\' || !direct && strings.Contains(path, ":") || strings.LastIndex(path, ":") > 1)
+		if unknown {
 			out = append(out, target{})
 			continue
 		}
-		t := target{path: canonical, names: names}
-		if names == nil {
-			info, err := os.Stat(full)
-			t.file = err == nil && !info.IsDir() || err != nil && !recursive && !split(rune(path[len(path)-1]))
+		path = filepath.Clean(path) + path[len(strings.TrimRight(path, separator)):] // keeps a separator at the end
+		folderPart, names := path, []string(nil)
+		if i := strings.IndexAny(path, "*?["); i >= 0 {
+			folderPart = path[:strings.LastIndex(path[:i], separator)+1]
+			names = []string{filepath.Base(path)}
 		}
-		out = append(out, t)
+		for _, folder := range folders {
+			full := folderPart
+			if !direct {
+				full = filepath.Join(folder, folderPart)
+			}
+			canonical, err := canonicalPath(full)
+			t := target{path: canonical, names: names, link: canonical != normalizeCaseForFS(filepath.Clean(full))}
+			if err != nil || !direct && folder == "" {
+				t = target{}
+			} else if names == nil {
+				info, err := os.Stat(full)
+				t.file = err == nil && !info.IsDir() || err != nil && !recursive && !strings.HasSuffix(path, separator)
+			}
+			out = append(out, t)
+		}
 	}
 	return out
 }
 
 var (
-	deleteNames   = []string{"rm", "rmdir", "rd", "del", "erase", "ri", "remove-item", "unlink", "shred", "clear-content"}
+	deleteNames   = []string{"rm", "rmdir", "rd", "del", "erase", "ri", "remove-item", "unlink", "clear-content"}
 	recurseOption = risk(`^-(?:[dfiprvwx]*r[dfiprvwx]*|-recursive|r(?:e(?:c(?:u(?:r(?:se?)?)?)?)?)?(?::\$?\w+)?)$`)
-	deleteOption  = risk(`^-(?:[dfiprvwxuz]+|-(?:force|verbose|dir|one-file-system|preserve-root)|fo(?:rce?)?|verbose|path|literalpath|(?:force|verbose|confirm|whatif):\$?\w+|whatif)$`)
+	otherOption   = risk(`^-(?:[dfiprvwx]+|-(?:force|verbose|dir|one-file-system|preserve-root)|fo(?:rce?)?|path|literalpath|file|directory|hidden|(?:force|verbose|confirm|whatif)(?::\$?\w+)?)$`)
 	valueOption   = risk(`^-(?:filter|include|exclude|erroraction|ea)$`)
 	slashOption   = risk(`^(?:/[a-z])+$`)
-	copyOption    = regexp.MustCompile(`^/[^/]+$`)
-	xargsRm       = regexp.MustCompile(`^(?:sudo\s+)?xargs(?:\s+(?:-[0rt]+|-[nP]\s*\d+|-I\s*(?:\{\}|'\{\}'|"\{\}")|--null|--no-run-if-empty))*\s+(?:sudo\s+)?(?:/(?:usr/)?bin/)?rm(?:\s+|$)`)
+	leadingDots   = regexp.MustCompile(`^(?:\.\.?(?:[/\\]|$))+`)
+	dash          = regexp.MustCompile(`^[-–—―]`)
 )
 
-// deleteTargets returns what a simple command deletes, and whether it understood all of it.
-// more says that the targets come from somewhere else, such as a pipeline.
-func deleteTargets(words []word, shell shellKind, folders []string, more bool) (out []target, ok bool) {
-	if len(words) == 0 || words[0].unknown {
-		return nil, false
-	}
-	name, args := words[0].program(), words[1:]
-	switch {
-	case name == "find" && shell != cmdShell:
-		t, deletes, ok := findTargets(args, shell, folders)
-		return t, deletes && ok
-	case name == "rsync", name == "robocopy":
-		return copyTargets(name, args, shell, folders)
-	case !slices.Contains(deleteNames, name):
-		return nil, false
-	}
-	recursive, onlyPaths := false, false
-	var paths []word
-	for i := 0; i < len(args); i++ {
-		w := args[i]
-		slashes := shell == cmdShell || shell == powerShell && slices.Contains([]string{"rmdir", "rd", "del", "erase"}, name)
-		switch {
-		case onlyPaths, w.raw == "":
-			paths = append(paths, w)
-		case w.text == "--" && shell == bashShell:
+// arguments returns the paths after a command, and the names that -Filter or -Include want. ok is false when it doesn't know an option.
+func (shell shellKind) arguments(words []word) (paths []word, names []string, recursive, ok bool) {
+	names = []string{"*"}
+	onlyPaths := false
+	for i := 1; i < len(words); i++ {
+		switch option := strings.ToLower(words[i].text); {
+		case onlyPaths:
+			paths = append(paths, words[i])
+		case option == "--" && shell == bashShell:
 			onlyPaths = true
-		case slashes && slashOption.MatchString(w.text):
-			recursive = recursive || strings.Contains(strings.ToLower(w.text), "/s")
-		case recurseOption.MatchString(w.text), recurseOption.MatchString(w.raw):
+		case shell != bashShell && slashOption.MatchString(option):
+			recursive = recursive || strings.Contains(option, "/s")
+		case recurseOption.MatchString(option):
 			recursive = true
-		case name == "shred" && (w.text == "-n" || w.text == "-s") && i+1 < len(args), valueOption.MatchString(w.text) && i+1 < len(args) && shell == powerShell:
-			for i++; i+1 < len(args) && args[i+1].listed; i++ {
+		case valueOption.MatchString(option) && i+1 < len(words):
+			if i++; (option == "-filter" || option == "-include") && !words[i].unknown {
+				names = strings.Split(words[i].text, ",")
 			}
-		case deleteOption.MatchString(w.text), deleteOption.MatchString(w.raw):
-		case strings.HasPrefix(w.text, "-"), strings.HasPrefix(w.text, "–"), strings.HasPrefix(w.text, "—"), strings.HasPrefix(w.text, "―"):
-			return nil, false
+		case otherOption.MatchString(option):
+		case dash.MatchString(option):
+			return nil, nil, false, false
 		default:
-			paths = append(paths, w)
+			paths = append(paths, words[i])
 		}
 	}
+	return paths, names, recursive, true
+}
+
+// deleteTargets returns what a simple command deletes, and whether it understood its options.
+func (d *deletes) deleteTargets(words []word, shell shellKind, folders []string) (out []target, ok bool) {
+	paths, _, recursive, ok := shell.arguments(words)
+	isDir := words[0].program() == "rmdir" || words[0].program() == "rd"
 	for _, w := range paths {
-		for _, t := range w.targets(shell, folders, recursive) {
+		for _, t := range d.targets(w, shell, folders, recursive) {
 			switch {
-			case (name == "rmdir" || name == "rd") && !recursive && t.path != "" && t.names == nil:
+			case t.path == "" || t.names != nil:
+			case isDir && !recursive:
 				t.file = true // it only deletes empty folders
-			case shell == cmdShell && recursive && name != "rmdir" && name != "rd" && t.path != "" && t.names == nil && t.file:
+			case shell == cmdShell && recursive && !isDir && t.file:
 				t = target{path: filepath.Dir(t.path), names: []string{filepath.Base(t.path)}} // del /s goes into every folder
 			}
 			out = append(out, t)
 		}
 	}
-	return out, len(out) > 0 || more
+	return out, ok
 }
 
-// copyTargets returns the folder that a copy with deleting makes equal to another one.
-func copyTargets(name string, args []word, shell shellKind, folders []string) (out []target, ok bool) {
-	var paths []word
-	mixed := false // an option after the paths may have a value that looks like a path
-	for _, w := range args {
-		if strings.HasPrefix(w.text, "-") || name == "robocopy" && copyOption.MatchString(w.text) {
-			mixed = mixed || len(paths) > 0 && name == "rsync"
-			continue
-		}
-		paths = append(paths, w)
-	}
-	if len(paths) < 2 {
-		return nil, false
-	}
-	switch {
-	case name == "robocopy":
-		paths = paths[1:2]
-	case !mixed:
-		paths = paths[len(paths)-1:]
-	}
-	for _, w := range paths {
-		if strings.Contains(w.text, ":") && name == "rsync" {
-			w.unknown = true // on another computer
-		}
-		for _, t := range w.targets(shell, folders, true) {
-			t.file = false
-			out = append(out, t)
-		}
-	}
-	return out, true
-}
-
-// findTargets returns where find looks and for which names, and whether it deletes what it finds.
-func findTargets(args []word, shell shellKind, folders []string) (out []target, deletes, ok bool) {
-	i := 0
-	for i < len(args) && !strings.HasPrefix(args[i].text, "-") && args[i].text != "!" {
-		i++
-	}
-	where := args[:i]
-	if i == 0 {
-		if len(args) > 0 && !strings.HasPrefix(args[0].text, "-") || len(args) > 0 && slices.Contains([]string{"-L", "-H", "-P"}, args[0].text) {
-			return nil, false, false
-		}
-		where = []word{{text: "."}}
-	}
-	names := []string{}
-	for ; i < len(args); i++ {
-		switch text := args[i].text; text {
-		case "-o", "-or", "!", "-not", ",":
-			names = nil
-		case "-name", "-iname":
-			if i++; i < len(args) && names != nil && !deletes {
-				if args[i].unknown {
-					return nil, deletes, false
-				}
-				names = []string{args[i].text}
+// findTargets returns where find looks and for which names. ok is false when it isn't sure, also about whether find deletes them itself.
+func (d *deletes) findTargets(args []word, folders []string, shouldDelete bool) (out []target, ok bool) {
+	var where []word
+	var names []string
+	named, all, deletes := false, false, false // named is since the last -o
+	for i := 0; i < len(args); i++ {
+		switch text := args[i].text; {
+		case args[i].unknown, deletes && !dash.MatchString(text) && !slices.Contains([]string{"{}", ";", "+", ")"}, text),
+			text == "-L", text == "-H", text == "-follow", strings.HasPrefix(text, "-printf"), strings.HasPrefix(text, "-fprint"):
+			return nil, false
+		case text == "-o" || text == "-or":
+			all, named = all || !named, false
+		case text == "!" || text == "-not" || text == ",":
+			all = true
+		case (text == "-name" || text == "-iname") && i+1 < len(args) && !args[i+1].unknown:
+			i++
+			names, named = append(names, args[i].text), true
+		case strings.HasPrefix(text, "-exec"), strings.HasPrefix(text, "-ok"), text == "-delete":
+			if i+1 < len(args) && args[i+1].program() == "rm" {
+				i++
+			} else if text != "-delete" {
+				return nil, false
 			}
-		case "-delete":
-			deletes = true
-		case "-exec", "-execdir", "-ok", "-okdir":
-			if i++; i >= len(args) || args[i].program() != "rm" || args[i].unknown {
-				return nil, true, false
-			}
-			for i++; i < len(args) && args[i].text != ";" && args[i].text != "+"; i++ {
-				if args[i].text != "{}" && args[i].text != "--" && !deleteOption.MatchString(args[i].text) {
-					return nil, true, false
-				}
-			}
-			deletes = true
+			all, deletes = all || !named, true
+		case len(where) == i && !dash.MatchString(text) && text != "(":
+			where = append(where, args[i])
 		}
 	}
-	if len(names) == 0 {
+	if all || !named {
 		names = []string{"*"}
 	}
-	return inFolders(where, names, shell, folders), deletes, true
+	return d.inFolders(where, names, bashShell, folders), deletes == shouldDelete
 }
 
-func inFolders(where []word, names []string, shell shellKind, folders []string) (out []target) {
+func (d *deletes) inFolders(where []word, names []string, shell shellKind, folders []string) (out []target) {
+	if len(where) == 0 {
+		where = []word{{text: "."}}
+	}
 	for _, w := range where {
-		for _, t := range w.targets(shell, folders, true) {
-			if !t.file && (t.names == nil || names[0] != "*") {
+		for _, t := range d.targets(w, shell, folders, true) {
+			if t.file && shell == powerShell { // with -Recurse it looks for the name in every folder
+				t = target{path: filepath.Dir(t.path), names: []string{filepath.Base(t.path)}}
+			}
+			if t.names != nil && names[0] != "*" {
+				t.path = "" // a wildcard can lead through a link
+			} else if t.names == nil && !t.file {
 				t.names = names
 			}
 			out = append(out, t)
@@ -709,98 +460,40 @@ func inFolders(where []word, names []string, shell shellKind, folders []string) 
 }
 
 // listedTargets returns what a command that lists files passes to a pipeline, or nil when that can't be told.
-func listedTargets(words []word, shell shellKind, folders []string) []target {
+func (d *deletes) listedTargets(words []word, shell shellKind, folders []string) []target {
 	if len(words) == 0 || words[0].unknown {
 		return nil
 	}
-	name, args := words[0].program(), words[1:]
-	if shell == bashShell {
-		if name != "find" {
-			return nil
+	switch name := words[0].program(); {
+	case name == "find" && shell == bashShell:
+		if out, ok := d.findTargets(words[1:], folders, false); ok {
+			return out
 		}
-		out, deletes, ok := findTargets(args, shell, folders)
-		if !ok || deletes || slices.ContainsFunc(args, func(w word) bool { return strings.HasPrefix(w.text, "-printf") || strings.HasPrefix(w.text, "-fprint") }) {
-			return nil
-		}
-		return out
-	}
-	if shell != powerShell || !slices.Contains([]string{"get-childitem", "gci", "dir", "ls"}, name) {
-		return nil
-	}
-	var where []word
-	names := []string{}
-	for i := 0; i < len(args); i++ {
-		w := args[i]
-		option := strings.ToLower(w.raw)
-		switch {
-		case recurseOption.MatchString(option), slices.Contains([]string{"-force", "-file", "-directory", "-hidden", "-path", "-literalpath"}, option):
-		case slices.Contains([]string{"-filter", "-include", "-exclude", "-depth", "-erroraction", "-ea"}, option) && i+1 < len(args):
-			var values []string
-			for i++; ; i++ {
-				if args[i].unknown {
-					return nil
-				}
-				values = append(values, args[i].text)
-				if i+1 == len(args) || !args[i+1].listed {
-					break
-				}
-			}
-			if option == "-filter" || option == "-include" {
-				names = values
-			}
-		case strings.HasPrefix(option, "-"):
-			return nil
-		case len(where) == 0, w.listed:
-			where = append(where, w)
-		case len(names) == 0 && !w.unknown:
-			names = []string{w.text}
-		default:
-			return nil
+	case slices.Contains([]string{"get-childitem", "gci", "dir", "ls"}, name) && shell == powerShell:
+		if where, names, _, ok := shell.arguments(words); ok && len(where) < 2 {
+			return d.inFolders(where, names, shell, folders)
 		}
 	}
-	if len(where) == 0 {
-		where = []word{{text: "."}}
-	}
-	if len(names) == 0 {
-		names = []string{"*"}
-	}
-	return inFolders(where, names, shell, folders)
+	return nil
 }
 
 // harmlessPermissions reports whether a command only changes permissions inside the project or the temporary folder.
-func (d *deletes) harmlessPermissions(words []word, folders []string) bool {
-	if d.places == nil {
+func (d *deletes) harmlessPermissions(words []word, shell shellKind, folders []string) bool {
+	args := slices.DeleteFunc(slices.Clone(words[1:]), func(w word) bool {
+		return strings.HasPrefix(w.text, "-") || shell != bashShell && slashOption.MatchString(w.text)
+	})
+	switch name := words[0].program(); {
+	case d.places == nil || len(args) == 0:
 		return false
+	case name == "chmod", name == "chown":
+		args = args[1:] // the mode or the owner
+	case name == "icacls":
+		args = args[:1]
 	}
-	var paths []word
-	skip := words[0].program() == "chmod" || words[0].program() == "chown" // the mode or the owner
-	for i, w := range words[1:] {
-		switch {
-		case strings.HasPrefix(w.text, "-"):
-			if strings.Contains(w.text, "=") {
-				return false
-			}
-		case skip:
-			skip = false
-		case words[0].program() == "chmod", words[0].program() == "chown",
-			words[0].program() == "icacls" && i == 0, words[0].program() == "takeown" && strings.EqualFold(words[i].text, "/f"):
-			paths = append(paths, w)
-		}
-	}
-	for _, w := range paths {
-		for _, t := range w.targets(powerShellOr(bashShell), folders, true) {
-			in := func(folder string) bool { return within(t.path, []string{folder}) }
-			if t.path == "" || !(in(d.places.project) && !d.places.protected && !slices.ContainsFunc(d.places.inSystem, in)) && !slices.ContainsFunc(d.places.temp, in) {
-				return false
-			}
-		}
-	}
-	return len(paths) > 0
-}
-
-func powerShellOr(shell shellKind) shellKind {
-	if runtime.GOOS == "windows" {
-		return powerShell
-	}
-	return shell
+	return len(args) > 0 && !slices.ContainsFunc(args, func(w word) bool {
+		return slices.ContainsFunc(d.targets(w, shell, folders, true), func(t target) bool {
+			where := d.places.where(t)
+			return t.path == "" || where != inProject && where != inTemp
+		})
+	})
 }

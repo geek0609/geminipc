@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -18,10 +19,10 @@ const (
 
 // atStart matches where a command name can begin, also inside quotes, so that bash -c "rm x" counts
 // while docker run --rm and git rm do not.
-const atStart = "(?:^|[\\n;&|(){\"'`]|\\$[\\w:]+\\s*=\\s*|(?:^|[\\s;&|(){])(?:then|do|else|/c|/k|-exec|-execdir|-ok|-okdir|" + wrapped + ")\\s)\\s*(?:\\w+=\\S*\\s+)*(?:[^\\s\"']*[/\\\\])?"
+const atStart = "(?:^|[\\n;&|(){\"'`!]|\\$[\\w:]+\\s*=\\s*|(?:^|[\\s;&|(){\"'@])(?:if|elif|while|until|then|do|else|if\\s+(?:not\\s+)?exist\\s+(?:\"[^\"]*\"|\\S+)|timeout\\s+\\S+|/c|/k|-exec|-execdir|-ok|-okdir|" + wrapped + ")\\s)\\s*(?:\\w+=\\S*\\s+)*(?:[^\\s\"']*[/\\\\])?"
 
 // wrapped is a program that runs the command after it, with its options, such as sudo -u root.
-const wrapped = `(?:sudo|doas|env|xargs|nohup|time|nice|exec|command|busybox)(?:\s+-\S+(?:\s+[^\s-]\S*)?|\s+\w+=\S*)*`
+const wrapped = `(?:sudo|doas|env|xargs|nohup|time|nice|exec|command|busybox|wsl(?:\.exe)?)(?:\s+-\S+(?:\s+[^\s-]\S*)?|\s+\w+=\S*)*`
 
 const (
 	deletesFiles = "deletes files for good"
@@ -44,7 +45,7 @@ var risks = []struct {
 	level   level
 	pattern *regexp.Regexp
 }{
-	deleteRisk:     {deletesFiles, needsKey, risk(atStart + `(?:rm|rmdir|rd|del|erase|ri|unlink|shred|remove-item|clear-content)(?:\.exe)?(?:[\s/]|$)|\bfind\s(?:[^\n;|]*\s)?-delete\b|\brsync\s[^\n;|]*--delete|\brobocopy\s[^\n;|]*/(?:mir|purge)\b|\[(?:system\.)?io\.(?:file|directory)\]::delete`)}, // unless deletes.go can tell what it hits
+	deleteRisk:     {deletesFiles, needsKey, risk(atStart + `(?:rm|rmdir|rd|del|erase|ri|unlink|shred|remove-item|clear-content)(?:\.exe)?(?:[\s/]|$)|\bfind\s(?:(?:\\;|[^\n;|])*\s)?-delete\b|\brsync\s[^\n;|]*--del|\brobocopy\s[^\n;|]*/(?:mir|purge)\b|\[(?:system\.)?io\.(?:file|directory)\]::delete`)}, // unless deletes.go can tell what it hits
 	diskRisk:       {changesDisk, needsKey, risk(atStart + `(?:mkfs\S*|diskpart|fdisk|parted|wipefs|format-volume|clear-disk|initialize-disk|remove-partition|format(?:\.com)?\s+[a-z]:|dd\s[^\n;|]*\bof=|(?:shred|blkdiscard)\s(?:[^\n;|&]*[\s"'])?/dev/r?(?:sd|hd|vd|nvme|mmcblk|disk)|diskutil\s+(?:erase|partition|secureerase|zerodisk|reformat|apfs\s+(?:delete|erase)))|(?:>|\btee\s[^\n;|]*)\s*/dev/r?(?:sd|hd|vd|nvme|mmcblk|disk)`)},
 	permissionRisk: {"changes permissions outside the project", lookTwice, risk(atStart + `(?:(?:chmod|chown)\s[^\n;|]*(?:(?-i:-[a-z]*R)|--recursive)|takeown\s|icacls\s[^\n;|]*/(?:t|reset)\b)`)}, // inside it, deletes.go takes these out
 	{"discards git work or rewrites history", lookTwice, risk(`\bgit\s[^\n;&|]*(?:\breset\s[^\n;&|]*--hard|\bclean\s[^\n;&|]*(?:-[a-z]*f|--force)|\bcheckout\s(?:[^\n;&|]*\s)?--\s+["\']?(?:\.|\*|:/)["\']?(?:\s|$)|\bstash\s+(?:drop|clear)\b|\bpush\b[^\n;&|]*(?:--force(?:["\'\s;&|)]|$)|--mirror|--delete|\s-[a-z]*f\b|\s["\']?\+))`)},
@@ -68,7 +69,7 @@ func assess(command, cwd string) (level, string) {
 
 // assessIn looks up the places only for a command that needs them.
 func assessIn(command string, find func() *places) (level, string) {
-	clean := withoutText(command)
+	clean := withoutText(joinLines(command))
 	found, rest := atOnce, clean
 	if risks[deleteRisk].pattern.MatchString(clean) || risks[permissionRisk].pattern.MatchString(clean) {
 		found, rest = judgeDeletes(clean, find())
@@ -91,6 +92,19 @@ func assessIn(command string, find func() *places) (level, string) {
 		}
 	}
 	return found, strings.Join(why, "; ")
+}
+
+var (
+	lineEnds = map[bool]*regexp.Regexp{true: regexp.MustCompile("\\s`\r?\n"), false: regexp.MustCompile(`\s\\\n`)}
+	comment  = regexp.MustCompile("#.*[\\\\`]\r?\n") // it ends with its line
+)
+
+// joinLines joins the lines of a command that goes on in the next line.
+func joinLines(command string) string {
+	if comment.MatchString(command) {
+		return command
+	}
+	return lineEnds[runtime.GOOS == "windows"].ReplaceAllString(command, " ")
 }
 
 type hold struct {
