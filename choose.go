@@ -23,7 +23,7 @@ type choice struct {
 
 var errBack = errors.New("back to the choices")
 
-const setupCommands = "To sign in with Google, run geminipc setup hosted. To use your own domain, run geminipc setup with an address on it, such as geminipc setup pc.example.com"
+const setupCommands = "To sign in with Google, run geminipc setup google. To use your own domain, run geminipc setup with an address on it, such as geminipc setup pc.example.com"
 
 func choices(s settings) []choice {
 	where := "on geminipc's domain"
@@ -155,7 +155,7 @@ func setupCmd(args []string) error {
 		}
 	default:
 		if err = setupOwnDomain(args[0]); errors.Is(err, errNoAddress) {
-			err = fmt.Errorf("%w. To sign in with Google, run geminipc setup hosted. To see the choices, run geminipc setup", err)
+			err = fmt.Errorf("%w. To sign in with Google, run geminipc setup google. To see the choices, run geminipc setup", err)
 		}
 	}
 	if err == nil {

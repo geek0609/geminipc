@@ -133,7 +133,7 @@ func TestFirstStart(t *testing.T) {
 		for _, text := range []string{"", "x", "2", "2\n", "2\nwrong", "2\n\n"} {
 			typed(t, text)
 			_, _, err := firstStart(t)
-			if err == nil || !strings.Contains(err.Error(), "geminipc setup hosted") || !strings.Contains(err.Error(), "geminipc setup pc.example.com") || settingsFile() != "" {
+			if err == nil || !strings.Contains(err.Error(), "geminipc setup google") || !strings.Contains(err.Error(), "geminipc setup pc.example.com") || settingsFile() != "" {
 				t.Errorf("%q: %v", text, err)
 			}
 		}
@@ -262,9 +262,9 @@ func TestSetupCommand(t *testing.T) {
 		text, want string
 		args       []string
 	}{
-		"no answer":    {"", "geminipc setup hosted", nil},
-		"not a choice": {"", "geminipc setup hosted", []string{"temporary"}},
-		"a web page":   {"", "geminipc setup hosted", []string{"https://pc.example.com"}},
+		"no answer":    {"", "geminipc setup google", nil},
+		"not a choice": {"", "geminipc setup google", []string{"temporary"}},
+		"a web page":   {"", "geminipc setup google", []string{"https://pc.example.com"}},
 		"Cloudflare's": {"", "belongs to Cloudflare", []string{"x.trycloudflare.com"}},
 	} {
 		typed(t, x.text)
