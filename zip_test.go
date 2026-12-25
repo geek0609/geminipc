@@ -200,7 +200,7 @@ func TestZipChecksAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	z := &folderZip{root: root, policy: newPathPolicy(nil, nil).matcher()}
-	if err := z.add(dir, ""); err != nil || len(z.files) != 5 {
+	if err := z.add(dir, "", z.root); err != nil || len(z.files) != 5 {
 		t.Fatal(err, z.files)
 	}
 	for _, name := range []string{"swapped", "two", "gone.txt"} {
@@ -248,7 +248,7 @@ func TestZipOddFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	z := &folderZip{root: root, policy: newPathPolicy(nil, nil).matcher()}
-	if err := z.add(dir, ""); err != nil {
+	if err := z.add(dir, "", z.root); err != nil {
 		t.Fatal(err)
 	}
 	pipe := filepath.Join(dir, "swapped.txt")

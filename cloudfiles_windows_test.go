@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -81,5 +82,12 @@ func TestGrepInCloudFolder(t *testing.T) {
 	cloudFolder(t, root)
 	if got := callTool(t, s, "grep_files", object{"path": root, "query": "needle"}); got != "sub/a.txt:1: needle" {
 		t.Errorf("got %q", got)
+	}
+	s.configureProtection(settings{Key: s.key, DenyPaths: []string{filepath.Join(root, "SUB")}})
+	put(t, filepath.Join(root, "more", "b.txt"), "needle")
+	for _, tool := range []string{"grep_files", "search_files"} {
+		if got := callTool(t, s, tool, object{"path": root, "query": "needle"}); !strings.HasPrefix(got, "more/b.txt") || strings.Contains(got, "a.txt") {
+			t.Errorf("%s: %s", tool, got)
+		}
 	}
 }

@@ -326,6 +326,11 @@ func TestMacPathAliases(t *testing.T) {
 		if got := callTool(t, s, "read_file", object{"path": alias + "/ok.txt"}); got != "fine" {
 			t.Error(got)
 		}
+		for _, tool := range []string{"search_files", "list_files"} {
+			if got := callTool(t, s, tool, object{"path": alias}); !strings.Contains(got, "ok.txt") || strings.Contains(got, "geminipc") {
+				t.Errorf("%s: %s", tool, got)
+			}
+		}
 	}
 }
 

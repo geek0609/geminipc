@@ -34,7 +34,7 @@ type folderZip struct {
 	blocked int // only counted, because Gemini doesn't get to see their names in other tools either
 }
 
-type zipFile struct{ path, name string }
+type zipFile struct{ path, name, place string } // place is from pathMatcher.entry
 
 func (z *folderZip) skip(name, why string) {
 	if len(z.leftOut) == maxLeftOut {
@@ -52,6 +52,10 @@ func (z *folderZip) check(path string) error {
 	if err != nil || unusualPath(target) || z.policy.matches(target) {
 		return errPathBlocked
 	}
+	return z.inside(target)
+}
+
+func (z *folderZip) inside(target string) error {
 	if !within(target, []string{z.root}) {
 		return errLeadsOut
 	}
@@ -70,15 +74,27 @@ func (z *folderZip) leave(name string, err error) {
 	}
 }
 
-// add finds the files of a folder. prefix is the folder's name in the ZIP, with a / at the end.
-func (z *folderZip) add(folder, prefix string) error {
-	entries, err := os.ReadDir(folder)
-	if err != nil {
+// add finds the files of a folder. prefix is the folder's name in the ZIP, with a / at the end, and place
+// its canonical path or "".
+func (z *folderZip) add(folder, prefix, place string) error {
+	in, err := z.policy.list(folder, place)
+	if errors.Is(err, errPathBlocked) {
+		z.blocked++
+	} else if err != nil {
 		z.skip(cmp.Or(prefix, "everything"), "this folder could not be read")
 	}
-	for _, e := range entries {
+	for _, e := range in.entries {
 		path, name := filepath.Join(folder, e.Name()), prefix+e.Name()
-		if err := z.check(path); err != nil {
+		place, blocked := z.policy.entry(in, e)
+		var err error
+		if blocked {
+			err = errPathBlocked
+		} else if place != "" {
+			err = z.inside(place)
+		} else {
+			err = z.check(path)
+		}
+		if err != nil {
 			z.leave(name, err)
 			continue
 		}
@@ -93,13 +109,13 @@ func (z *folderZip) add(folder, prefix string) error {
 		case info.IsDir() && !e.IsDir(): // following it could go in circles
 			z.skip(name, "a link to a folder. What it leads to is inside this folder and handled there")
 		case info.IsDir():
-			if err := z.add(path, name+"/"); err != nil {
+			if err := z.add(path, name+"/", place); err != nil {
 				return err
 			}
 		case !ordinaryFile(info):
 			z.leave(name, errNotOrdinary)
 		default:
-			z.files = append(z.files, zipFile{path, name})
+			z.files = append(z.files, zipFile{path, name, place})
 			if z.size += info.Size(); len(z.files) > maxZipFiles || z.size > maxZipBytes {
 				return errZipTooBig
 			}
@@ -135,7 +151,7 @@ func (z *folderZip) write(w io.Writer, scrubber *secretScrubber) error {
 
 // copy returns only errors of the ZIP itself. One bad file must not cost the user the rest.
 func (z *folderZip) copy(zw *zip.Writer, f zipFile) error {
-	src, info, err := openChecked(f.path, z.check) // again, because a link may have changed since
+	src, info, err := z.policy.openFound(f.path, f.place, z.check) // checks again, because a link may have changed since
 	if err != nil {
 		z.leave(f.name, err)
 		return nil
@@ -204,7 +220,7 @@ func (s *server) serveZip(w http.ResponseWriter, folder string) {
 		return
 	}
 	z := &folderZip{root: root, policy: s.currentPolicy().matcher()}
-	if err := z.add(folder, ""); err != nil {
+	if err := z.add(folder, "", root); err != nil {
 		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
 		return
 	}

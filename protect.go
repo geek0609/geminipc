@@ -379,6 +379,11 @@ type pathMatcher struct {
 	allowed        []string
 }
 
+// normalizeReal is canonicalPath for a path that is known to be the real one, such as from openedPath.
+func normalizeReal(real string) string {
+	return normalizeCaseForFS(filepath.Clean(stripWindowsLongPrefix(real)))
+}
+
 func (p *pathPolicy) matcher() pathMatcher {
 	var m pathMatcher
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -416,9 +421,12 @@ func (p *pathPolicy) matcher() pathMatcher {
 
 // within reports whether target is one of the folders or files, or inside one.
 func within(target string, folders []string) bool {
-	sep := string(filepath.Separator)
 	return slices.ContainsFunc(folders, func(d string) bool {
-		return target == d || strings.HasPrefix(target, strings.TrimSuffix(d, sep)+sep)
+		if target == d {
+			return true
+		}
+		rest, ok := strings.CutPrefix(target, strings.TrimSuffix(d, string(filepath.Separator)))
+		return ok && rest != "" && rest[0] == filepath.Separator
 	})
 }
 

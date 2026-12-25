@@ -21,13 +21,24 @@ func TestPipesAreNotOpened(t *testing.T) {
 	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink(pipe, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
 	put(t, filepath.Join(dir, "z.txt"), "needle\n")
+	opened := make(chan struct{})
+	go func() { // waits until something opens the pipe to read it
+		if f, err := os.OpenFile(pipe, os.O_WRONLY, 0); err == nil {
+			f.Close()
+		}
+		close(opened)
+	}()
+	time.Sleep(50 * time.Millisecond)
 	calls := map[string]object{
 		"grep_files": {"path": dir, "query": "needle"},
 		"read_file":  {"path": pipe},
 		"edit_file":  {"path": pipe, "old_text": "a", "new_text": "b"},
 	}
-	want := map[string]string{"grep_files": "z.txt:1: needle\n[not searched: 1 pipe or device]", "read_file": "not an ordinary file", "edit_file": "not an ordinary file"}
+	want := map[string]string{"grep_files": "z.txt:1: needle\n[not searched: 2 pipes or devices]", "read_file": "not an ordinary file", "edit_file": "not an ordinary file"}
 	for tool, args := range calls {
 		done := make(chan string, 1)
 		go func() { done <- callTool(t, s, tool, args) }()
@@ -42,6 +53,15 @@ func TestPipesAreNotOpened(t *testing.T) {
 	}
 	if got := callTool(t, s, "grep_files", object{"path": pipe, "query": "needle"}); !strings.Contains(got, "1 pipe or device") {
 		t.Error(got)
+	}
+	select {
+	case <-opened:
+		t.Error("the pipe was opened")
+	default:
+		if f, err := os.OpenFile(pipe, os.O_RDONLY|openNoWait, 0); err == nil { // so that the function above ends
+			<-opened
+			f.Close()
+		}
 	}
 
 	// and copying one to another drive

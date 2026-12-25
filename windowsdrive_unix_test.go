@@ -51,6 +51,13 @@ func TestDenyPathsOnWindowsDrive(t *testing.T) {
 		if got := callTool(t, s, "read_file", object{"path": filepath.Join(dir, "LONGFO~1", "a.txt")}); got != "fine" {
 			t.Error(got)
 		}
+		if got := callTool(t, s, "grep_files", object{"path": filepath.Join(dir, "LONGFO~1"), "query": "fine"}); got != "a.txt:1: fine" {
+			t.Error(got)
+		}
+		if got := callTool(t, s, "grep_files", object{"path": filepath.Join(dir, "SECRET~1"), "query": "hidden"}); got != blocked {
+			t.Error(got)
+		}
+		os.RemoveAll(filepath.Join(dir, "Long Folder Name"))
 	} else {
 		t.Log("no short names here")
 	}
@@ -58,6 +65,16 @@ func TestDenyPathsOnWindowsDrive(t *testing.T) {
 		for _, tool := range []string{"read_file", "write_file", "download_link", "trash_file"} {
 			if got := callTool(t, s, tool, object{"path": path, "content": "x"}); got != blocked {
 				t.Errorf("%s %s: %s", tool, path, got)
+			}
+		}
+	}
+	if err := os.Symlink(filepath.Join(dir, "secret folder"), filepath.Join(dir, "link")); err != nil {
+		t.Log(err)
+	}
+	for _, start := range []string{dir, strings.ToLower(dir)} {
+		for _, tool := range []string{"search_files", "grep_files"} {
+			if got := callTool(t, s, tool, object{"path": start, "query": "e"}); !strings.HasPrefix(got, "Other~1.txt") || strings.Contains(strings.ToLower(got), "key") || strings.Contains(got, "link") {
+				t.Errorf("%s %s: %s", tool, start, got)
 			}
 		}
 	}
