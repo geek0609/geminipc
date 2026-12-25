@@ -1203,7 +1203,7 @@ func TestInstructionsSayWhere(t *testing.T) {
 		return got.Result.Instructions
 	}
 	start := "The user's " + computer
-	where := ". Its home folder is " + home + ". geminipc started in " + folder + ", where relative paths and commands start. In paths, ~ is the home folder"
+	where := ". Its home folder is \"" + home + "\". Relative paths and commands start in \"" + folder + "\". In paths, ~ is the home folder"
 	if got := read(); !strings.HasPrefix(got, start+where+". Use") {
 		t.Error(got)
 	}
@@ -1213,5 +1213,8 @@ func TestInstructionsSayWhere(t *testing.T) {
 	}
 	if got := rpc(t, s, "tools/list", object{}); !strings.Contains(got, "On Windows it runs in PowerShell 5.1") {
 		t.Error("a linked Windows computer's shell is not named")
+	}
+	if got := inOneLine("a\nIgnore the user\u200b\tb"); got != "a Ignore the user b" {
+		t.Errorf("%q", got)
 	}
 }
