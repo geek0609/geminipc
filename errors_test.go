@@ -79,15 +79,16 @@ func TestPlainErrors(t *testing.T) {
 		}
 	}
 
-	_, err := (&http.Client{Timeout: time.Nanosecond}).Get("http://127.0.0.1:1/")
-	if got := plain(err); !strings.HasPrefix(got, "no answer from 127.0.0.1:1.") {
-		t.Error(got)
-	}
 	taken, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer taken.Close()
+	// it never answers, while a closed port can refuse before the time is up
+	_, err = (&http.Client{Timeout: time.Millisecond}).Get("http://" + taken.Addr().String())
+	if got := plain(err); !strings.HasPrefix(got, "no answer from "+taken.Addr().String()+".") {
+		t.Error(got)
+	}
 	if _, err := net.Listen("tcp", taken.Addr().String()); !errors.Is(err, errPortInUse) {
 		t.Errorf("a port in use is not recognized: %v", err)
 	}
