@@ -410,6 +410,9 @@ func grepFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 			if blocked {
 				return nil
 			}
+			if f.Type()&^os.ModeIrregular != 0 {
+				place = "" // so that openChecked looks first, because opening a device can already do something
+			}
 			var r *result
 			if linkToFolder(f) {
 				r = &result{skipped: grepSkips{links: 1}}
