@@ -63,6 +63,7 @@ var wholeFolders = risk(
 
 // mustAsk reports whether a risky command is one of the riskiest.
 func mustAsk(command string) bool {
+	command = withoutText(command)
 	for _, r := range risks {
 		if r.ask != nil && r.pattern.MatchString(command) && r.ask.MatchString(command) {
 			return true
@@ -74,6 +75,7 @@ func mustAsk(command string) bool {
 func risk(pattern string) *regexp.Regexp { return regexp.MustCompile("(?i)" + pattern) }
 
 func riskOf(command string) string {
+	command = withoutText(command)
 	var found []string
 	for _, r := range risks {
 		if r.pattern.MatchString(command) {
