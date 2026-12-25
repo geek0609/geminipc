@@ -13,6 +13,13 @@ import (
 func deletePlaces(t *testing.T) (project string) {
 	t.Helper()
 	root := t.TempDir()
+	if runtime.GOOS == "darwin" { // there it is in /var, a system folder
+		var err error
+		if root, err = os.MkdirTemp("/private/tmp", "geminipc-test-"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(root) })
+	}
 	home, temp := filepath.Join(root, "home"), filepath.Join(root, "temp")
 	project = filepath.Join(home, "code", "project")
 	for _, dir := range []string{temp, filepath.Join(home, "Documents"), filepath.Join(home, "code", "other"), filepath.Join(root, "outside"),
