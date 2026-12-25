@@ -3,6 +3,7 @@ package main
 import "testing"
 
 func TestTextIsNotACommand(t *testing.T) {
+	project := placesFor(deletePlaces(t))
 	for _, c := range []string{
 		"find . -print0 | xargs -0 grep rm",
 		"find . | xargs -r grep rm",
@@ -46,7 +47,7 @@ func TestTextIsNotACommand(t *testing.T) {
 		"Get-Help Invoke-Expression",
 		"echo '$(rm -rf x)'",
 	} {
-		if why := riskOf(c); why != "" {
+		if why := whyRisky(c, project); why != "" {
 			t.Errorf("%s seen as risky: %s", c, why)
 		}
 	}
@@ -143,7 +144,7 @@ func TestTextIsNotACommand(t *testing.T) {
 		"git commit -m a; rm -rf x",
 		"echo \"rm -rf x\" |\nsh",
 	} {
-		if riskOf(c) == "" {
+		if whyRisky(c, project) == "" {
 			t.Errorf("not seen as risky: %s", c)
 		}
 	}

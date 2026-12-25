@@ -346,7 +346,7 @@ func (s *server) welcome(email string, showSecret bool) string {
 		fmt.Fprintln(&panel, "\n  Save this secret now. It won't be shown again.")
 	}
 	if s.skipAsk {
-		fmt.Fprintf(&panel, "\n  %s\n  Commands that delete whole folders or change a disk run without asking you.\n", styled("1;31", "--dangerously-skip-permissions is on."))
+		fmt.Fprintf(&panel, "\n  %s\n  Deletes outside the project and commands that change a disk run without asking you.\n", styled("1;31", "--dangerously-skip-permissions is on."))
 	}
 	if s.awakeText != "" {
 		fmt.Fprintf(&panel, "\n  %s\n", s.awakeText)

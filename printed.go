@@ -35,41 +35,69 @@ var (
 	// commands that can run text from an earlier one, or give another program one of the names above
 	textRunner = risk(`^(?:(?:if|then|else|do)\s+)*(?:(?:\.|source|eval|iex|invoke-expression|(?:\S*/)?(?:ba|z|da|k)?sh|hash|sal|nal)(?:\s|$)|\S*alias)|\bpath\s*\+?=`)
 
+	hereString = regexp.MustCompile("@[\"']\\s*\n")
+	bracedName = regexp.MustCompile(`(?i)^\$\{(?:env:)?\w+\}`)
+
 	nowhere = regexp.MustCompile(`^>>?\s*(?:/dev/null|\$null|&[12])(?:[\s;&|]|$)`)
 
 	withoutQuotes = strings.NewReplacer(`"`, "", "'", "", `\`, "")
 )
 
 func withoutText(command string) string {
-	if unclearQuotes.MatchString(command) {
+	parts, ok := splitCommand(command, anyShell)
+	if !ok {
 		return command
 	}
 	var out strings.Builder
-	start, piped, quote := 0, false, byte(0)
-	// end finishes the simple command that began at start, and reports false when nothing may be taken out
-	end := func(stop int) bool {
-		part := command[start:stop]
-		trimmed := strings.TrimSpace(part)
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p.text)
 		plain := withoutQuotes.Replace(trimmed)
-		isText := textCommand.MatchString(trimmed)
+		isText, piped := textCommand.MatchString(trimmed), strings.HasPrefix(p.before, "|") && p.before != "||"
 		switch {
 		case isText || piped:
 			if !isText && !outputReader.MatchString(trimmed) || textOption.MatchString(plain) {
-				return false
+				return command
 			}
 		case textRunner.MatchString(plain):
-			return false
+			return command
 		}
 		if isText {
-			part = " text "
+			p.text = " text "
 		}
-		out.WriteString(part)
-		return true
+		out.WriteString(p.text + p.after)
+	}
+	return out.String()
+}
+
+type shellKind int
+
+const (
+	anyShell shellKind = iota // gives up on what the shells read differently, and on groups and redirections
+	bashShell
+	powerShell
+	cmdShell
+)
+
+// part is a simple command with the separators around it, such as | or ;
+type part struct{ before, text, after string }
+
+// splitCommand splits a command at the separators outside quotes. It reports false when it isn't sure where they are.
+func splitCommand(command string, shell shellKind) (parts []part, ok bool) {
+	if unclearQuotes.MatchString(command) || shell != anyShell && hereString.MatchString(command) || shell == cmdShell && strings.Contains(command, "'") {
+		return nil, false
+	}
+	start, before, quote := 0, "", byte(0)
+	end := func(stop, next int) {
+		parts = append(parts, part{before, command[start:stop], command[stop:next]})
+		start, before = next, strings.TrimSpace(command[stop:next])
 	}
 	for i := 0; i < len(command); i++ {
-		c, next := command[i], byte(0)
+		c, next, last := command[i], byte(0), byte(' ')
 		if i+1 < len(command) {
 			next = command[i+1]
+		}
+		if i > 0 {
+			last = command[i-1]
 		}
 		if quote == '\'' {
 			if c == quote {
@@ -77,8 +105,22 @@ func withoutText(command string) string {
 			}
 			continue
 		}
-		if c == '`' || c == '$' && next != 0 && strings.IndexByte("({_", next) >= 0 {
-			return command // it can run something, also between double quotes. $_ is the last argument in bash
+		if c == '`' {
+			return nil, false // runs something in bash and escapes the next character in PowerShell, also between double quotes
+		}
+		if c == '$' && shell != cmdShell {
+			switch {
+			case shell == anyShell && next != 0 && strings.IndexByte("({_", next) >= 0, // $_ is the last argument in bash
+				quote == '"' && next == '(':
+				return nil, false
+			case next == '{':
+				name := bracedName.FindString(command[i:])
+				if name == "" {
+					return nil, false
+				}
+				i += len(name) - 1
+				continue
+			}
 		}
 		if quote == '"' {
 			if c == quote {
@@ -89,45 +131,57 @@ func withoutText(command string) string {
 		switch c {
 		case '"', '\'':
 			quote = c
-		case '(', ')', '{', '}', '#':
-			return command
+		case '(', ')', '{', '}':
+			switch {
+			case shell == anyShell:
+				return nil, false
+			case c == '{' && next == '}': // in find -exec
+				i++
+			default:
+				end(i, i+1)
+			}
+		case '#':
+			if shell == anyShell || last == '<' {
+				return nil, false
+			}
+			if shell != cmdShell && strings.IndexByte(" \t\r\n;&|(){}", last) >= 0 { // a comment
+				stop := strings.IndexByte(command[i:]+"\n", '\n') + i
+				end(i, i)
+				start, i = stop, stop-1
+			}
 		case '<':
 			if next == '<' {
-				return command
+				return nil, false
 			}
-		case '\\': // in a path, but not in front of a space, separator or line end
-			if next != '\\' && next != '.' && next != '*' && next != '_' && !isLetterOrDigit(next) {
-				return command
+		case '\\':
+			if shell == bashShell && next == ';' {
+				i++
+			} else if shell <= bashShell && next != '\\' && next != '.' && next != '*' && next != '_' && !isLetterOrDigit(next) {
+				return nil, false // not just part of a path
 			}
 		case '>':
-			m := nowhere.FindString(command[i:])
-			if m == "" {
-				return command
+			if shell == anyShell && !nowhere.MatchString(command[i:]) {
+				return nil, false
 			}
-			i += len(strings.TrimRight(m, " \t\r\n;&|")) - 1
 		case ';', '\n', '&', '|':
-			if c == '&' && next == '>' {
+			if last == '>' && c != ';' && c != '\n' || c == '&' && next == '>' { // part of a redirection
 				continue
 			}
-			if c == '\n' && piped && strings.TrimSpace(command[start:i]) == "" {
+			if c == '\n' && before != "" && before[0] == '|' && strings.TrimSpace(command[start:i]) == "" {
 				continue // the pipeline goes on in the next line
 			}
-			if !end(i) {
-				return command
-			}
-			from := i
-			piped = c == '|' && next != '|'
-			if c == '|' && (next == '|' || next == '&') { // |& is a pipe too
+			stop := i
+			if next == c && c != ';' && c != '\n' || c == '|' && next == '&' { // |& is a pipe too
 				i++
 			}
-			out.WriteString(command[from : i+1])
-			start = i + 1
+			end(stop, i+1)
 		}
 	}
-	if quote != 0 || !end(len(command)) {
-		return command
+	if quote != 0 {
+		return nil, false
 	}
-	return out.String()
+	end(len(command), len(command))
+	return parts, true
 }
 
 func isLetterOrDigit(c byte) bool {

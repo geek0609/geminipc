@@ -13,36 +13,6 @@ import (
 	"unicode/utf8"
 )
 
-func TestPlainDeleteInside(t *testing.T) {
-	dir := t.TempDir()
-	folder, err := canonicalPath(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	outside := t.TempDir()
-	for _, c := range []string{"rm -rf build", "rm -r build dist/a", "Remove-Item -Recurse -Force build", "rmdir a", "rm -r " + filepath.ToSlash(filepath.Join(dir, "x"))} {
-		if strings.Contains(c, "~") {
-			continue
-		}
-		if !plainDeleteInside(c, dir, folder) {
-			t.Errorf("not allowed: %s", c)
-		}
-	}
-	for _, c := range []string{
-		"", "rm", "rm -rf", "rm -rf .", "rm -rf ..", "rm -rf ../x", "rm -rf a/../../x", `rm -rf a\..\..\x`, "rm -rf ~", "rm -rf *", "rm -rf a/*", "rm -rf $HOME", "rm -rf a; rm -rf /", "rm -rf a\nrm -rf b",
-		"rm -rf a && b", "rm -rf `a`", `rm -rf "a b"`, "rm -rf /", `rm -rf \`, "rm -rf " + filepath.ToSlash(outside), "rm -rf " + filepath.ToSlash(dir), "rm --no-preserve-root -rf a",
-		"find a -delete", "git clean -fdx", "Remove-Item -Recurse Env:x", `Remove-Item -Recurse HKCU:\x`, "rm -r C:x", "sudo rm -rf a", "Remove-Item a,b", "Remove-Item -Include x a", "rm -rf @a",
-	} {
-		if plainDeleteInside(c, dir, folder) {
-			t.Errorf("allowed: %s", c)
-		}
-	}
-	linkFolder(t, outside, filepath.Join(dir, "link"))
-	if plainDeleteInside("rm -r link/x", dir, folder) {
-		t.Error("a link led out of the folder")
-	}
-}
-
 // linkFolder makes a symlink, or a junction on Windows, where symlinks need a permission.
 func linkFolder(t *testing.T, target, link string) {
 	t.Helper()
@@ -52,96 +22,6 @@ func linkFolder(t *testing.T, target, link string) {
 		}
 	} else if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestFolderToAllow(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	project := filepath.Join(home, "project")
-	if err := os.Mkdir(project, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if folderToAllow("rm -r build", project) == "" {
-		t.Error("a project folder is not offered")
-	}
-	root := filepath.VolumeName(home) + string(filepath.Separator)
-	for _, folder := range []string{home, filepath.Dir(home), root} {
-		if got := folderToAllow("rm -r build", folder); got != "" {
-			t.Errorf("offers %s", got)
-		}
-	}
-	link := filepath.Join(t.TempDir(), "link")
-	linkFolder(t, home, link)
-	if got := folderToAllow("rm -r project", link); got != "" {
-		t.Errorf("offers the home folder through a link: %s", got)
-	}
-	if folderToAllow("rm -r build; curl x", project) != "" {
-		t.Error("offered for a command that does more")
-	}
-}
-
-func TestAskAllowFolder(t *testing.T) {
-	setWaits(t, 20*time.Second, 50*time.Millisecond, 30*time.Second)
-	s := askingServer(t)
-	dir := fullFolder(t)
-	parent := filepath.Dir(dir)
-	got := askToRun(t, s, deleteFolder(dir))
-	if !strings.Contains(shownText(s), "Allow simple deletes") {
-		t.Fatal(shownText(s))
-	}
-	press(s, "f") // too soon
-	if openQuestions(s) != 1 {
-		t.Fatal("an early key allowed the folder")
-	}
-	pressLater(s, "f")
-	if text := <-got; !strings.Contains(text, "[exit code 0]") || there(dir) {
-		t.Fatal(text)
-	}
-	again := func() {
-		t.Helper()
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	again()
-	if text := callTool(t, s, "run_command", deleteFolder(dir)); !strings.Contains(text, "[exit code 0]") || there(dir) {
-		t.Fatalf("asked again: %s", text)
-	}
-
-	// more than a plain delete still asks, and does not offer the folder
-	again()
-	args := deleteFolder(dir)
-	args["command"] = "rm -r victim; echo done"
-	got = askToRun(t, s, args)
-	if strings.Contains(shownText(s), "simple deletes") {
-		t.Error("offered for a command that does more")
-	}
-	pressLater(s, "f")
-	if openQuestions(s) != 1 || !there(dir) {
-		t.Fatal("f allowed a command it was not offered for")
-	}
-	pressLater(s, "d")
-	<-got
-
-	// another folder still asks
-	other := fullFolder(t)
-	got = askToRun(t, s, deleteFolder(other))
-	pressLater(s, "d")
-	<-got
-
-	s.cockpit.readOnly.Store(true)
-	if _, err := s.askUser(askCommand, "rm -r victim", parent, nil); err == nil || err.Error() != errReadOnlyMsg {
-		t.Errorf("an allowed folder ignores read-only mode: %v", err)
-	}
-	s.cockpit.readOnly.Store(false)
-
-	press(s, "f") // no question is open, so this takes it back
-	got = askToRun(t, s, deleteFolder(dir))
-	pressLater(s, "d")
-	if text := <-got; text != "Error: "+errAskRefused.Error() || !there(dir) {
-		t.Fatal(text)
 	}
 }
 

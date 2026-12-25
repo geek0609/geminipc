@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// With askInWindow on, the riskiest commands wait for a key in the geminipc window.
+// With askInWindow on, commands with the level needsKey in check.go wait for a key in the geminipc window.
 // Gemini's own check can be talked into anything, but Gemini can't press a key here.
 
 var (
@@ -62,7 +62,6 @@ type question struct {
 	phone        func(id string) // tells the phone; nil without one
 
 	text    string
-	folder  string // F allows deletes in it for this session; "" when that is not offered
 	warned  bool
 	byPhone bool       // who answered, set before done
 	until   time.Time  // when the phone may no longer answer it
@@ -92,27 +91,24 @@ func (s *server) askUser(kind askKind, command, cwd string, meta *callMeta) (tim
 	if meta != nil && meta.ctx != nil {
 		ctx, began = meta.ctx, meta.began
 	}
-	folder, offer, title := "", "", kind.title
+	folder, title := "", kind.title
 	var err error
 	if kind == askCommand {
 		if folder, err = filepath.Abs(cwd); err != nil {
 			return 0, err
 		}
-		offer = folderToAllow(command, folder)
-		if strings.Contains(riskOf(command), changesDisk) {
+		if _, why := assess(command, cwd); strings.Contains(why, changesDisk) {
 			title = askDiskTitle
 		}
 	}
-	text, err := questionText(title, s.scrubber.redact(command), s.scrubber.redact(folder), offer != "", terminalWidth())
+	text, err := questionText(title, s.scrubber.redact(command), s.scrubber.redact(folder), terminalWidth())
 	how, answer := "", "" // for the window and for the recent activity
 	key := questionKey(kind, command, cwd)
 	if err == nil {
 		if s.cockpit.takeGrant(key) {
 			how, answer = "ALLOWED on your phone earlier", "allowed on the phone earlier"
-		} else if kind == askCommand && s.cockpit.folderAllowed(command, folder) {
-			how, answer = "ALLOWED, because you allowed deletes in this folder. Press f to ask again", "allowed for this folder in the window"
 		} else {
-			q := &question{id: rand.Text(), key: key, title: title, command: s.scrubber.redact(command), cwd: s.scrubber.redact(folder), text: text, folder: offer}
+			q := &question{id: rand.Text(), key: key, title: title, command: s.scrubber.redact(command), cwd: s.scrubber.redact(folder), text: text}
 			if s.currentPhone() != nil {
 				q.phone = s.tellPhone
 			}
@@ -341,7 +337,7 @@ func (c *cockpitState) answerKey(b byte) bool {
 	}
 	at := c.showing.at.Load()
 	if at == nil { // not on the screen yet
-		return strings.ContainsRune("aAfFdD", rune(b))
+		return strings.ContainsRune("aAdD", rune(b))
 	}
 	if at.After(c.lastKey) {
 		c.lastKey = *at
@@ -352,10 +348,6 @@ func (c *cockpitState) answerKey(b byte) bool {
 	var answer error
 	switch b {
 	case 'a', 'A':
-	case 'f', 'F':
-		if q.folder == "" {
-			return true
-		}
 	case 'd', 'D':
 		answer = errAskRefused
 	default:
@@ -368,18 +360,8 @@ func (c *cockpitState) answerKey(b byte) bool {
 		}
 		return true
 	}
-	if b == 'f' || b == 'F' {
-		c.folders = append(c.folders, q.folder)
-	}
 	c.settle(q, answer)
 	return true
-}
-
-func (c *cockpitState) folderAllowed(command, cwd string) bool {
-	c.logMu.Lock()
-	folders := slices.Clone(c.folders)
-	c.logMu.Unlock()
-	return slices.ContainsFunc(folders, func(folder string) bool { return plainDeleteInside(command, cwd, folder) })
 }
 
 // The functions below are for answers from the phone.
@@ -469,7 +451,7 @@ func (c *cockpitState) takeGrant(key string) bool {
 
 // questionText builds the question. Every line of the command gets a mark in front, also where it
 // wraps, so no part of it can pass for geminipc's own text. The keys come last, where they stay visible.
-func questionText(title, command, folder string, offerFolder bool, width int) (string, error) {
+func questionText(title, command, folder string, width int) (string, error) {
 	if len(command)+len(folder) > 64<<10 {
 		return "", errAskTooLong
 	}
@@ -496,9 +478,6 @@ func questionText(title, command, folder string, offerFolder bool, width int) (s
 		fmt.Fprintf(&out, "  It takes up %d lines. Scroll up to read all of it.\n", len(lines))
 	}
 	key := func(name string) string { return styled("1;7", "["+name+"]") }
-	if offerFolder {
-		fmt.Fprintf(&out, "  %s Allow simple deletes in this folder until geminipc closes\n", key("F"))
-	}
 	fmt.Fprintf(&out, "  %s Allow   %s Refuse   No answer = refuse\n\n", key("A"), key("D"))
 	return out.String(), nil
 }
