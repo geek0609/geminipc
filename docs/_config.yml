@@ -1,0 +1,14 @@
+# GitHub Pages builds these pages by itself with Jekyll. There is nothing to install or to run.
+title: geminipc
+description: Let Gemini run commands and use the files on your computer.
+permalink: pretty
+
+# The order in the menu. The names come from the headings of the pages.
+nav: [README.md, set-up.md, use.md, stay-in-control.md, add-more.md, fix-or-remove.md, details.md]
+
+defaults:
+  - scope: { path: "" }
+    values: { layout: page }
+
+optional_front_matter:
+  remove_originals: true

@@ -35,7 +35,7 @@ func parseSettings(data []byte) (s settings, err error) {
 	case errors.As(err, &syntax):
 		err = fmt.Errorf("could not read %s: line %d is not valid JSON. Look for a missing or extra comma, quote mark or bracket there or in the line before", file, line(syntax.Offset))
 	case errors.As(err, &kind) && kind.Field != "":
-		err = fmt.Errorf("could not read %s: line %d has the wrong kind of value for %q. To see how to write it, open https://github.com/geek0609/geminipc/blob/main/docs/details.md#settings", file, line(kind.Offset), shownName(kind.Field))
+		err = fmt.Errorf("could not read %s: line %d has the wrong kind of value for %q. To see how to write it, open https://github.com/geek0609/geminipc/blob/main/docs/add-more.md#settings", file, line(kind.Offset), shownName(kind.Field))
 	default:
 		err = fmt.Errorf("could not read %s: it has to be one JSON object, which starts with { on line 1", file)
 	}

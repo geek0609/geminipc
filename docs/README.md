@@ -11,24 +11,30 @@ Open geminipc when you want Gemini to have access. Its window shows what Gemini 
 
 ## Install
 
-**Windows** (in PowerShell)
+### Windows
+
+Open PowerShell and run:
 
 ```powershell
 irm https://raw.githubusercontent.com/geek0609/geminipc/main/install.ps1 | iex
 ```
 
-**macOS 13 or later, and Linux**
+### macOS and Linux
+
+Open a terminal and run this. macOS has to be version 13 or later.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/geek0609/geminipc/main/install.sh | sh
 ```
 
-This also installs [cloudflared](https://github.com/cloudflare/cloudflared), which connects your computer to Gemini, if you don't have it. If Windows blocks geminipc, see [Installing](docs/details.md#installing).
+### What it installs
+
+The command installs geminipc and [cloudflared](https://github.com/cloudflare/cloudflared), which connects your computer to Gemini, if you don't have it. If Windows blocks geminipc, see [Installing](set-up.md#installing).
 
 ## Connect
 
 1. Run `geminipc` in the folder you want Gemini to start in.
-2. Press **Enter** to sign in with Google. Approve only if the browser shows the same code as the window. You can also use [your own domain](docs/details.md#your-own-domain).
+2. Press **Enter** to sign in with Google. Approve only if the browser shows the same code as the window. You can also use [your own domain](set-up.md#your-own-domain).
 3. In [Gemini](https://gemini.google.com) on your computer, open **Settings > Connected Apps**. Under **Custom apps**, add an app.
 4. Copy the **MCP server URL** from the geminipc window. Then click **Show more** next to **Advanced features** and copy the **client ID** and **client secret**.
 5. Click **Next** and follow the steps. The window shows "Gemini signed in" and two things to try.
@@ -45,17 +51,9 @@ Keep the window open and ask Gemini, also from the Gemini app on your phone:
 
 > @geminipc run the tests in this folder and fix what fails
 
-Gemini asks you before it changes something. geminipc also waits for a key in its window before commands that erase a disk, or that delete your home folder, the whole project or a folder outside it. Press `a` to allow or `d` to refuse. If you are away, [answer from your phone](docs/details.md#answer-from-your-phone).
+Gemini asks you before it changes something. geminipc also waits for a key in its window before commands that erase a disk, or that delete your home folder, the whole project or a folder outside it. Press `a` to allow or `d` to refuse. If you are away, [answer from your phone](stay-in-control.md#answer-from-your-phone).
 
-| Key | |
-|---|---|
-| `p` | Pause or go on |
-| `r` | Read-only: no new commands and no changes |
-| `u` | Undo a file change. Changes made by commands can't be undone |
-| `k` | Stop a running command |
-| `?` | Show all keys |
-
-`geminipc update` installs the newest version. `geminipc help` lists the other commands.
+In the window, press `p` to pause, `r` to block commands and changes, or `u` to undo a file change. Changes made by commands can't be undone. See [all keys](use.md#keys) and [all commands](use.md#commands).
 
 ## Safety
 
@@ -67,7 +65,13 @@ Gemini asks you before it changes something. geminipc also waits for a key in it
 
 ## More
 
-[Details](docs/details.md): your own domain or relay, more computers, projects, MCP servers, checks and questions, phone, temporary secrets, logs, recovering files, settings, going back a version and uninstalling.
+- [Set up](set-up.md): updates, your own domain or relay
+- [Use](use.md): keys, commands, undo, temporary secrets
+- [Stay in control](stay-in-control.md): questions, your phone, the log, what is protected
+- [Add more](add-more.md): computers, projects, MCP servers, settings
+- [Fix or remove](fix-or-remove.md): problems, going back a version, uninstalling
+
+These pages are also on a [website with search](https://geek0609.github.io/geminipc/).
 
 [Privacy policy](https://api.dsashwin.dpdns.org/privacy) · [Terms](https://api.dsashwin.dpdns.org/terms) · Build it yourself with [Go](https://go.dev): `go build`
 

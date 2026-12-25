@@ -1,0 +1,77 @@
+{%- capture body -%}{%- include heading-links.html html=content level="h2" -%}{%- endcapture -%}
+{%- capture body -%}{%- include heading-links.html html=body level="h3" -%}{%- endcapture -%}
+{%- comment -%} GitHub shows this line as a warning by itself. {%- endcomment -%}
+{%- assign body = body | replace: "[!WARNING]", '<strong class="label">Warning</strong><br>' -%}
+{%- assign home = false -%}{%- if page.name == "README.md" -%}{%- assign home = true -%}{%- endif -%}
+{%- assign about = site.description -%}
+{%- unless home -%}{%- assign about = content | split: "<p>" -%}{%- assign about = about[1] | split: "</p>" | first | strip_html | strip -%}{%- endunless -%}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% unless home %}{{ page.title }} · {% endunless %}geminipc</title>
+<meta name="description" content="{{ about | escape_once }}">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#012456">
+<link rel="icon" href="{{ '/assets/icon.svg' | relative_url }}" type="image/svg+xml">
+<link rel="stylesheet" href="{{ '/assets/site.css' | relative_url }}?{{ site.time | date: '%s' }}">
+<script src="{{ '/assets/site.js' | relative_url }}?{{ site.time | date: '%s' }}" defer></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to the text</a>
+<header>
+<a class="brand" href="{{ '/' | relative_url }}">geminipc</a>
+<button class="menu" type="button" popovertarget="menu">Menu</button>
+</header>
+<nav id="menu" popover aria-label="Pages">
+<a class="brand" href="{{ '/' | relative_url }}">geminipc</a>
+<form class="search" role="search" hidden>
+<label for="search">Search</label>
+<input id="search" type="search" autocomplete="off" spellcheck="false">
+<p class="count" role="status"></p>
+<ol class="results"></ol>
+</form>
+<ul class="pages">
+{%- for name in site.nav -%}
+{%- assign item = site.pages | where: "name", name | first %}
+<li><a href="{{ item.url | relative_url }}"{% if name == page.name %} aria-current="page"{% endif %}>{% if name == "README.md" %}Start{% else %}{{ item.title }}{% endif %}</a>
+{%- if name == page.name and name != "details.md" %}
+<ul>
+{%- assign parts = content | split: '<h2 id="' -%}
+{%- for part in parts offset: 1 %}
+<li><a href="#{{ part | split: '"' | first }}">{{ part | split: "</h2>" | first | split: '">' | last }}</a></li>
+{%- endfor %}
+</ul>
+{%- endif %}</li>
+{%- endfor %}
+</ul>
+</nav>
+<main id="content" tabindex="-1">
+<article>
+{%- if home -%}
+{%- comment -%} The drawing goes after the two paragraphs that say what geminipc does. {%- endcomment -%}
+{%- assign paragraphs = body | split: "</p>" -%}
+{%- for paragraph in paragraphs -%}
+{{ paragraph }}{% unless forloop.last %}</p>{% endunless %}
+{%- if forloop.index == 2 %}
+{% include window.html %}
+{%- endif -%}
+{%- endfor -%}
+{%- else -%}
+{{ body }}
+{%- endif %}
+</article>
+{%- for name in site.nav -%}
+{%- if name == page.name -%}
+{%- unless forloop.last -%}
+{%- assign next = site.nav[forloop.index] -%}
+{%- assign item = site.pages | where: "name", next | first %}
+<p class="next"><a href="{{ item.url | relative_url }}"><span>Next</span> {{ item.title }}</a></p>
+{%- endunless %}
+<footer><a href="https://github.com/geek0609/geminipc">geminipc on GitHub</a> <a href="https://github.com/geek0609/geminipc/blob/main/docs/{{ page.name }}">This page on GitHub</a></footer>
+{%- endif -%}
+{%- endfor %}
+</main>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{%- comment -%} Makes each heading of one level a link to itself, as on GitHub. {%- endcomment -%}
+{%- assign open = '<' | append: include.level | append: ' id="' -%}
+{%- assign close = '</' | append: include.level | append: '>' -%}
+{%- assign parts = include.html | split: open -%}
+{{- parts[0] -}}
+{%- for part in parts offset: 1 -%}
+{%- assign id = part | split: '"' | first -%}
+{%- assign start = id | append: '">' -%}
+{%- assign linked = '<a class="self" href="#' | append: id | append: '">' -%}
+{%- assign with_start = start | append: linked -%}
+{%- assign with_close = '</a>' | append: close -%}
+{{- open -}}{{- part | replace_first: start, with_start | replace_first: close, with_close -}}
+{%- endfor -%}
