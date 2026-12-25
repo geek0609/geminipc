@@ -138,7 +138,7 @@ Gemini can't reach a computer that is asleep. Run `geminipc --keep-awake` to kee
 | `m` | Let your phone answer questions too, or stop that. |
 | `?` | Show the controls. |
 
-Ask Gemini to show recent activity or list jobs. It can search filenames and file contents, read the end of a log, extract text from Word, Excel and PowerPoint files, and download a folder as a ZIP. Links that lead out of the folder, blocked files, files that can't be read and names that are unsafe to unzip on Windows are left out of the ZIP, and a `LEFT OUT.txt` in it says so. A ZIP can have up to 5,000 files and 500 MB before compression. Cloudflare refuses uploads to your computer that are over 100 MB, or more on its larger paid plans. Long command results can spill into temporary files for the session.
+Ask Gemini to show recent activity or list jobs. It can search filenames and file contents. A search looks at your own folders first and at places full of program data, such as `AppData` or `Library`, last. If it runs out of time after 20 seconds, it tells Gemini which folders are left. Gemini can also read the end of a log, extract text from Word, Excel and PowerPoint files, and download a folder as a ZIP. Links that lead out of the folder, blocked files, files that can't be read and names that are unsafe to unzip on Windows are left out of the ZIP, and a `LEFT OUT.txt` in it says so. A ZIP can have up to 5,000 files and 500 MB before compression. Cloudflare refuses uploads to your computer that are over 100 MB, or more on its larger paid plans. Long command results can spill into temporary files for the session.
 
 ### Checking commands
 
