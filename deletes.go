@@ -214,6 +214,9 @@ func (d *deletes) run(command string, shell shellKind, folders []string) string 
 	linked := false
 	for i, p := range parts {
 		text := strings.TrimSpace(p.text)
+		if shell == powerShell {
+			text = powerAssignment.ReplaceAllString(text, "")
+		}
 		if last := len(blocks) - 1; last >= 0 && (p.before == "}" || p.before == ")") {
 			if p.before == "}" && eachBlock.MatchString(blocks[last]) {
 				piped = nil // what it passes on is made in the block
@@ -438,6 +441,8 @@ func (shell shellKind) words(text string, lookup func(string) (string, bool)) (w
 	end(len(text))
 	return words, quote == 0
 }
+
+var powerAssignment = regexp.MustCompile(`^\$[\w:]+\s*=\s*`)
 
 var assignment = regexp.MustCompile(`^\w+=`)
 

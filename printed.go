@@ -18,7 +18,7 @@ var (
 
 	// programs that only search, print or save what they are given
 	textCommand = risk(`^(?:(?:if|then|else|do)\s+)*(?:sudo\s+)?(?:` +
-		`(?:xargs\s+(?:-[0r]+\s+)*)?[ef]?grep` + optionalExe +
+		`(?:xargs\s+(?:-(?:[0rt]+|[nPL]\s*\d+)\s+)*)?[ef]?grep` + optionalExe +
 		`|(?:rg|findstr|select-string|sls|echo|write-output|write-host|get-help|get-command)` + optionalExe +
 		`|printf\s+["'][^-"']` + // printf -v saves it in a variable
 		`|git(?:\.exe)?\s+(?:-C\s+(?:"[^"]*"|'[^']*'|[^\s"']+)\s+)?(?:commit|tag|log|grep|stash\s+(?:push|save))(?:\s|$)` +
