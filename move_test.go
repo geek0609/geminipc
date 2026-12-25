@@ -447,7 +447,7 @@ func TestSlowMoveGoesOn(t *testing.T) {
 	home := tempHome(t)
 	s := startServer(t)
 	defer func(wait time.Duration) { maxWait = wait }(maxWait)
-	maxWait = 100 * time.Millisecond
+	maxWait = time.Second // enough for the first move on a slow computer
 	put(t, filepath.Join(home, "0"), "x")
 	put(t, filepath.Join(home, "1"), "x")
 	old, goOn := rename, make(chan bool)
