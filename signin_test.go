@@ -61,7 +61,7 @@ func TestSecretUntilSignIn(t *testing.T) {
 		s.configureProtection(current)
 		out := s.welcome("", current.secretNeeded())
 		shows := strings.Contains(out, s.sign("client secret"))
-		if strings.Contains(out, "https://pc.example.com/mcp") != shows || strings.Contains(out, "Client ID") != shows || strings.Contains(out, "To connect it again") == shows {
+		if strings.Contains(out, "https://pc.example.com/mcp") != shows || strings.Contains(out, "Client ID") != shows || strings.Contains(out, "geminipc reset") == shows || strings.Contains(out, "Address") == shows {
 			t.Errorf("%s", out)
 		}
 		return s, shows
@@ -188,7 +188,7 @@ func TestSignInWithPastedSpace(t *testing.T) {
 	if status, body := ask(" geminipc\n"); status != http.StatusFound {
 		t.Errorf("%d %s", status, body)
 	}
-	if status, body := ask("gemini"); status != 400 || !strings.Contains(body, "It is geminipc.") || !strings.Contains(body, "geminipc reset") {
+	if status, body := ask("gemini"); status != 400 || !strings.Contains(body, "It has to be geminipc.") || !strings.Contains(body, "geminipc reset") {
 		t.Errorf("%d %s", status, body)
 	}
 }

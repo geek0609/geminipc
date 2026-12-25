@@ -737,6 +737,21 @@ func TestSwitchConnection(t *testing.T) {
 		t.Errorf("%v %+v\n%s", err, s, out)
 	}
 
+	// another Google account has another address, so Gemini has to be connected again
+	before := relay.host
+	relay.host = "pc-other.example.org"
+	out = shown(t, func() { err = loginCmd("") })
+	if s := savedSettings(t); err != nil || s.Address != relay.host || !s.SecretPending || !strings.Contains(out, "remove the geminipc app") {
+		t.Errorf("%v %+v\n%s", err, s, out)
+	}
+	// also when the relay itself gives out another address
+	relay.host = before
+	s = savedSettings(t)
+	connected(t, &s)
+	if _, _, err := fetchTunnel(&s, false); err != nil || !s.SecretPending || !savedSettings(t).SecretPending || !s.secretNeeded() {
+		t.Errorf("%v %+v", err, s)
+	}
+
 	// and to the own domain again, without another Cloudflare sign-in
 	relay.take()
 	if _, err := c.setup("pc.example.com"); err != nil || c.steps() != "" || relay.take() != "" {
@@ -794,7 +809,7 @@ func TestLogoutFromOwnDomain(t *testing.T) {
 			}
 			// the next start asks, and does not go to Google by itself
 			_, err = loadSettings()
-			if err == nil || !strings.Contains(err.Error(), "geminipc setup hosted") || !strings.Contains(err.Error(), "geminipc setup pc.example.com") || len(*opened) != 0 || relay.take() != "" {
+			if err == nil || !strings.Contains(err.Error(), "geminipc setup google") || !strings.Contains(err.Error(), "geminipc setup pc.example.com") || len(*opened) != 0 || relay.take() != "" {
 				t.Errorf("%v, opened %v", err, *opened)
 			}
 			if out := shown(t, func() { err = logout() }); err != nil || !strings.Contains(out, "not signed in") {

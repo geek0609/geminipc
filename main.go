@@ -321,6 +321,12 @@ func (s *server) welcome(email string, showSecret bool) string {
 	fmt.Fprintf(&panel, "\n  %s   %s\n\n", accent("geminipc"), styled("1;32", "Connected"))
 	field("Account", email)
 	field("Folder", folder)
+	if !showSecret {
+		field("Address", s.base)
+		if !s.secretPending.Load() {
+			field("Client secret", "Hidden. For a new one, run geminipc reset and connect Gemini again")
+		}
+	}
 	if others := s.snapshotOthers(); len(others) > 0 {
 		field("Other computers", strings.Join(s.names()[1:], ", "))
 	}
@@ -334,9 +340,7 @@ func (s *server) welcome(email string, showSecret bool) string {
 		field("Phone", "Can answer questions. If you did not pair one, "+off)
 	}
 	if showSecret {
-		panel.WriteString(connectionDetails(s.base, s.sign("client secret")))
-	} else if !s.secretPending.Load() {
-		field("Gemini", "To connect it again, run geminipc reset")
+		panel.WriteString(connectionDetails(s.base, s.sign("client secret")) + "  geminipc shows this at every start until Gemini has signed in.\n")
 	}
 	if s.skipAsk {
 		fmt.Fprintf(&panel, "\n  %s\n  Commands that delete whole folders or change a disk run without asking you.\n", styled("1;31", "--dangerously-skip-permissions is on."))
@@ -355,7 +359,7 @@ func (s *server) welcome(email string, showSecret bool) string {
 func connectionDetails(base, secret string) string {
 	return fmt.Sprintf("\n  %s\n  Gemini > Settings > Connected Apps > Custom apps\n\n"+
 		"  %-17s%s\n  %-17s%s\n  %-17s%s\n\n"+
-		"  The secret is a password to this computer, so don't share it.\n  geminipc shows this at every start until Gemini has signed in.\n",
+		"  The secret is a password to this computer, so don't share it.\n",
 		accent("Connect Gemini"), "MCP server URL", visible(base)+"/mcp", "Client ID", clientID, "Client secret", secret)
 }
 
@@ -626,6 +630,11 @@ func logf(format string, a ...any) {
 		return
 	}
 	writeLog(line)
+}
+
+// inOneLine is for names inside text that Gemini reads. A folder's name can have line breaks in it.
+func inOneLine(name string) string {
+	return strings.NewReplacer("\n", " ", "\t", " ").Replace(visible(name))
 }
 
 // visible removes hidden characters, such as zero-width spaces, and keeps new lines and tabs.

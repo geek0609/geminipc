@@ -219,7 +219,7 @@ func (s *settings) signInAndSave(relay string) error {
 	}
 	current.copySignIn(*s)
 	current.Connection, current.MachineID = s.Connection, s.MachineID
-	moved := switched && current.movedFrom(before)
+	moved := (switched || before != "") && current.movedFrom(before) // another Google account has another address
 	if current.Key == "" {
 		current.replaceKey()
 	}
@@ -287,8 +287,8 @@ func reset() error {
 		return err
 	}
 	fmt.Println("The client secret was replaced, so Gemini is disconnected.")
-	if interactive && s.address() != "" {
-		fmt.Print(connectionDetails("https://"+s.address(), hmacSign(s.Key, "client secret")))
+	if interactive && s.address() != "" && !s.nothingChosen() { // v1 left an address that is gone
+		fmt.Print(connectionDetails("https://"+s.address(), hmacSign(s.Key, "client secret")) + "  If geminipc isn't open, start it before you connect Gemini.\n")
 	} else {
 		fmt.Println("To see the new one, run geminipc in a terminal.")
 	}

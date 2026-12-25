@@ -116,8 +116,8 @@ func (s *server) authorize(w http.ResponseWriter, r *http.Request) {
 	to, err := url.Parse(redirect)
 	if strings.TrimSpace(q.Get("client_id")) != clientID {
 		s.logRefusal("wrong client ID" + copyAgain)
-		http.Error(w, "The client ID in Gemini is wrong. It is "+clientID+". Copy the client ID and the client secret from the geminipc window to Gemini again. "+
-			"If the window doesn't show them, run geminipc reset.", 400)
+		http.Error(w, "The client ID in Gemini is wrong. It has to be "+clientID+". Enter it again in Gemini, with the client secret from the geminipc window. "+
+			"If the window doesn't show the secret, run geminipc reset.", 400)
 		return
 	}
 	if err != nil || !google.MatchString(redirect) || q.Get("response_type") != "code" ||
