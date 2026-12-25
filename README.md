@@ -144,7 +144,7 @@ Gemini can't reach a computer that is asleep. Run `geminipc --keep-awake` to kee
 | `m` | Let your phone answer questions too, or stop that. |
 | `?` | Show the controls. |
 
-Ask Gemini to show recent activity or list jobs. It can search filenames and file contents, read the end of a log, extract text from Word, Excel and PowerPoint files, and download a folder as a ZIP. Links that lead out of the folder, blocked files, files that can't be read and names that are unsafe to unzip on Windows are left out of the ZIP, and a `LEFT OUT.txt` in it says so. Long command results can spill into temporary files for the session.
+Ask Gemini to show recent activity or list jobs. It can search filenames and file contents, read the end of a log, extract text from Word, Excel and PowerPoint files, and download a folder as a ZIP. Links that lead out of the folder, blocked files, files that can't be read and names that are unsafe to unzip on Windows are left out of the ZIP, and a `LEFT OUT.txt` in it says so. A ZIP can have up to 5,000 files and 500 MB before compression. Cloudflare refuses uploads to your computer that are over 100 MB, or more on its larger paid plans. Long command results can spill into temporary files for the session.
 
 ### Checking commands
 
@@ -244,6 +244,8 @@ Built-in file tools block the geminipc settings file, the Cloudflare configurati
 Add paths to the `denyPaths` array in `~/.geminipc.json` to block more. To let Gemini use something that is blocked by default, add it to `allowPaths`, for example `"allowPaths": ["~/.ssh/config"]`. `denyPaths` and geminipc's own files stay blocked either way. If you allow one file, the rest of its folder stays hidden, so give Gemini the full path. In this file, write every `\` in a Windows path twice, such as `"C:\\private"`. geminipc shows a warning when it doesn't know a name in the file, for example after a typo, and keeps it when it saves the settings.
 
 Writing and editing through a symlink changes the file it leads to and keeps the link. The rules apply to that file.
+
+Gemini sees `[REDACTED]` instead of the secrets that geminipc knows: its own, those from `request_secret`, and what looks like a secret in the `env` and `headers` of your MCP servers. This is only a precaution, because a command can show a secret in another form. When Gemini saves such a file, geminipc puts the secrets back in their place. If it can't tell where one belongs, it saves nothing and tells Gemini what to do.
 
 **Shell commands and imported tools ignore these restrictions.** They can read anything you can.
 

@@ -817,7 +817,7 @@ func stageFile(path string, from io.Reader) (string, error) {
 		return "", err
 	}
 	// a name of its own, so neither a second upload nor the user's own name.part is touched
-	file, err := os.OpenFile(path+"."+rand.Text()[:8]+".part", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := createLike(path+"."+rand.Text()[:8]+".part", path, 0o600)
 	if err != nil {
 		return "", err
 	}
@@ -831,7 +831,7 @@ func stageFile(path string, from io.Reader) (string, error) {
 		err = closeErr
 	}
 	if err != nil {
-		os.Remove(name)
+		removeStaged(name)
 		return "", err
 	}
 	return name, nil

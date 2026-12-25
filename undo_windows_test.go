@@ -93,3 +93,64 @@ func sameKind(a, b os.FileInfo) bool {
 	attributes := func(info os.FileInfo) uint32 { return info.Sys().(*syscall.Win32FileAttributeData).FileAttributes }
 	return a.Mode() == b.Mode() && (attributes(a)^attributes(b))&windows.FILE_ATTRIBUTE_DIRECTORY == 0
 }
+
+func TestChangeCloudFiles(t *testing.T) {
+	home := tempHome(t)
+	s := startServer(t)
+	root := t.TempDir()
+	names := []string{"edit.txt", "write.txt", "upload.txt", "trash.txt"}
+	for _, name := range names {
+		put(t, filepath.Join(root, "sub", name), "one")
+	}
+	cloudFolder(t, root)
+	in := func(name string) string { return filepath.Join(root, "sub", name) }
+	if got := callTool(t, s, "edit_file", object{"path": in("edit.txt"), "old_text": "one", "new_text": "two"}); got != "Saved" {
+		t.Error(got)
+	}
+	if got := callTool(t, s, "write_file", object{"path": in("write.txt"), "content": "two"}); got != "Saved" {
+		t.Error(got)
+	}
+	if resp, body := send(t, "PUT", callTool(t, s, "upload_link", object{"path": in("upload.txt")}), "two", "X-Replace", "yes"); resp.StatusCode != 201 {
+		t.Error(body)
+	}
+	for _, name := range names[:3] {
+		if data, _ := os.ReadFile(in(name)); string(data) != "two" {
+			t.Errorf("%s: %q", name, data)
+		}
+	}
+	for _, e := range s.undo.list() {
+		if msg, err := s.undo.revert(e.ID); err != nil {
+			t.Error(msg, err)
+		}
+	}
+	otherDrive(t)
+	if got := callTool(t, s, "trash_file", object{"path": in("trash.txt")}); !strings.HasPrefix(got, "Moved") {
+		t.Error(got)
+	}
+	if got := callTool(t, s, "trash_file", object{"path": filepath.Dir(in("x"))}); !strings.HasPrefix(got, "Moved") {
+		t.Error(got)
+	}
+	for _, e := range s.undo.list() {
+		if msg, err := s.undo.revert(e.ID); err != nil {
+			t.Error(msg, err)
+		}
+	}
+	for _, name := range names {
+		if data, _ := os.ReadFile(in(name)); string(data) != "one" {
+			t.Errorf("%s after undo: %q", name, data)
+		}
+	}
+
+	// a junction looks the same, but must not be written or copied
+	junction := in("junction")
+	linkFolder(t, home, junction)
+	if _, err := s.undo.write("write", junction, strings.NewReader("x"), true, nil); err == nil {
+		t.Error("replaced a junction")
+	}
+	if got := callTool(t, s, "trash_file", object{"path": junction}); !strings.HasPrefix(got, "Error: ") {
+		t.Error(got)
+	}
+	if _, err := os.Readlink(junction); err != nil {
+		t.Error("the junction is gone")
+	}
+}

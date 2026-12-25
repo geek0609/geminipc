@@ -122,6 +122,33 @@ func TestWindowsPathAliases(t *testing.T) {
 	}
 }
 
+func TestTrailingDotsAndSpaces(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows only")
+	}
+	home := tempHome(t)
+	put(t, filepath.Join(home, "work", "a.txt"), "fine")
+	s := startServer(t)
+	blocked := "Error: " + errPathBlocked.Error()
+	for _, folder := range []string{".ssh ", ".ssh...", ".ssh. .", ".ssh  ", `work\...`, `new \sub`} {
+		path := home + `\` + folder + `\authorized_keys`
+		for _, tool := range []string{"write_file", "read_file", "list_files", "trash_file", "upload_link", "download_link", "search_files", "grep_files"} {
+			if got := callTool(t, s, tool, object{"path": path, "content": "x", "query": "x"}); got != blocked {
+				t.Errorf("%s %q: %s", tool, folder, got)
+			}
+		}
+	}
+	if left, _ := os.ReadDir(home); len(left) != 1 {
+		t.Errorf("created: %v", left)
+	}
+	// Windows' own way to write a path leaves these out, so they lead to the file and are checked like it
+	for _, path := range []string{`\work.\a.txt`, `\work\a.txt `, `\work\a.txt.`, `\work\.\a.txt`, `\work\..\work\a.txt`} {
+		if got := callTool(t, s, "read_file", object{"path": home + path}); got != "fine" {
+			t.Errorf("%q: %s", path, got)
+		}
+	}
+}
+
 func TestStopUnresponsiveJob(t *testing.T) {
 	defer func(wait, stop time.Duration) { maxWait, stopWait = wait, stop }(maxWait, stopWait)
 	maxWait, stopWait = 250*time.Millisecond, -1 // give up at once, like a job that does not die

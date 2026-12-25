@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -298,7 +299,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				return readFile(a.Path, int(a.Offset), int(a.Limit), pol)
 			},
 		}, {
-			name: "download_link", about: "Get a link, valid for 15 minutes, to download any file (or folder as ZIP) from the " + computer + ", such as a PDF. Anyone with the link can open it.", readOnly: true, asks: true,
+			name: "download_link", about: "Get a link, valid for 15 minutes, to download any file (or folder as ZIP) from the " + computer + ", such as a PDF. Anyone with the link can open it. A ZIP can have up to 5,000 files and 500 MB before compression, so for more, pick a smaller folder.", readOnly: true, asks: true,
 			required: []string{"path"}, properties: object{"path": path},
 			run: func(a arguments) (string, error) {
 				if err := pol.checkPath(a.Path); err != nil {
@@ -319,7 +320,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				return s.newLink(a.Path, "GET"), nil
 			},
 		}, {
-			name: "upload_link", about: `Get a link, valid for 15 minutes, to upload a file to the ` + computer + ` with: curl -T FILE "LINK"`,
+			name: "upload_link", about: `Get a link, valid for 15 minutes, to upload a file to the ` + computer + ` with: curl -T FILE "LINK". Cloudflare refuses uploads over 100 MB.`,
 			required: []string{"path"}, properties: object{"path": text("Full path of the new file")},
 			run: func(a arguments) (string, error) {
 				if err := pol.checkPath(a.Path); err != nil {
@@ -336,6 +337,14 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				if err != nil {
 					return "", err
 				}
+				note := ""
+				if strings.Contains(a.Content, redactPlaceholder) {
+					old := currentText(target, pol)
+					if a.Content, err = s.scrubber.putBack(old, a.Content); err != nil {
+						return "", err
+					}
+					note = placeholderNote(old, a.Content)
+				}
 				if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 					return "", err
 				}
@@ -347,7 +356,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				if meta != nil {
 					meta.undoID = undoID
 				}
-				return savedIn(a.Path, target), nil
+				return savedIn(a.Path, target) + note, nil
 			},
 		}, {
 			name: "edit_file", about: "Replace one exact piece of text in a file, or apply multiple edits atomically via edits.",
@@ -375,10 +384,11 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				if a.Path, err = pol.writeTarget(path); err != nil {
 					return "", err
 				}
-				if _, err := editFileWithUndo(a, s.undo, meta); err != nil {
+				note, err := editFileWithUndo(a, s.undo, s.scrubber, meta)
+				if err != nil {
 					return "", err
 				}
-				return savedIn(path, a.Path), nil
+				return savedIn(path, a.Path) + note, nil
 			},
 		}, {
 			name: "trash_file", about: "Move a file or folder to ~/.geminipc-trash instead of permanently deleting it.",
@@ -422,7 +432,8 @@ func savedIn(path, target string) string {
 	return "Saved in " + target + ", which this link leads to"
 }
 
-func applyEdits(content string, edits []textEdit, multi bool) (string, error) {
+// applyEdits tells replacing about each change right before it is made, if that isn't nil.
+func applyEdits(content string, edits []textEdit, multi bool, replacing func(before, oldText, newText, after string) error) (string, error) {
 	crlf := strings.NewReplacer("\r\n", "\r\n", "\n", "\r\n") // leaves \r\n that is already there
 	for i, e := range edits {
 		oldText, newText := e.OldText, e.NewText
@@ -438,16 +449,41 @@ func applyEdits(content string, edits []textEdit, multi bool) (string, error) {
 			}
 			return "", fmt.Errorf("old_text appears %d times, not once. Copy it exactly from the file, with enough lines to be unique", n)
 		}
-		content = strings.Replace(content, oldText, newText, 1)
+		before, after, _ := strings.Cut(content, oldText)
+		if replacing != nil {
+			if err := replacing(before, oldText, newText, after); err != nil {
+				return "", err
+			}
+		}
+		content = before + newText + after
 	}
 	return content, nil
 }
 
-func editFile(a arguments) (string, error) {
-	return editFileWithUndo(a, nil, nil)
+// currentText gives the text of a file, or "" if there is none that can be read.
+func currentText(path string, pol *pathPolicy) string {
+	file, _, err := openChecked(path, pol.matcher().check)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	r, _, err := textReader(file)
+	if err != nil {
+		return ""
+	}
+	text, _ := io.ReadAll(io.LimitReader(r, maxRead))
+	return string(text)
 }
 
-func editFileWithUndo(a arguments, undo *undoTape, meta *callMeta) (string, error) {
+func editFile(a arguments) (string, error) {
+	note, err := editFileWithUndo(a, nil, nil, nil)
+	if err != nil {
+		return "", err
+	}
+	return "Saved" + note, nil
+}
+
+func editFileWithUndo(a arguments, undo *undoTape, scrubber *secretScrubber, meta *callMeta) (note string, err error) {
 	multi := len(a.Edits) > 0
 	edits := a.Edits
 	if !multi {
@@ -467,7 +503,18 @@ func editFileWithUndo(a arguments, undo *undoTape, meta *callMeta) (string, erro
 	if err != nil {
 		return "", err
 	}
-	updated, err := changeText(data, func(text string) (string, error) { return applyEdits(text, edits, multi) })
+	updated, err := changeText(data, func(text string) (string, error) {
+		if !slices.ContainsFunc(edits, func(e textEdit) bool {
+			return strings.Contains(e.OldText, redactPlaceholder) || strings.Contains(e.NewText, redactPlaceholder)
+		}) {
+			return applyEdits(text, edits, multi, nil)
+		}
+		changed, err := scrubber.editAndPutBack(text, edits, multi)
+		if err == nil {
+			note = placeholderNote(text, changed)
+		}
+		return changed, err
+	})
 	if err != nil {
 		return "", err
 	}
@@ -479,7 +526,7 @@ func editFileWithUndo(a arguments, undo *undoTape, meta *callMeta) (string, erro
 	if meta != nil {
 		meta.undoID = undoID
 	}
-	return "Saved", nil
+	return note, nil
 }
 
 func callSummary(name string, a arguments) string {

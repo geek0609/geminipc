@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 var errPathBlocked = errors.New("geminipc blocks this path, because it can hold passwords, keys or settings. Don't look for a way around it. " +
@@ -65,10 +66,14 @@ func stripWindowsLongPrefix(p string) string {
 	return p
 }
 
-var driveShare = regexp.MustCompile(`(?i)^\\\\[^\\]+\\([a-z]|admin)\$(\\|$)`)
+var (
+	driveShare   = regexp.MustCompile(`(?i)^\\\\[^\\]+\\([a-z]|admin)\$(\\|$)`)
+	trailingDots = regexp.MustCompile(`[ .](\\|$)`)
+)
 
 // unusualWindowsPath finds other names for a local file that would not match the deny list:
-// device paths, a drive's administrative share, and NTFS streams such as file::$DATA.
+// device paths, a drive's administrative share, NTFS streams such as file::$DATA, and folders such as
+// ".ssh ", which Windows takes for .ssh when it creates them.
 func unusualWindowsPath(clean string) bool {
 	if runtime.GOOS != "windows" {
 		return false
@@ -78,7 +83,8 @@ func unusualWindowsPath(clean string) bool {
 			return true
 		}
 	}
-	return driveShare.MatchString(clean) || strings.Contains(clean[len(filepath.VolumeName(clean)):], ":")
+	path := clean[len(filepath.VolumeName(clean)):]
+	return driveShare.MatchString(clean) || strings.Contains(path, ":") || trailingDots.MatchString(path)
 }
 
 func normalizeCaseForFS(p string) string {
@@ -87,8 +93,101 @@ func normalizeCaseForFS(p string) string {
 		return strings.ToLower(p)
 	case "darwin":
 		return plainMacPath(strings.ToLower(p))
+	case "linux":
+		return lowerOnWindowsDrive(p, mounts())
 	}
 	return p
+}
+
+var inWSL = sync.OnceValue(func() bool {
+	kernel, _ := os.ReadFile("/proc/sys/kernel/osrelease")
+	return strings.Contains(strings.ToLower(string(kernel)), "microsoft")
+})
+
+type mount struct {
+	folder  string
+	windows bool // a Windows drive
+}
+
+var lastMounts struct {
+	sync.Mutex
+	list []mount
+	at   time.Time
+}
+
+// mounts lists what is mounted in WSL. Drives come and go, but a search asks thousands of times a second.
+func mounts() []mount {
+	if !inWSL() {
+		return nil
+	}
+	lastMounts.Lock()
+	defer lastMounts.Unlock()
+	if lastMounts.at.IsZero() || time.Since(lastMounts.at) > time.Second {
+		info, _ := os.ReadFile("/proc/self/mountinfo")
+		lastMounts.list, lastMounts.at = readMounts(string(info)), time.Now()
+	}
+	return lastMounts.list
+}
+
+// readMounts reads the format of /proc/self/mountinfo.
+func readMounts(info string) (list []mount) {
+	for line := range strings.Lines(info) {
+		place, system, _ := strings.Cut(line, " - ")
+		fields, kind := strings.Fields(place), strings.Fields(system)
+		if len(fields) < 5 || len(kind) < 3 {
+			continue
+		}
+		windows := kind[0] == "drvfs" || kind[0] == "virtiofs" || kind[0] == "9p" && strings.Contains(kind[2], "aname=drvfs")
+		list = append(list, mount{mountName.Replace(fields[4]), windows})
+	}
+	return list
+}
+
+// lowerOnWindowsDrive makes the part of a path that is on a Windows drive in WSL lowercase, because capital
+// letters don't matter there.
+func lowerOnWindowsDrive(p string, mounts []mount) string {
+	var drive mount
+	for _, m := range mounts {
+		if len(m.folder) >= len(drive.folder) && within(p, []string{m.folder}) { // the last one at the same place counts
+			drive = m
+		}
+	}
+	if drive.windows {
+		return drive.folder + strings.ToLower(p[len(drive.folder):])
+	}
+	return p
+}
+
+var (
+	mountName = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+	aliasName = regexp.MustCompile(`~[0-9]+(\.[^/]*)?(/|$)`)
+)
+
+// longNames replaces names such as PROGRA~1, which Windows drives in WSL accept for other names.
+func longNames(p string) (string, error) {
+	if runtime.GOOS != "linux" || !aliasName.MatchString(p) || lowerOnWindowsDrive(p+"/A", mounts()) == p+"/A" {
+		return p, nil
+	}
+	dir, err := longNames(filepath.Dir(p))
+	name := filepath.Base(p)
+	p = filepath.Join(dir, name)
+	if err != nil || !aliasName.MatchString(name) {
+		return p, err
+	}
+	info, err := os.Lstat(p)
+	if err != nil {
+		return p, nil // a new file
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return strings.EqualFold(e.Name(), name) }) {
+		return p, err
+	}
+	for _, e := range entries {
+		if other, err := e.Info(); err == nil && os.SameFile(info, other) {
+			return filepath.Join(dir, e.Name()), nil
+		}
+	}
+	return "", errPathBlocked
 }
 
 // plainMacPath turns /system/volumes/data/users into /users. Both are the same folder on every
@@ -219,6 +318,9 @@ func realPath(p string) (string, error) {
 		if resolved, err = resolveJunctions(resolved); err != nil {
 			return "", err
 		}
+	}
+	if resolved, err = longNames(resolved); err != nil {
+		return "", err
 	}
 	return filepath.Clean(resolved), nil
 }
@@ -584,40 +686,6 @@ func (sc *secretScrubber) redact(s string) string {
 	return sc.snapshot().redact(s)
 }
 
-var secretKeySubstrings = []string{
-	"TOKEN", "SECRET", "KEY", "PASS", "PWD", "AUTH", "CRED",
-	"COOKIE", "PRIVATE", "BEARER", "PAT", "JWT", "API_KEY", "APIKEY",
-}
-
-func isSecretKeyName(k string) bool {
-	up := strings.ToUpper(k)
-	for _, sub := range secretKeySubstrings {
-		if strings.Contains(up, sub) {
-			return true
-		}
-	}
-	return false
-}
-
-func isLikelySecretEnv(k, expanded string) bool {
-	if len(expanded) < 8 {
-		return false
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" && expanded == home {
-		return false
-	}
-	if cwd, err := os.Getwd(); err == nil && cwd != "" && expanded == cwd {
-		return false
-	}
-	if pathEnv := os.Getenv("PATH"); pathEnv != "" && expanded == pathEnv {
-		return false
-	}
-	if isSecretKeyName(k) {
-		return true
-	}
-	return len(expanded) >= 20 && !strings.ContainsAny(expanded, " \t\r\n/\\")
-}
-
 // collectSettingsSecrets extracts every secret worth redacting from settings and derived HMAC values.
 func collectSettingsSecrets(set settings, clientSecret, refreshToken string) []string {
 	var secrets []string
@@ -641,31 +709,15 @@ func collectSettingsSecrets(set settings, clientSecret, refreshToken string) []s
 			secrets = append(secrets, c.Token)
 		}
 	}
-	addAuthValue := func(k, v string) {
-		expanded := os.ExpandEnv(v)
-		if isLikelySecretEnv(k, expanded) {
-			secrets = append(secrets, expanded)
-		}
-		// Headers like "Authorization: Bearer <token>" must also redact the bare <token>.
-		if scheme, rest, ok := strings.Cut(strings.TrimSpace(expanded), " "); ok {
-			switch strings.ToLower(scheme) {
-			case "bearer", "basic", "token":
-				tok := strings.TrimSpace(rest)
-				if len(tok) >= 8 {
-					secrets = append(secrets, tok)
-				}
-			}
-		}
-	}
 	if set.Phone != nil && len(set.Phone.Push) >= 8 {
 		secrets = append(secrets, set.Phone.Push)
 	}
 	for _, srv := range set.MCPServers {
 		for k, v := range srv.Env {
-			addAuthValue(k, v)
+			secrets = append(secrets, secretsIn(k, os.ExpandEnv(v))...)
 		}
 		for k, v := range srv.Headers {
-			addAuthValue(k, v)
+			secrets = append(secrets, secretsIn(k, os.ExpandEnv(v))...)
 		}
 	}
 	return secrets
