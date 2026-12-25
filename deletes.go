@@ -87,13 +87,12 @@ func placesFor(cwd string) *places {
 	p.keep = append(slices.Clone(p.inSystem), homes[0])
 	p.protected = p.hitsKept(project) || within(project, p.inSystem)
 	for _, name := range mainFolders {
-		p.keep = append(p.keep, canonicalPaths(filepath.Join(home, name))...)
+		p.keep = append(p.keep, normalizeCaseForFS(filepath.Join(homes[0], name)))
+		if _, err := os.Readlink(filepath.Join(home, name)); err == nil { // looking up all of them takes too long
+			p.keep = append(p.keep, canonicalPaths(filepath.Join(home, name))...)
+		}
 	}
-	temp := []string{os.TempDir()}
-	if runtime.GOOS != "windows" {
-		temp = append(temp, "/tmp", "/var/tmp")
-	}
-	for _, t := range canonicalPaths(temp...) {
+	for _, t := range canonicalPaths(os.TempDir(), "/tmp", "/var/tmp") {
 		if !p.hitsKept(t) {
 			p.temp = append(p.temp, t)
 		}
@@ -439,6 +438,7 @@ func (d *deletes) findTargets(args []word, folders []string, shouldDelete bool) 
 	return d.inFolders(where, names, bashShell, folders), deletes == shouldDelete
 }
 
+// inFolders returns what has the names in the folders, or in the current one without any.
 func (d *deletes) inFolders(where []word, names []string, shell shellKind, folders []string) (out []target) {
 	if len(where) == 0 {
 		where = []word{{text: "."}}
