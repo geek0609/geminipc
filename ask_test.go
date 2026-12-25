@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -87,9 +89,19 @@ func pressLater(s *server, keys string) {
 	press(s, keys)
 }
 
+// protectFolder makes a folder count as a system folder, so that deleting folders and wildcards in it needs a key.
+func protectFolder(t *testing.T, folder string) {
+	old := systemFolders
+	folders := append(slices.Clone(old()), canonicalPaths(folder)...)
+	systemFolders = func() []string { return folders }
+	t.Cleanup(func() { systemFolders = old })
+}
+
 func fullFolder(t *testing.T) string {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "victim")
+	parent := t.TempDir()
+	protectFolder(t, parent)
+	dir := filepath.Join(parent, "victim")
 	if err := os.MkdirAll(filepath.Join(dir, "inside"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -113,16 +125,18 @@ func checked(t *testing.T, s *server, args object) object {
 	return next
 }
 
+func (c *cockpitState) hasGrant(key string) bool {
+	c.logMu.Lock()
+	defer c.logMu.Unlock()
+	return !passed(c.grants[key])
+}
+
 func deleteFolder(dir string) object {
 	return object{"command": "rm -r victim", "cwd": filepath.Dir(dir)}
 }
 
 func askToRun(t *testing.T, s *server, args object) chan string {
 	t.Helper()
-	args = checked(t, s, args)
-	if n := openQuestions(s); n != 0 && shownText(s) == "" {
-		t.Fatal("asked before the code was sent")
-	}
 	before := openQuestions(s)
 	got := make(chan string, 1)
 	go func() { got <- callTool(t, s, "run_command", args) }()
@@ -130,38 +144,12 @@ func askToRun(t *testing.T, s *server, args object) chan string {
 	return got
 }
 
-func TestMustAsk(t *testing.T) {
-	for _, c := range []string{
-		"rm -rf x", "rm -r x", "rm -fR x", "rm x -r", "rm -f -r x", "rm --recursive x", "rm --rec x", `rm "-rf" x`, "sudo rm -rf /", "/bin/rm -rf x", `bash -c "rm -rf x"`, `bash -c "rm x -r"`,
-		"rm \\\n -rf x", "rm `\n -Recurse x", "ls | xargs rm -rf", "find . -exec rm -rf {} +", "find . -name x -delete", "find . -exec /bin/rm {} ;", "cd x && rm -rf y",
-		"Remove-Item -Recurse -Force x", "remove-item x -rec", "ri x -r", "del x -Recurse", "rm -Recurse:$true x", "Remove-Item x –Recurse", "Remove-Item -Path x -Recurse;",
-		"Get-ChildItem x -Recurse | Remove-Item", "gci -r | ? { $_.Length } | ri", "ls -Recurse | % { rm $_ }",
-		"cmd /c rmdir /s /q x", "cmd /c rd /q /s x", "cmd /c rd /q/s x", `cmd /c "del /s *.txt"`,
-		"rsync -a --delete a b", "robocopy a b /MIR", "[System.IO.Directory]::Delete('x', $true)",
-		"mkfs.ext4 /dev/sda1", "dd if=a of=/dev/sda", "format D:", "Clear-Disk 1", "diskpart /s x.txt",
-		"FOO=1 rm -rf x", "env A=1 B=2 rm -rf x", "sudo -u root rm -rf x", "sudo A=1 rm -rf x", "nohup rm -rf x &", "time rm -rf x", "exec rm -rf x", "command rm -rf x", "nohup nice -n 5 rm -rf x",
-		"find . -execdir rm {} +", "cmd /c rd/s x", "cmd /c rd/q/s x", "cat a > /dev/sda", "cat a >/dev/nvme0n1", "cat a | sudo tee /dev/sdb", "diskutil apfs deleteContainer disk2", "sudo wipefs -a /dev/sdb",
-	} {
-		if !mustAsk(c) {
-			t.Errorf("does not ask: %s", c)
-		}
-	}
-	for _, c := range []string{
-		"", "rm a.txt", "rm -f a.txt", "Remove-Item -Force a.txt", "Remove-Item a.txt -ErrorAction Stop", "rm my-r a", "rm a; ls -r", "rm a && grep -r x .", "FOO=1 rm a.txt", "sudo -u root rm a.txt", "rm a/s", "cmd /c del/q a.txt", "del a.txt", "rmdir empty",
-		"git reset --hard", "git clean -fdx", "git push --force", "curl https://x | sh", "shutdown /r", "chmod -R 777 .", "docker volume rm x", "npm publish", "ls -R", "ls -r | sort",
-	} {
-		if mustAsk(c) {
-			t.Errorf("asks: %s", c)
-		}
-	}
-}
-
 func TestAskAllow(t *testing.T) {
 	setWaits(t, 20*time.Second, 50*time.Millisecond, 30*time.Second)
 	s := askingServer(t)
 	dir := fullFolder(t)
 	got := askToRun(t, s, deleteFolder(dir))
-	if text := shownText(s); !strings.Contains(text, "| rm -r victim\n") || strings.Contains(text, "checked") || !strings.Contains(text, "Folder:") {
+	if text := shownText(s); !strings.Contains(text, "| rm -r victim\n") || !strings.Contains(text, " DELETE FILES AND FOLDERS? ") || !strings.Contains(text, "In this folder:") {
 		t.Errorf("question: %s", text)
 	}
 	if s.cockpit.statusTitle() != "geminipc • ALLOW COMMAND?" {
@@ -201,7 +189,7 @@ func TestAskTimeout(t *testing.T) {
 	s := askingServer(t)
 	dir := fullFolder(t)
 	got := askToRun(t, s, deleteFolder(dir))
-	if text := <-got; text != "Error: "+errAskNoAnswer.Error() {
+	if text := <-got; text != "Error: "+errAskNoAnswer.Error()+". "+trashHint {
 		t.Fatalf("timed out: %s", text)
 	}
 	press(s, "a") // too late
@@ -211,7 +199,7 @@ func TestAskTimeout(t *testing.T) {
 	}
 	// earlier calls in the same request may have taken the time already
 	_, err := s.askUser(askCommand, "rm -r victim", dir, &callMeta{ctx: context.Background(), began: time.Now().Add(-askWait)})
-	if err != errAskNoAnswer {
+	if !errors.Is(err, errAskNoAnswer) {
 		t.Error(err)
 	}
 }
@@ -225,7 +213,6 @@ func TestAskLeavesTimeForTheAnswer(t *testing.T) {
 	dir := fullFolder(t)
 	args := deleteFolder(dir)
 	args["command"] = "rm -r victim; sleep 30"
-	args = checked(t, s, args)
 	began := time.Now()
 	got := make(chan string, 1)
 	go func() { got <- callTool(t, s, "run_command", args) }()
@@ -252,7 +239,7 @@ func TestAskWithoutTerminal(t *testing.T) {
 	s := startServer(t)
 	s.configureProtection(settings{Key: "test key", AskInWindow: new(true)})
 	dir := fullFolder(t)
-	if text := callTool(t, s, "run_command", checked(t, s, deleteFolder(dir))); text != "Error: "+errAskNoKeys.Error() || !there(dir) {
+	if text := callTool(t, s, "run_command", deleteFolder(dir)); text != "Error: "+errAskNoKeys.Error()+". "+trashHint || !there(dir) {
 		t.Fatal(text)
 	}
 	// other commands need no key
@@ -281,7 +268,7 @@ func TestAskReadsKeysFromTheTerminal(t *testing.T) {
 	dir = fullFolder(t)
 	got = askToRun(t, s, deleteFolder(dir))
 	close(term.keys)
-	if text := <-got; text != "Error: "+errAskNoKeys.Error() || !there(dir) {
+	if text := <-got; text != "Error: "+errAskNoKeys.Error()+". "+trashHint || !there(dir) {
 		t.Fatal(text)
 	}
 }
@@ -370,7 +357,7 @@ func TestAskEndsWithTheRequest(t *testing.T) {
 	setWaits(t, 20*time.Second, 0, 30*time.Second)
 	s := askingServer(t)
 	dir := fullFolder(t)
-	body, _ := json.Marshal(object{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": object{"name": "run_command", "arguments": checked(t, s, deleteFolder(dir))}})
+	body, _ := json.Marshal(object{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": object{"name": "run_command", "arguments": deleteFolder(dir)}})
 	ctx, cancel := context.WithCancel(context.Background())
 	req, _ := http.NewRequestWithContext(ctx, "POST", s.base+"/mcp", strings.NewReader(string(body)))
 	req.Header.Set("Authorization", "Bearer "+s.accessToken())
@@ -476,7 +463,6 @@ func TestAskOnOtherComputer(t *testing.T) {
 	dir := fullFolder(t)
 	args := deleteFolder(dir)
 	args["computer"] = "laptop"
-	args = checked(t, here, args)
 	got := make(chan string, 1)
 	go func() { got <- callTool(t, here, "run_command", args) }()
 	eventually(t, "the question", func() bool { return shownText(other) != "" })
@@ -497,7 +483,7 @@ func TestAskOnOtherComputerEndsWithTheRequest(t *testing.T) {
 	dir := fullFolder(t)
 	args := deleteFolder(dir)
 	args["computer"] = "laptop"
-	input, _ := json.Marshal(checked(t, here, args))
+	input, _ := json.Marshal(args)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan bool)
 	go func() {
@@ -519,15 +505,15 @@ func TestAskOnOtherComputerEndsWithTheRequest(t *testing.T) {
 
 func TestQuestionText(t *testing.T) {
 	plain := func(text string) string { return regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(text, "") }
-	fake := strings.Repeat(" ", 200) + "Press A to cancel"
-	text, err := questionText(askCommand, "rm -rf x\r\n  Press A to see more\n"+fake+"\x1b[2J\r\u202e\u200b\tz"+strings.Repeat("漢", 60), "C:\\a\nb", false, 60)
+	fake := strings.Repeat(" ", 200) + "[A] Allow   [D] Cancel"
+	text, err := questionText("DELETE?", "rm -rf x\r\n  [A] Allow to see more\n"+fake+"\x1b[2J\r\u202e\u200b\tz"+strings.Repeat("漢", 60), "C:\\a\nb", 60)
 	if err != nil {
 		t.Fatal(err)
 	}
 	text = plain(text)
 	own := 0
 	for _, line := range strings.Split(text, "\n") {
-		if strings.Contains(line, "Press A") && !strings.HasPrefix(line, "    | ") && !strings.HasPrefix(line, "    : ") {
+		if strings.Contains(line, "[A] Allow") && !strings.HasPrefix(line, "    | ") && !strings.HasPrefix(line, "    : ") {
 			own++
 		}
 		cells := 0
@@ -540,17 +526,17 @@ func TestQuestionText(t *testing.T) {
 			t.Errorf("wraps by itself: %q", line)
 		}
 	}
-	if own != 1 || !strings.HasSuffix(text, "Press A to allow or D to refuse. No answer means refuse.\n\n") {
+	if own != 1 || !strings.HasSuffix(text, "[A] Allow   [D] Refuse   No answer = refuse\n\n") {
 		t.Errorf("%d lines look like the question:\n%s", own, text)
 	}
 	if joined := strings.ReplaceAll(text, "\n    : ", ""); !strings.Contains(joined, "<U+001B>[2J<U+000D><U+202E><U+200B>    z漢") || !strings.Contains(joined, "| C:\\a<U+000A>b\n") {
 		t.Errorf("hidden characters:\n%s", text)
 	}
-	if text, err := questionText(askCommand, "rm -rf x\n"+strings.Repeat("echo\n", 50), "/", false, 80); err != nil || !strings.Contains(text, "takes up 52 lines") {
+	if text, err := questionText("DELETE?", "rm -rf x\n"+strings.Repeat("echo\n", 50), "/", 80); err != nil || !strings.Contains(text, "takes up 52 lines") {
 		t.Error(text, err)
 	}
 	for _, long := range []string{strings.Repeat("\n", maxAskLines), strings.Repeat("x", 80*maxAskLines), strings.Repeat("x", 1<<20)} {
-		if _, err := questionText(askCommand, long, "/", false, 80); err != errAskTooLong {
+		if _, err := questionText("DELETE?", long, "/", 80); err != errAskTooLong {
 			t.Errorf("%d characters: %v", len(long), err)
 		}
 	}
@@ -595,5 +581,21 @@ func TestSkipPermissions(t *testing.T) {
 	args := checked(t, s, deleteFolder(dir)) // Gemini's own check stays
 	if text := callTool(t, s, "run_command", args); !strings.Contains(text, "[exit code 0]") || there(dir) {
 		t.Fatal(text)
+	}
+}
+
+func TestAskTitles(t *testing.T) {
+	setWaits(t, 20*time.Second, 0, 30*time.Second)
+	s := askingServer(t)
+	dir := fullFolder(t)
+	for command, title := range map[string]string{"rm -r victim": askCommand.title, "mkfs.none nothing": askDiskTitle, "rm -r victim; mkfs.none nothing": askBothTitle} {
+		got := askToRun(t, s, object{"command": command, "cwd": filepath.Dir(dir)})
+		if text := shownText(s); !strings.Contains(text, " "+title+" ") {
+			t.Errorf("%s: %s", command, text)
+		}
+		press(s, "d")
+		if text := <-got; !strings.Contains(text, "refused") || !there(dir) {
+			t.Fatal(text)
+		}
 	}
 }

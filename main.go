@@ -258,7 +258,7 @@ func runWith(flags runFlags) error {
 			srv.configureProtection(set)
 			logScrubber.Store(srv.scrubber)
 			activityFile.Store(&fileLog{path: homeFile(activityLogName), max: maxActivityLog, on: onByDefault(set.ActivityLog)})
-			srv.cockpit.notify = func() { _ = notifyDesktop() }
+			srv.cockpit.notify = func(title string) { _ = notifyDesktop(title) }
 			addStopHook(srv.spillover.cleanup)
 			addStopHook(srv.undo.cleanup)
 			addStopHook(srv.secrets.clear)
@@ -343,7 +343,7 @@ func (s *server) welcome(email string, showSecret bool) string {
 		panel.WriteString(connectionDetails(s.base, s.sign("client secret")) + "  geminipc shows this at every start until Gemini has signed in.\n")
 	}
 	if s.skipAsk {
-		fmt.Fprintf(&panel, "\n  %s\n  Commands that delete whole folders or change a disk run without asking you.\n", styled("1;31", "--dangerously-skip-permissions is on."))
+		fmt.Fprintf(&panel, "\n  %s\n  Deletes outside the project and commands that change a disk run without asking you.\n", styled("1;31", "--dangerously-skip-permissions is on."))
 	}
 	if s.awakeText != "" {
 		fmt.Fprintf(&panel, "\n  %s\n", s.awakeText)

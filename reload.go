@@ -185,7 +185,7 @@ func (s *server) applyReloadedSettings(next settings) {
 	if askChanged && asks && s.skipAsk {
 		logf("askInWindow is on, but geminipc was started with --dangerously-skip-permissions, so no command waits for a key")
 	} else if askChanged && asks {
-		logf("askInWindow is on: commands that delete whole folders or change a disk wait for a key in this window")
+		logf("askInWindow is on: deletes outside the project and commands that change a disk wait for a key in this window")
 	} else if askChanged {
 		logf("askInWindow is OFF: no command waits for a key in this window anymore")
 	}

@@ -18,7 +18,7 @@ func TestAskOnPhoneAfterDroppedRequest(t *testing.T) {
 	dir := fullFolder(t)
 	drop := func() string {
 		t.Helper()
-		dropCall(t, s, "run_command", checked(t, s, deleteFolder(dir)), func() bool { return openQuestions(s) == 1 })
+		dropCall(t, s, "run_command", deleteFolder(dir), func() bool { return openQuestions(s) == 1 })
 		eventually(t, "the end of the question", func() bool { return openQuestions(s) == 0 })
 		return nextPush(t, sent).link
 	}
@@ -39,21 +39,18 @@ func TestAskOnPhoneAfterDroppedRequest(t *testing.T) {
 	other := deleteFolder(dir)
 	other["command"] = "rm -r ./victim"
 	for _, args := range []object{other, deleteFolder(fullFolder(t))} {
-		if text := callTool(t, s, "run_command", args); !strings.Contains(text, "not run yet") {
-			t.Fatalf("counts for something else: %s", text)
-		}
+		asksAgain(t, s, sent, args)
 	}
 	if text := run(); !strings.Contains(text, "[exit code 0]") || there(dir) {
 		t.Fatal(text)
 	}
-	if text := run(); !strings.Contains(text, "not run yet") {
-		t.Fatalf("ran twice: %s", text)
-	}
+	asksAgain(t, s, sent, deleteFolder(dir))
 
 	dir = fullFolder(t)
 	answerOnPhone(t, drop(), cookie, "refuse")
-	if text := run(); !strings.Contains(text, "not run yet") || !there(dir) {
-		t.Fatal(text)
+	asksAgain(t, s, sent, deleteFolder(dir))
+	if !there(dir) {
+		t.Fatal("ran")
 	}
 	link = drop()
 	press(s, "pp") // pausing takes it back
@@ -68,7 +65,7 @@ func TestDroppedQuestionIsReplaced(t *testing.T) {
 	setWaits(t, 20*time.Second, 0, 30*time.Second)
 	s, cookie, sent := withPhone(t)
 	dir := fullFolder(t)
-	args, again := checked(t, s, deleteFolder(dir)), checked(t, s, deleteFolder(dir))
+	args, again := deleteFolder(dir), deleteFolder(dir)
 	got := make(chan string, 1)
 	links := make(chan string, 1)
 	dropCall(t, s, "run_command", args, func() bool {
@@ -86,9 +83,7 @@ func TestDroppedQuestionIsReplaced(t *testing.T) {
 	if text := <-got; !strings.Contains(text, "[exit code 0]") || there(dir) {
 		t.Fatal(text)
 	}
-	if text := callTool(t, s, "run_command", deleteFolder(dir)); !strings.Contains(text, "not run yet") {
-		t.Fatalf("ran twice: %s", text)
-	}
+	asksAgain(t, s, sent, deleteFolder(dir))
 }
 
 // A late answer that arrives while the same thing is asked again must not count for a run after that one.

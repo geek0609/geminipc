@@ -130,7 +130,7 @@ geminipc looks at each command and decides what happens. The project is the fold
 |---|---|
 | **Runs at once** | Everything not listed below. Also deletes of single files in the project, of folders that can be built again such as `node_modules` and `dist`, and of things in the temporary folder. Publishing and shutting down also run at once |
 | **Gemini has to look again** and send it once more | Deletes of other folders in the project and of single files outside it. Lost git work or a forced push. Scripts straight from the internet. Databases and services. System settings, and permissions outside the project |
-| **Waits for your key** | Erasing or changing a disk. Deletes of your home folder or a main folder in it such as Documents, the top of a drive, a system folder, the whole project or another folder outside it. Deletes where geminipc can't tell what they hit, such as `rm -rf $FOLDER` |
+| **Waits for your key** | Erasing or changing a disk. Deletes of your home folder or a main folder in it such as Documents, the top of a drive, a system folder, the whole project or another folder outside it. Deletes where geminipc can't tell what they hit, such as `rm -rf $FOLDER`. `rsync --delete`, `robocopy /MIR` and `shred` |
 
 If the project is your home folder, the top of a drive or a system folder, deletes of folders in it wait for your key too, unless they can be built again.
 
@@ -140,7 +140,7 @@ The window shows `CHECK` for what Gemini says about a command, and `HELD` when i
 - **To turn the questions off**, set `"askInWindow": false` in the [settings](#settings), or use `--dangerously-skip-permissions` once. Gemini then only has to look again.
 
 **This catches mistakes, not attacks.**
-- geminipc knows these commands by their text, so scripts and unusual commands can get past it. The list is `risks` in [check.go](../check.go).
+- geminipc knows these commands by their text, so scripts and unusual commands can get past it. The lists are `risks` in [check.go](../check.go) and `deleteLevels` in [deletes.go](../deletes.go).
 - Commands can also get around the questions. They can change the settings, read a pairing code in the window or press keys in it. The window shows a line when `askInWindow` or the phone changes.
 - Gemini's file tools never ask here. MCP tools only ask if you [turn that on](#mcp-servers).
 

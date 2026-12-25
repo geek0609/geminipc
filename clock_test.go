@@ -113,11 +113,11 @@ func TestLimitsWithJumpingClocks(t *testing.T) {
 			return func() bool { status, _, _ := browse(t, s.base+"/link/phone/id", "", nil); return status == 200 }
 		}},
 		"held code": {holdFor, func(t *testing.T, s *server) func() bool {
-			_, _, code := s.holds.review("rm x", "")
+			_, _, code := s.holds.review("git reset --hard", "")
 			held := s.holds.held[code]
 			return func() bool {
 				s.holds.held = map[string]hold{code: held}
-				_, why, _ := s.holds.review("rm x\n# checked "+code, "")
+				_, why, _ := s.holds.review("git reset --hard\n# checked "+code, "")
 				return why == ""
 			}
 		}},

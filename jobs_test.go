@@ -123,9 +123,10 @@ func TestDroppedRequestOfRiskyCommand(t *testing.T) {
 	s := startServer(t)
 	s.skipAsk = true
 	dir := t.TempDir()
+	protectFolder(t, dir)
 	file := filepath.Join(dir, "a.txt")
 	os.WriteFile(file, nil, 0o600)
-	command := shellFor("rm a.txt; Start-Sleep 1; 'deleted'", "rm a.txt; sleep 1; echo deleted")
+	command := shellFor("rm *.txt; Start-Sleep 1; 'deleted'", "rm *.txt; sleep 1; echo deleted")
 	args := checked(t, s, object{"command": command, "cwd": dir})
 	dropCall(t, s, "run_command", args, func() bool { return !there(file) })
 	eventually(t, "the end of the request", func() bool { j := openJob(command); return j != nil && isLost(j) })

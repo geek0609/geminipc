@@ -46,13 +46,12 @@ type cockpitState struct {
 	shown     *question   // the one on the screen, which a and d answer
 	showing   *showing    // set with shown
 	lastKey   time.Time
-	folders   []string // deletes inside these need no answer in this session
 
 	late   map[string]*question // by ID: nobody answered in time, but the phone still may
 	grants map[string]time.Time // by question.key: the phone allowed it late, once, until then
 
 	setupPhone func(r *bufio.Reader)
-	notify     func() // tells the user that a question is waiting; nil in tests
+	notify     func(title string) // tells the user that a question is waiting; nil in tests
 
 	term    rawTerminal
 	undo    *undoTape
@@ -298,14 +297,6 @@ func (c *cockpitState) handleKey(b byte, r *bufio.Reader) {
 	case 'm', 'M':
 		if c.setupPhone != nil {
 			c.setupPhone(r)
-		}
-	case 'f', 'F':
-		c.logMu.Lock()
-		had := len(c.folders) > 0
-		c.folders = nil
-		c.logMu.Unlock()
-		if had {
-			logf("Deletes in the allowed folders ask again")
 		}
 	case '?':
 		logf("%s", hotkeyLegend)
