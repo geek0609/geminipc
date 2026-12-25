@@ -53,7 +53,10 @@ var (
 	askTool    = askKind{"USE THIS TOOL?", "Tool"}
 )
 
-const askDiskTitle = "ERASE OR CHANGE A DISK?"
+const (
+	askDiskTitle = "ERASE OR CHANGE A DISK?"
+	askBothTitle = "DELETE FILES AND CHANGE A DISK?"
+)
 
 type question struct {
 	id, key      string
@@ -99,6 +102,9 @@ func (s *server) askUser(kind askKind, command, cwd string, meta *callMeta) (tim
 		}
 		if _, why := assess(command, cwd); strings.Contains(why, changesDisk) {
 			title = askDiskTitle
+			if strings.Contains(why, deletesFiles) {
+				title = askBothTitle
+			}
 		}
 	}
 	text, err := questionText(title, s.scrubber.redact(command), s.scrubber.redact(folder), terminalWidth())
@@ -147,7 +153,7 @@ func (s *server) askUser(kind askKind, command, cwd string, meta *callMeta) (tim
 			meta.status = status
 		}
 		// not after a refusal
-		if kind == askCommand && title != askDiskTitle && (errors.Is(err, errAskNoAnswer) || errors.Is(err, errAskLate) || errors.Is(err, errAskNoKeys)) {
+		if kind == askCommand && title == kind.title && (errors.Is(err, errAskNoAnswer) || errors.Is(err, errAskLate) || errors.Is(err, errAskNoKeys)) {
 			err = fmt.Errorf("%w. %s", err, trashHint)
 		}
 		return 0, err
@@ -185,10 +191,11 @@ func (c *cockpitState) ask(ctx context.Context, q *question, began time.Time) er
 		writeStdout("\a\n  A command is waiting for your answer. Finish or cancel this first.\n")
 	}
 	c.showQuestion()
+	keys := c.keys
 	c.logMu.Unlock()
 	c.updateTitle()
 	defer c.updateTitle()
-	if c.notify != nil {
+	if c.notify != nil && keys { // it says which key to press
 		go c.notify(q.title)
 	}
 	if q.phone != nil {

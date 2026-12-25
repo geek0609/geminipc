@@ -583,3 +583,19 @@ func TestSkipPermissions(t *testing.T) {
 		t.Fatal(text)
 	}
 }
+
+func TestAskTitles(t *testing.T) {
+	setWaits(t, 20*time.Second, 0, 30*time.Second)
+	s := askingServer(t)
+	dir := fullFolder(t)
+	for command, title := range map[string]string{"rm -r victim": askCommand.title, "mkfs.none nothing": askDiskTitle, "rm -r victim; mkfs.none nothing": askBothTitle} {
+		got := askToRun(t, s, object{"command": command, "cwd": filepath.Dir(dir)})
+		if text := shownText(s); !strings.Contains(text, " "+title+" ") {
+			t.Errorf("%s: %s", command, text)
+		}
+		press(s, "d")
+		if text := <-got; !strings.Contains(text, "refused") || !there(dir) {
+			t.Fatal(text)
+		}
+	}
+}
