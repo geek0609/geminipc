@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -621,36 +622,37 @@ func listFilesRaw(path string, policy ...*pathPolicy) (string, error) {
 		return "", errPathBlocked
 	}
 	logf("LIST  %s", path)
-	entries, err := os.ReadDir(path)
+	place, err := canonicalPath(path)
 	if err != nil {
 		return "", err
 	}
-	var out strings.Builder
-	for _, e := range entries {
-		full := filepath.Join(path, e.Name())
-		if m.isDenied(full) {
-			continue
+	in, err := m.list(path, place)
+	if err != nil {
+		return "", err
+	}
+	lines := make([]string, len(in.entries))
+	together(len(lines), func(i int) {
+		e := in.entries[i]
+		if _, blocked := m.entry(in, e); blocked {
+			return
 		}
 		info, err := e.Info()
 		if err != nil {
-			continue
+			return
 		}
 		// a link, or a junction on Windows, is listed as what it points to
 		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			if target, err := os.Stat(full); err == nil {
+			if target, err := os.Stat(filepath.Join(path, e.Name())); err == nil {
 				info = target
 			}
 		}
 		if info.IsDir() {
-			fmt.Fprintf(&out, "%s/\n", e.Name())
+			lines[i] = e.Name() + "/\n"
 		} else {
-			fmt.Fprintf(&out, "%s\t%d\n", e.Name(), info.Size())
+			lines[i] = fmt.Sprintf("%s\t%d\n", e.Name(), info.Size())
 		}
-	}
-	if out.Len() == 0 {
-		return "(empty)", nil
-	}
-	return out.String(), nil
+	})
+	return cmp.Or(strings.Join(lines, ""), "(empty)"), nil
 }
 
 func listFiles(path string, policy ...*pathPolicy) (string, error) {
