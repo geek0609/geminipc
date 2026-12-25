@@ -152,7 +152,7 @@ geminipc tells Gemini to check each command before running it: what you asked fo
 
 Commands that look hard to undo are held back the first time, such as `git reset --hard`, `git push --force`, running a script straight from the internet, or deleting a folder of the project. Deleting single files of the project, folders that can be built again such as `node_modules` and `dist`, and things in the temporary folder runs at once. The window shows `HELD`. Gemini gets the reason and has to send the same command again with a one-time code before it runs. Each computer does this itself, so update your other computers too.
 
-**This catches mistakes, not attacks.** Gemini does the checking, and it can be wrong or tricked. The list of risky commands is `risks` in [check.go](check.go), and `deleteLevels` in [deletes.go](deletes.go) says what deletes need, and scripts or unusual commands can get past it. It doesn't cover imported MCP tools, but you can be [asked about those](#ask-before-mcp-tools). If you connected Gemini before this was added, reconnect the custom app to get the `CHECK` lines.
+**This catches mistakes, not attacks.** Gemini does the checking, and it can be wrong or tricked. The list of risky commands is `risks` in [check.go](check.go), and `deleteLevels` in [deletes.go](deletes.go) says what a delete needs. Scripts or unusual commands can get past both. It doesn't cover imported MCP tools, but you can be [asked about those](#ask-before-mcp-tools). If you connected Gemini before this was added, reconnect the custom app to get the `CHECK` lines.
 
 #### Ask me before the riskiest commands
 
@@ -166,7 +166,7 @@ Commands that erase or change a disk wait for you. So do deletes that hit your h
 If nobody answers within a minute of Gemini's request, it doesn't run. Keys pressed in the first second don't count, so that one you were already typing can't allow anything. Other activity appears after you answer.
 
 - **To answer from your phone**, press `m` in the geminipc window and follow the steps. See [below](#answer-from-your-phone). Without a phone, these commands are refused when nobody is at the computer or geminipc isn't running in a terminal.
-- **To turn this off**, add `"askInWindow": false` to `~/.geminipc.json`. To turn it off for one session, start geminipc with `--dangerously-skip-permissions`, which also skips the questions for MCP servers and shows a warning. A tricked Gemini could then delete your files. Gemini then has to send these commands twice too.
+- **To turn this off**, add `"askInWindow": false` to `~/.geminipc.json`. To turn it off for one session, start geminipc with `--dangerously-skip-permissions`, which also skips the questions for MCP servers and shows a warning. A tricked Gemini could then delete your files. Gemini then only has to send these commands twice, like the other risky ones.
 - **A command for another computer asks on that computer**, with its own settings.
 - **This is not a lock.** geminipc recognizes these commands by their text, so scripts, programs and unusual commands can delete anything without asking. They can also get around the questions: change `~/.geminipc.json` to turn them off, or to let another phone answer after geminipc is started again, read a pairing code in the window, or press keys in it. The window shows a line when `askInWindow` or the phone changes in the settings. For an MCP server it only shows that the server started again. File tools never ask.
 
