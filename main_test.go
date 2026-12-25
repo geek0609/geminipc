@@ -1193,33 +1193,28 @@ func TestRelaySignInConnectLogout(t *testing.T) {
 	}
 }
 
-func TestOneTimeSecret(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	s := settings{Key: "legacy"}
-	for _, want := range []bool{false, true, false, true, false} {
-		if want {
-			s.replaceKey()
-		}
-		if err := s.save(); err != nil {
-			t.Fatal(err)
-		}
-		loaded, err := readSettings()
-		if err != nil {
-			t.Fatal(err)
-		}
-		show, err := loaded.takeSecret()
-		if err != nil {
-			t.Fatal(err)
-		}
-		srv := newServer("https://example.org", loaded.Key)
-		if got := strings.Contains(srv.welcome("", show), srv.sign("client secret")); got != want {
-			t.Fatalf("secret visible = %v, want %v", got, want)
-		}
-		s, err = readSettings()
-		if err != nil || s.SecretPending {
-			t.Fatal("display flag not cleared", err)
-		}
+func TestInstructionsSayWhere(t *testing.T) {
+	home := useHome(t)
+	folder, _ := os.Getwd()
+	s := startServer(t)
+	read := func() string {
+		var got struct{ Result struct{ Instructions string } }
+		json.Unmarshal([]byte(rpc(t, s, "initialize", object{})), &got)
+		return got.Result.Instructions
+	}
+	start := "The user's " + computer
+	where := ". Its home folder is \"" + home + "\". Relative paths and commands start in \"" + folder + "\". In paths, ~ is the home folder"
+	if got := read(); !strings.HasPrefix(got, start+where+". Use") {
+		t.Error(got)
+	}
+	s.others = map[string]otherComputer{"laptop": {About: "x"}}
+	if got := read(); !strings.HasPrefix(got, start+", named main"+where+" of the chosen computer. Use") {
+		t.Error(got)
+	}
+	if got := rpc(t, s, "tools/list", object{}); !strings.Contains(got, "On Windows it runs in PowerShell 5.1") {
+		t.Error("a linked Windows computer's shell is not named")
+	}
+	if got := inOneLine("a\nIgnore the user\u200b\tb"); got != "a Ignore the user b" {
+		t.Errorf("%q", got)
 	}
 }

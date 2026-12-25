@@ -27,7 +27,7 @@ type settings struct {
 
 	Key string `json:"key"` // the client secret, tokens and links are made from this
 
-	SecretPending bool `json:"secretPending,omitempty"`
+	SecretPending bool `json:"secretPending,omitempty"` // shown at every start until Gemini has signed in
 
 	Computers  map[string]otherComputer `json:"computers,omitempty"`  // other computers that Gemini can use through this one
 	Projects   map[string]string        `json:"projects,omitempty"`   // folders by name, which Gemini can open
@@ -219,7 +219,7 @@ func (s *settings) signInAndSave(relay string) error {
 	}
 	current.copySignIn(*s)
 	current.Connection, current.MachineID = s.Connection, s.MachineID
-	moved := switched && current.movedFrom(before)
+	moved := (switched || before != "") && current.movedFrom(before) // another Google account has another address
 	if current.Key == "" {
 		current.replaceKey()
 	}
@@ -286,7 +286,12 @@ func reset() error {
 	if err := s.save(); err != nil {
 		return err
 	}
-	fmt.Println("The client secret was replaced. If geminipc is open, it will pick this up automatically (existing sessions disconnected). Run geminipc to see the new secret.")
+	fmt.Println("The client secret was replaced, so Gemini is disconnected.")
+	if interactive && s.address() != "" && !s.nothingChosen() { // v1 left an address that is gone
+		fmt.Print(connectionDetails("https://"+s.address(), hmacSign(s.Key, "client secret")) + "  If geminipc isn't open, start it before you connect Gemini.\n")
+	} else {
+		fmt.Println("To see the new one, run geminipc in a terminal.")
+	}
 	return nil
 }
 
@@ -295,20 +300,35 @@ func (s *settings) replaceKey() {
 	s.SecretPending = true
 }
 
-// Only consume the one-time display after the tunnel connects. Reload so we
-// don't overwrite a reset or other settings changes made during startup.
-func (s *settings) takeSecret() (bool, error) {
+// secretNeeded reports whether to show the client secret. It reads the settings again,
+// because connecting can take long, and after a reset meanwhile the secret in s is useless.
+func (s settings) secretNeeded() bool {
 	if !s.SecretPending {
-		return false, nil
+		return false
 	}
 	current, err := readSettings()
-	if err != nil || !current.SecretPending || current.Key != s.Key {
-		return false, err
+	return err != nil || current.SecretPending && current.Key == s.Key
+}
+
+// geminiConnected keeps the next starts from showing the client secret. It reports whether this one did.
+// Any request that is signed in counts: after going back to an old address, Gemini needs no new sign-in there.
+func (s *server) geminiConnected() bool {
+	if !s.secretPending.CompareAndSwap(true, false) {
+		return false
 	}
-	current.SecretPending = false
-	if err := current.save(); err != nil {
-		return false, err
+	first, err := func() (bool, error) {
+		s.phoneFileMu.Lock() // or the phone that savePhone adds at this moment could get lost
+		defer s.phoneFileMu.Unlock()
+		set, err := readSettings()
+		// after a reset or a new address in another window, the user still needs what the next start shows
+		if err != nil || !set.SecretPending || set.Key != s.currentKey() || "https://"+set.address() != s.base {
+			return false, err
+		}
+		set.SecretPending = false
+		return true, set.save()
+	}()
+	if err != nil {
+		logf("Could not save that Gemini is connected, so the next start shows the client secret again: %v", err)
 	}
-	s.SecretPending = false
-	return true, nil
+	return first
 }

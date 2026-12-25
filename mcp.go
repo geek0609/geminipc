@@ -740,7 +740,7 @@ func (t mcpTool) call(args json.RawMessage, wait time.Duration) any {
 	}
 	if err != nil {
 		logf("Error: %v", err)
-		return object{"content": []object{{"type": "text", "text": "Error: " + err.Error()}}, "isError": true}
+		return object{"content": []object{{"type": "text", "text": "Error: " + plain(err)}}, "isError": true}
 	}
 	return raw
 }

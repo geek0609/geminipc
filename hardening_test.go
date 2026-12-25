@@ -58,7 +58,7 @@ func TestSensitivePaths(t *testing.T) {
 	}
 
 	// moving a parent folder would give the blocked files a path that is not blocked
-	if got := callTool(t, s, "trash_file", object{"path": home}); !strings.Contains(got, "blocked by") {
+	if got := callTool(t, s, "trash_file", object{"path": home}); !strings.Contains(got, "geminipc blocks") {
 		t.Errorf("trash home = %q", got)
 	}
 	if _, err := os.Stat(key); err != nil {
@@ -129,7 +129,7 @@ func TestTrailingDotsAndSpaces(t *testing.T) {
 	home := tempHome(t)
 	put(t, filepath.Join(home, "work", "a.txt"), "fine")
 	s := startServer(t)
-	blocked := "Error: " + errPathBlocked.Error()
+	blocked := "Error: " + errUnusualPath.Error()
 	for _, folder := range []string{".ssh ", ".ssh...", ".ssh. .", ".ssh  ", `work\...`, `new \sub`} {
 		path := home + `\` + folder + `\authorized_keys`
 		for _, tool := range []string{"write_file", "read_file", "list_files", "trash_file", "upload_link", "download_link", "search_files", "grep_files"} {

@@ -157,7 +157,7 @@ func (s *server) tools() []tool {
 
 func (s *server) toolsWithMeta(meta *callMeta) []tool {
 	folder, _ := os.Getwd()
-	path := text("Full path on the selected computer, or relative to " + folder + " on main")
+	path := text("Full path on the selected computer, ~/..., or relative to " + inOneLine(folder) + " on main")
 	// with other computers each call picks one, so the descriptions name no system or shell
 	computer, shellName, shellNote := computer, shellName, shellNote
 	others := s.snapshotOthers()
@@ -165,6 +165,10 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 		computer, shellName, shellNote = "chosen computer", "shell", ""
 	}
 	pol := s.currentPolicy()
+	command := "Shell command for the selected computer"
+	if len(others) > 0 { // else shellNote says it
+		command += ". On Windows it runs in PowerShell 5.1, where && and || are errors: join commands with ; or if ($?) {}"
+	}
 	waitSeconds := number(fmt.Sprintf("Seconds to wait for the command to end (default and maximum %d). Use about 5 for servers and other programs that keep running", int(maxWait.Seconds())))
 	return []tool{
 		{
@@ -175,7 +179,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 			name: "run_command", about: "Run a " + shellName + " command on the " + computer + "." + shellNote + " If a call ends without a result, use list_jobs before you run the command again.",
 			required: []string{"command"}, expected: []string{"check"}, properties: object{
 				"check":   text("Write this first, in one or two sentences: what the user asked for, what this command changes, and what could go wrong. If the user did not ask for the change, ask them instead of calling. Risky commands are held back once so you can check them again."),
-				"command": text("Shell command for the selected computer"), "cwd": text("Working folder"), "wait_seconds": waitSeconds,
+				"command": text(command), "cwd": text("Working folder"), "wait_seconds": waitSeconds,
 			},
 			run: func(a arguments) (string, error) {
 				if id, forget, err := alreadyRan(heldCode.ReplaceAllString(a.Command, ""), a.Cwd); err != nil {
@@ -613,6 +617,9 @@ func (s *server) callWithMeta(name string, input json.RawMessage, meta *callMeta
 				return "", errors.New("new_text is missing")
 			}
 		}
+		if name == "trash_file" && a.Path == "" { // or it would be the folder that geminipc started in
+			return "", errors.New("path is missing")
+		}
 		// Go does not expand ~, so ~/a.txt would make a folder named ~
 		a.Path = expandHome(a.Path)
 		if a.Cwd != "" {
@@ -634,8 +641,8 @@ func listFilesRaw(path string, policy ...*pathPolicy) (string, error) {
 		pol = policy[0]
 	}
 	m := pol.matcher()
-	if m.isDenied(path) {
-		return "", errPathBlocked
+	if err := m.check(path); err != nil {
+		return "", err
 	}
 	logf("LIST  %s", path)
 	place, err := canonicalPath(path)

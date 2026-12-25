@@ -76,8 +76,8 @@ type fileMatch struct {
 
 func searchFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 	m := pol.matcher()
-	if m.isDenied(root) {
-		return "", errPathBlocked
+	if err := m.check(root); err != nil {
+		return "", err
 	}
 	info, err := os.Stat(root)
 	if err != nil {
@@ -262,8 +262,8 @@ func grepFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 		return "", errors.New("query is missing")
 	}
 	m := pol.matcher()
-	if m.isDenied(root) {
-		return "", errPathBlocked
+	if err := m.check(root); err != nil {
+		return "", err
 	}
 	info, err := os.Stat(root)
 	if err != nil {
