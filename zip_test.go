@@ -165,6 +165,9 @@ func TestZipGoesOnAfterUnreadableFiles(t *testing.T) {
 
 func TestZipLimits(t *testing.T) {
 	tempHome(t)
+	if maxZipFiles != 5_000 || maxZipBytes != 500<<20 {
+		t.Error("change the README and the description of download_link too")
+	}
 	dir := t.TempDir()
 	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
 		put(t, filepath.Join(dir, name), "fine")

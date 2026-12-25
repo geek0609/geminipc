@@ -188,7 +188,7 @@ func (s *server) setupPhone(r *bufio.Reader) {
 			s.pairing = nil // a code that is still open could turn it on again
 			s.phoneMu.Unlock()
 			if err := s.savePhone(nil); err != nil {
-				say("  Could not save: " + err.Error())
+				say("  Could not save: " + plain(err))
 				return
 			}
 			if !here {
@@ -230,7 +230,7 @@ func (s *server) setupPhone(r *bufio.Reader) {
 	s.pairing = p
 	s.phoneMu.Unlock()
 	if err := push(p.push, "Tap to pair this phone with geminipc.", s.base+"/link/phone/"+p.id); err != nil {
-		say("  Could not send the notification: " + err.Error())
+		say("  Could not send the notification: " + plain(err))
 		return
 	}
 	// whoever knows the topic can send a notification that opens a copy of the page and pass the code on

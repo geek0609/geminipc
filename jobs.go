@@ -114,8 +114,10 @@ func startJobWithEnv(command, folder string, extraEnv map[string]string) (*job, 
 		return nil, err
 	}
 	// otherwise a missing folder is reported as a missing shell
-	if _, err := os.Stat(folder); err != nil {
+	if info, err := os.Stat(folder); err != nil {
 		return nil, err
+	} else if !info.IsDir() {
+		return nil, fmt.Errorf("commands can't start in %s, because it is a file and not a folder", folder)
 	}
 	cmd := shell(command)
 	cmd.Dir = folder

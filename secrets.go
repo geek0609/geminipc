@@ -56,11 +56,11 @@ func validateSecretEnvVar(name string) error {
 	}
 	up := strings.ToUpper(name)
 	if blockedEnvExact[up] {
-		return fmt.Errorf("env_var %q is blocked by geminipc security policy", name)
+		return fmt.Errorf("env_var %q can't be used, because it changes how programs run. Use another name, such as API_KEY", name)
 	}
 	for _, pre := range blockedEnvPrefixes {
 		if strings.HasPrefix(up, pre) {
-			return fmt.Errorf("env_var %q is blocked by geminipc security policy", name)
+			return fmt.Errorf("env_var %q can't be used, because it changes how programs run. Use another name, such as API_KEY", name)
 		}
 	}
 	return nil

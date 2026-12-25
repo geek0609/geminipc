@@ -62,12 +62,12 @@ func TestFirstStart(t *testing.T) {
 	t.Run("Google", func(t *testing.T) {
 		c, relay := useCloud(t)
 		inTerminal(t, true)
-		typed(t, "x\n\n3\n12\n 1 \n") // anything else asks again
+		typed(t, "x\nno\n3\n12\n 1 \n") // anything else asks again
 		set, out, err := firstStart(t)
 		if err != nil || set.Address != relay.host || set.Key == "" || !set.SecretPending || relay.take() != signInSteps || c.steps() != "" {
 			t.Fatalf("%v %+v", err, set)
 		}
-		if strings.Count(out, screenTitle) != 1 || strings.Count(out, "Enter 1 or 2: ") != 5 || strings.Contains(out, "In use") || strings.Contains(out, hint) || strings.Contains(out, "remove the geminipc app") ||
+		if strings.Count(out, screenTitle) != 1 || strings.Count(out, "Type 1 or 2, or press Enter for Google: ") != 5 || strings.Contains(out, "In use") || strings.Contains(out, hint) || strings.Contains(out, "remove the geminipc app") ||
 			!strings.Contains(out, "on geminipc's domain") || strings.Contains(strings.ToLower(out), "temporary") || strings.Contains(out, "Start geminipc, or restart") {
 			t.Errorf("%s", out)
 		}
@@ -130,10 +130,10 @@ func TestFirstStart(t *testing.T) {
 	t.Run("the input ends", func(t *testing.T) {
 		c, relay := useCloud(t)
 		inTerminal(t, true)
-		for _, text := range []string{"", "\n", "x", "2", "2\n", "2\nwrong", "2\n\n"} {
+		for _, text := range []string{"", "x", "2", "2\n", "2\nwrong", "2\n\n"} {
 			typed(t, text)
 			_, _, err := firstStart(t)
-			if err == nil || !strings.Contains(err.Error(), "geminipc setup hosted") || !strings.Contains(err.Error(), "geminipc setup pc.example.com") || settingsFile() != "" {
+			if err == nil || !strings.Contains(err.Error(), "geminipc setup google") || !strings.Contains(err.Error(), "geminipc setup pc.example.com") || settingsFile() != "" {
 				t.Errorf("%q: %v", text, err)
 			}
 		}
@@ -262,9 +262,9 @@ func TestSetupCommand(t *testing.T) {
 		text, want string
 		args       []string
 	}{
-		"no answer":    {"", "geminipc setup hosted", nil},
-		"not a choice": {"", "geminipc setup hosted", []string{"temporary"}},
-		"a web page":   {"", "geminipc setup hosted", []string{"https://pc.example.com"}},
+		"no answer":    {"", "geminipc setup google", nil},
+		"not a choice": {"", "geminipc setup google", []string{"temporary"}},
+		"a web page":   {"", "geminipc setup google", []string{"https://pc.example.com"}},
 		"Cloudflare's": {"", "belongs to Cloudflare", []string{"x.trycloudflare.com"}},
 	} {
 		typed(t, x.text)
@@ -349,5 +349,40 @@ func TestSetupRepairs(t *testing.T) {
 	}
 	if !slices.Contains(relay.got, "/v1/auth/start") {
 		t.Error("no sign-in")
+	}
+}
+
+func TestFirstQuestionAnswers(t *testing.T) {
+	for _, answer := range []string{"\n", "google\n", " Google \n", "sign in with Google\n", "1.\n", "maybe\n\n"} {
+		c, relay := useCloud(t)
+		inTerminal(t, true)
+		typed(t, answer)
+		if set, out, err := firstStart(t); err != nil || set.Address != relay.host || c.steps() != "" || !strings.Contains(out, "(default, easiest)") {
+			t.Errorf("%q: %v\n%s", answer, err, out)
+		}
+	}
+	for _, answer := range []string{"domain", "my own Domain", "2)"} {
+		c, relay := useCloud(t)
+		inTerminal(t, true)
+		typed(t, answer+"\npc.example.com\n")
+		if set, _, err := firstStart(t); err != nil || set.address() != "pc.example.com" || relay.take() != "" {
+			t.Errorf("%q: %v %s", answer, err, c.steps())
+		}
+	}
+	c, relay := useCloud(t)
+	if out := shown(t, func() {
+		if err := setupCmd([]string{"Google"}); err != nil {
+			t.Error(err)
+		}
+	}); savedSettings(t).Address != relay.host {
+		t.Errorf("%s", out)
+	}
+	typed(t, "pc.example.com\n")
+	if out := shown(t, func() {
+		if err := setupCmd([]string{"domain"}); err != nil {
+			t.Error(err)
+		}
+	}); savedSettings(t).address() != "pc.example.com" {
+		t.Errorf("%s %s", out, c.steps())
 	}
 }

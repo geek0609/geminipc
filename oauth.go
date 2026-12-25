@@ -25,6 +25,13 @@ const (
 	refusalsFor = 10 * time.Minute
 )
 
+const (
+	copyAgain = ". If you are connecting Gemini now, copy both from here again. If they are not shown here, run geminipc reset"
+
+	examples = "  @geminipc which files did I download this week?\n" +
+		"  @geminipc find the PDF I downloaded last and summarize it"
+)
+
 var google = regexp.MustCompile(`^https://oauth-redirect(-sandbox|-test)?\.googleusercontent\.com/[ra]/`)
 
 // A code carries what it was given for and a signature, so nothing is kept for the many that strangers can ask for.
@@ -107,10 +114,16 @@ func (s *server) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	redirect, challenge := q.Get("redirect_uri"), q.Get("code_challenge")
 	to, err := url.Parse(redirect)
-	if err != nil || !google.MatchString(redirect) || q.Get("client_id") != clientID || q.Get("response_type") != "code" ||
+	if strings.TrimSpace(q.Get("client_id")) != clientID {
+		s.logRefusal("wrong client ID" + copyAgain)
+		http.Error(w, "The client ID in Gemini is wrong. It has to be "+clientID+". Enter it again in Gemini, with the client secret from the geminipc window. "+
+			"If the window doesn't show the secret, run geminipc reset.", 400)
+		return
+	}
+	if err != nil || !google.MatchString(redirect) || q.Get("response_type") != "code" ||
 		challenge != "" && q.Get("code_challenge_method") != "S256" {
-		s.logRefusal("unexpected client ID, return address or method")
-		http.Error(w, "This sign-in request is not valid. Check that the client ID is "+clientID+" and that you are connecting from Gemini.", 400)
+		s.logRefusal("unexpected return address or method")
+		http.Error(w, "This sign-in request is not valid. Start again in Gemini, under Settings > Connected Apps.", 400)
 		return
 	}
 	back := to.Query()
@@ -127,21 +140,35 @@ func (s *server) token(w http.ResponseWriter, r *http.Request) {
 	id, secret, basic := r.BasicAuth()
 	if !basic {
 		id, secret = r.PostFormValue("client_id"), r.PostFormValue("client_secret")
+	} else { // OAuth encodes both here, which changes nothing but added spaces
+		if v, err := url.QueryUnescape(id); err == nil {
+			id = v
+		}
+		if v, err := url.QueryUnescape(secret); err == nil {
+			secret = v
+		}
 	}
+	// what the user pasted into Gemini can have a space or a line end around it
+	id, secret = strings.TrimSpace(id), strings.TrimSpace(secret)
 	if id != clientID || !same(secret, s.sign("client secret")) {
-		s.logRefusal("wrong client ID or secret")
-		reply(w, 401, object{"error": "invalid_client"})
+		s.logRefusal("wrong client ID or secret" + copyAgain)
+		reply(w, 401, object{"error": "invalid_client", "error_description": "The client ID or client secret is wrong. " +
+			"Copy both from the geminipc window to Gemini again. If the window does not show them, run geminipc reset."})
 		return
 	}
 	refresh := s.sign("refresh")
 	switch r.PostFormValue("grant_type") {
 	case "authorization_code":
 		if !s.useCode(r) {
-			logf("Sign-in refused: the code has expired or does not match")
+			logf("Sign-in refused: the code has expired or does not match. Start the sign-in in Gemini again")
 			reply(w, 400, object{"error": "invalid_grant"})
 			return
 		}
-		logf("Gemini signed in")
+		if s.geminiConnected() {
+			logf("Gemini signed in. Now try this in Gemini:\n\n%s\n", examples)
+		} else {
+			logf("Gemini signed in")
+		}
 	case "refresh_token":
 		if !same(r.PostFormValue("refresh_token"), refresh) {
 			reply(w, 400, object{"error": "invalid_grant"})

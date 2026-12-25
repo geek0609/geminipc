@@ -32,7 +32,7 @@ const usage = `Usage:
   geminipc login    sign in with Google (or switch accounts)
     --relay <url>   sign in through your own relay, such as https://api.example.com
   geminipc setup    choose how Gemini reaches this computer
-                    To skip the question: geminipc setup hosted for Google,
+                    To skip the question: geminipc setup google,
                     or geminipc setup pc.example.com for your own domain
   geminipc logout   sign out and remove this computer's subdomain and tunnel
   geminipc delete-account  delete your account and disconnect all its computers
@@ -125,7 +125,7 @@ func main() {
 			os.Exit(2)
 		}
 		if err = runWith(flags); err != nil {
-			fmt.Fprintln(os.Stderr, "Error:", err)
+			fmt.Fprintln(os.Stderr, "Error:", plain(err))
 			os.Exit(1)
 		}
 		return
@@ -180,7 +180,7 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Error:", err)
+		fmt.Fprintln(os.Stderr, "Error:", plain(err))
 		os.Exit(1)
 	}
 }
@@ -192,7 +192,10 @@ func run() error {
 func runWith(flags runFlags) error {
 	listener, err := net.Listen("tcp", "127.0.0.1:3006") // also makes sure only one copy runs
 	if err != nil {
-		return fmt.Errorf("geminipc seems to be running in another window (%w)", err)
+		if errors.Is(err, errPortInUse) {
+			return errors.New("geminipc is already open in another window. Use that one, or close it and try again. If you can't find one, another program uses port 3006. Close it or restart the computer")
+		}
+		return fmt.Errorf("geminipc could not open port 3006 on this computer (%w)", err)
 	}
 	watcher := newConfigWatcher(homeFile(".geminipc.json"), defaultReloadInterval) // first, so it also sees changes made while connecting
 	set, err := loadSettings()
@@ -264,15 +267,9 @@ func runWith(flags runFlags) error {
 			web := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(httpErrors{}, "", 0)}
 			startWindow()
 			go web.Serve(listener)
-			showSecret := false
-			if interactive {
-				var displayErr error
-				showSecret, displayErr = set.takeSecret()
-				if displayErr != nil {
-					logf("Could not save setup progress. Client secret hidden. %v", displayErr)
-				}
-			} else if set.SecretPending {
-				writeStdout("Run geminipc in a terminal to see your new client secret.\n")
+			showSecret := interactive && set.secretNeeded()
+			if !interactive && set.SecretPending {
+				writeStdout("Run geminipc in a terminal to see your client secret.\n")
 			}
 			account := set.Email
 			if srv.mode != hosted {
@@ -324,6 +321,12 @@ func (s *server) welcome(email string, showSecret bool) string {
 	fmt.Fprintf(&panel, "\n  %s   %s\n\n", accent("geminipc"), styled("1;32", "Connected"))
 	field("Account", email)
 	field("Folder", folder)
+	if !showSecret {
+		field("Address", s.base)
+		if !s.secretPending.Load() {
+			field("Client secret", "Hidden. For a new one, run geminipc reset and connect Gemini again")
+		}
+	}
 	if others := s.snapshotOthers(); len(others) > 0 {
 		field("Other computers", strings.Join(s.names()[1:], ", "))
 	}
@@ -337,13 +340,7 @@ func (s *server) welcome(email string, showSecret bool) string {
 		field("Phone", "Can answer questions. If you did not pair one, "+off)
 	}
 	if showSecret {
-		fmt.Fprintf(&panel, "\n  %s\n  Gemini > Settings > Connected Apps > Custom apps\n\n", accent("Connect Gemini"))
-	}
-	field("MCP server URL", s.base+"/mcp")
-	field("Client ID", clientID)
-	if showSecret {
-		field("Client secret", s.sign("client secret"))
-		fmt.Fprintln(&panel, "\n  Save this secret now. It won't be shown again.")
+		panel.WriteString(connectionDetails(s.base, s.sign("client secret")) + "  geminipc shows this at every start until Gemini has signed in.\n")
 	}
 	if s.skipAsk {
 		fmt.Fprintf(&panel, "\n  %s\n  Deletes outside the project and commands that change a disk run without asking you.\n", styled("1;31", "--dangerously-skip-permissions is on."))
@@ -356,6 +353,14 @@ func (s *server) welcome(email string, showSecret bool) string {
 	}
 	fmt.Fprintf(&panel, "\n  Press %s to disconnect.\n\n  %s\n", styled("1", "Ctrl+C"), accent("Activity"))
 	return panel.String()
+}
+
+// connectionDetails is what the user copies to Gemini. It has the client secret, so it may never go through logf.
+func connectionDetails(base, secret string) string {
+	return fmt.Sprintf("\n  %s\n  Gemini > Settings > Connected Apps > Custom apps\n\n"+
+		"  %-17s%s\n  %-17s%s\n  %-17s%s\n\n"+
+		"  The secret is a password to this computer, so don't share it.\n",
+		accent("Connect Gemini"), "MCP server URL", visible(base)+"/mcp", "Client ID", clientID, "Client secret", secret)
 }
 
 type tunnelOutcome int
@@ -540,6 +545,9 @@ func runCloudflared(plan tunnelPlan, http2 bool, onConnected func()) (tunnelOutc
 		return outcomeFailed, "", err
 	}
 	proc, err := start(cmd)
+	if errors.Is(err, exec.ErrNotFound) {
+		return outcomeFailed, "", errors.New("cloudflared is not installed. To install it, run the install command from the README again")
+	}
 	if err != nil {
 		return outcomeFailed, "", fmt.Errorf("could not start cloudflared (%w). To install it, run the install command from the README again", err)
 	}
@@ -604,6 +612,12 @@ func (httpErrors) Write(p []byte) (int, error) {
 // so a command cannot disguise itself as something else. Secrets are hidden here, so no caller can forget to.
 func logf(format string, a ...any) {
 	now := time.Now()
+	a = slices.Clone(a)
+	for i := range a {
+		if err, ok := a[i].(error); ok {
+			a[i] = plain(err)
+		}
+	}
 	scrubber := logScrubber.Load()
 	// again after hidden characters are gone, because they can split a secret
 	text := scrubber.redact(visible(scrubber.redact(fmt.Sprintf(format, a...))))
@@ -616,6 +630,11 @@ func logf(format string, a ...any) {
 		return
 	}
 	writeLog(line)
+}
+
+// inOneLine is for names inside text that Gemini reads. A folder's name can have line breaks in it.
+func inOneLine(name string) string {
+	return strings.NewReplacer("\n", " ", "\t", " ").Replace(visible(name))
 }
 
 // visible removes hidden characters, such as zero-width spaces, and keeps new lines and tabs.

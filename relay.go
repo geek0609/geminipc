@@ -384,6 +384,9 @@ func (s *settings) saveTunnel() error {
 	if err := s.compareSignIn(current); err != nil {
 		return err
 	}
+	if current.Address != "" && current.Address != s.Address { // Gemini has to be connected again
+		current.SecretPending, s.SecretPending = true, true
+	}
 	current.Address, current.Email, current.TunnelToken, current.RelayURL = s.Address, s.Email, s.TunnelToken, s.RelayURL
 	return current.save()
 }

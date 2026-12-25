@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -24,7 +25,6 @@ type undoEntry struct {
 	Path     string // original absolute path
 	Existed  bool   // false if write_file/upload created a brand-new file
 	Snapshot string // temp snapshot path (write/edit/upload) OR persistent trash path (trash)
-	Mode     os.FileMode
 	Size     int64
 	At       time.Time
 	Reverted bool
@@ -67,7 +67,7 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 	if err != nil {
 		return 0, err
 	}
-	defer os.Remove(temp)
+	defer removeStaged(temp)
 	// again, because a folder in the path may have become a link. From here on only the folder
 	// that the new file is really in counts.
 	shown := path
@@ -88,11 +88,12 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 		if kind == "edit" {
 			return 0, err
 		}
+		usualMode(temp)
 	case err != nil:
 		return 0, err
 	case !replace:
 		return 0, fs.ErrExist
-	case !info.Mode().IsRegular():
+	case !regularFile(path, info):
 		return 0, errors.New("only regular files can be replaced")
 	default:
 		if kind == "edit" {
@@ -101,18 +102,10 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 			}
 		}
 		entry.Existed = true
-		entry.Mode = info.Mode().Perm()
 		entry.Size = info.Size()
-		if err := os.Chmod(temp, entry.Mode); err != nil {
-			return 0, err
-		}
 		if u.maxSingle <= 0 || entry.Size <= u.maxSingle {
-			if u.dir == "" {
-				dir, err := os.MkdirTemp("", "geminipc-undo-*")
-				if err != nil {
-					return 0, err
-				}
-				u.dir = dir
+			if err := needTempFolder(&u.dir, "geminipc-undo-*"); err != nil {
+				return 0, err
 			}
 			entry.Snapshot = filepath.Join(u.dir, fmt.Sprintf("u-%d.bak", entry.ID))
 			if err := copyFileExact(path, entry.Snapshot, 0600); err != nil {
@@ -121,7 +114,14 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 			}
 		}
 	}
-	if err := os.Rename(temp, path); err != nil {
+	put := os.Rename
+	if entry.Existed {
+		put = u.replace
+	}
+	if err := put(temp, path); err != nil {
+		if entry.Snapshot != "" && errors.Is(err, errPartlyWritten) {
+			return 0, fmt.Errorf("%w. The old contents are in %s until geminipc closes", err, entry.Snapshot)
+		}
 		if entry.Snapshot != "" {
 			os.Remove(entry.Snapshot)
 		}
@@ -138,12 +138,91 @@ func (u *undoTape) write(kind, path string, data io.Reader, replace bool, expect
 	return entry.ID, nil
 }
 
+var keep = keepAccess
+
+// replace puts a new file in the place of another one, with the same permissions. Where those can't be
+// copied, as on some network drives, it writes into the old file, which keeps them too.
+func (u *undoTape) replace(temp, path string) error {
+	if keep(path, temp) == nil {
+		return os.Rename(temp, path)
+	}
+	from, err := os.Open(temp)
+	if err != nil {
+		return err
+	}
+	defer from.Close()
+	file, err := os.OpenFile(path, os.O_WRONLY|openNoWait, 0)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := checkOpened(file, path, u.currentPolicy().matcher().check)
+	if err != nil {
+		return err
+	}
+	staged, err := from.Stat()
+	if err != nil {
+		return err
+	}
+	began, err := overwrite(file, info.Size(), from, staged.Size())
+	if err == nil {
+		err = file.Close() // a network drive can tell only now that it failed
+	}
+	if err == nil || !began {
+		return err
+	}
+	// the old contents are damaged, so the new ones must stay. Renaming needs no space
+	from.Close()
+	safe := strings.TrimSuffix(temp, ".part") + ".new"
+	if os.Rename(temp, safe) != nil {
+		return fmt.Errorf("%w: %s: %w", errPartlyWritten, path, err)
+	}
+	return fmt.Errorf("%w: %s: %w. All of the new contents are in %s", errPartlyWritten, path, err, safe)
+}
+
+var errPartlyWritten = errors.New("this file could only be written in part")
+
+// overwrite writes what is longer than the old contents first. If the drive is full, that fails
+// before anything of the old contents is gone. began says whether some of it may be.
+func overwrite(file interface {
+	io.WriterAt
+	Truncate(size int64) error
+}, oldSize int64, from io.ReaderAt, newSize int64) (began bool, err error) {
+	if newSize > oldSize {
+		if _, err := io.Copy(io.NewOffsetWriter(file, oldSize), io.NewSectionReader(from, oldSize, newSize-oldSize)); err != nil {
+			return file.Truncate(oldSize) != nil, err
+		}
+	}
+	if _, err := io.Copy(io.NewOffsetWriter(file, 0), io.NewSectionReader(from, 0, min(oldSize, newSize))); err != nil {
+		return true, err
+	}
+	return true, file.Truncate(newSize)
+}
+
+// copyAccess is for a copy on another drive. If it can't get the permissions of the original,
+// createLike has left it to its owner alone.
+func copyAccess(from, to string) {
+	if err := keep(from, to); err != nil {
+		logf("%v", err)
+	}
+}
+
+// regularFile is Mode().IsRegular() that also accepts files in OneDrive. info is from Lstat, where they look
+// the same as junctions, but os.Readlink says about them that there is no link.
+func regularFile(path string, info os.FileInfo) bool {
+	if info.Mode()&os.ModeType != os.ModeIrregular {
+		return info.Mode().IsRegular()
+	}
+	_, err := os.Readlink(path)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
 func verifyContents(path string, want [sha256.Size]byte) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() {
+	if !regularFile(path, info) {
 		return errors.New("file is no longer a regular file")
 	}
 	f, err := os.Open(path)
@@ -278,11 +357,8 @@ func (u *undoTape) revert(id int) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			defer os.Remove(temp)
-			if err := os.Chmod(temp, entry.Mode); err != nil {
-				return "", err
-			}
-			if err := os.Rename(temp, entry.Path); err != nil {
+			defer removeStaged(temp)
+			if err := u.replace(temp, entry.Path); err != nil {
 				return "", err
 			}
 			os.Remove(entry.Snapshot)
@@ -328,7 +404,7 @@ func trashFile(src string, pol *pathPolicy, undo *undoTape) (msg string, undoID 
 	}
 	// in the trash its contents would have a new path, which the policy does not block
 	if pol.matcher().holdsDenied(abs) {
-		return "", 0, errors.New("this folder has files inside that are blocked by geminipc security policy")
+		return "", 0, errors.New("this folder has something inside that geminipc blocks, such as keys or settings, so it can't go to the trash as a whole. Move only what the user wants gone, or ask them to delete the folder")
 	}
 	trashDir := homeFile(".geminipc-trash")
 	canonSrc, err := canonicalPath(abs)
@@ -355,7 +431,7 @@ func trashFile(src string, pol *pathPolicy, undo *undoTape) (msg string, undoID 
 	dst := filepath.Join(trashDir, time.Now().Format("20060102-150405")+"-"+rand.Text()[:6]+"-"+filepath.Base(abs))
 	left, err := movePath(abs, dst)
 	if err != nil {
-		return "", 0, fmt.Errorf("could not move this to the trash. Nothing was changed. If a program or a running command uses it, close that and try again (%w)", err)
+		return "", 0, fmt.Errorf("could not move this to the trash. Nothing was changed (%w)", err)
 	}
 	id := undo.recordTrash(abs, dst, info.Size(), left != nil)
 	if left != nil {
@@ -373,7 +449,7 @@ func copyFileExact(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	out, err := createLike(dst, src, mode)
 	if err != nil {
 		return err
 	}
@@ -408,6 +484,12 @@ func movePath(src, dst string) (left, err error) {
 		}
 	}
 	if err != nil {
+		filepath.WalkDir(temp, func(path string, d fs.DirEntry, _ error) error {
+			if d != nil && d.IsDir() {
+				os.Chmod(path, 0o700) // a read-only folder can't be emptied
+			}
+			return nil
+		})
 		os.RemoveAll(temp)
 		return nil, err
 	}
@@ -456,7 +538,7 @@ func copyEntryRecursive(src, dst string, copied *[]copiedEntry) error {
 			return err
 		}
 	case info.IsDir():
-		if err := os.MkdirAll(dst, info.Mode().Perm()); err != nil {
+		if err := os.MkdirAll(dst, 0o700); err != nil { // its own mode can forbid adding files, so that comes last
 			return err
 		}
 		entries, err := os.ReadDir(src)
@@ -469,13 +551,13 @@ func copyEntryRecursive(src, dst string, copied *[]copiedEntry) error {
 			}
 		}
 		_ = os.Chtimes(dst, info.ModTime(), info.ModTime())
-	case info.Mode().IsRegular():
+		copyAccess(src, dst)
+	case regularFile(src, info):
 		if err := copyFileExact(src, dst, info.Mode().Perm()); err != nil {
 			return err
 		}
-		// not every drive can keep these, and the contents matter more
-		_ = os.Chtimes(dst, info.ModTime(), info.ModTime())
-		_ = os.Chmod(dst, info.Mode().Perm())
+		_ = os.Chtimes(dst, info.ModTime(), info.ModTime()) // not every drive can keep it, and the contents matter more
+		copyAccess(src, dst)
 	default: // opening a pipe would wait forever
 		return fmt.Errorf("%s is not a regular file, so it can't be copied to another drive", src)
 	}
@@ -493,11 +575,12 @@ func restoreMissing(src, dst string) (kept int, err error) {
 		return 0, err
 	}
 	to, err := os.Lstat(dst)
-	if errors.Is(err, fs.ErrNotExist) {
+	created := errors.Is(err, fs.ErrNotExist)
+	if created {
 		if !from.IsDir() {
 			return 0, copyEntryRecursive(src, dst, nil)
 		}
-		if err := os.MkdirAll(dst, from.Mode().Perm()); err != nil {
+		if err := os.MkdirAll(dst, 0o700); err != nil { // as in copyEntryRecursive
 			return 0, err
 		}
 	} else if err != nil {
@@ -515,6 +598,9 @@ func restoreMissing(src, dst string) (kept int, err error) {
 			return 0, err
 		}
 		kept += n
+	}
+	if created {
+		copyAccess(src, dst)
 	}
 	return kept, nil
 }

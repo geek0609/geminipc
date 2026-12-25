@@ -192,7 +192,7 @@ func TestOtherNamesForBlockedFiles(t *testing.T) {
 		dir := t.TempDir()
 		makeLink(t, "/D", share, dir+`\s`)
 		for _, path := range []string{share, dir + `\s`} {
-			if got := callTool(t, s, "read_file", object{"path": path + `\.geminipc.json`}); got != "Error: "+errPathBlocked.Error() {
+			if got := callTool(t, s, "read_file", object{"path": path + `\.geminipc.json`}); got != "Error: "+errPathBlocked.Error() && got != "Error: "+errUnusualPath.Error() {
 				t.Errorf("%s: %s", path, got)
 			}
 		}
@@ -205,7 +205,7 @@ func TestOtherNamesForBlockedFiles(t *testing.T) {
 		dir := t.TempDir()
 		makeLink(t, "/J", home, dir+`\j`)
 		for _, path := range []string{short, dir + `\j\` + filepath.Base(short), dir + `\j\.geminipc.json. `, dir + `\j\.geminipc.json::$DATA`} {
-			if got := callTool(t, s, "read_file", object{"path": path}); got != "Error: "+errPathBlocked.Error() {
+			if got := callTool(t, s, "read_file", object{"path": path}); got != "Error: "+errPathBlocked.Error() && got != "Error: "+errUnusualPath.Error() {
 				t.Errorf("%s: %s", path, got)
 			}
 		}

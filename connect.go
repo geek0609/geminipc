@@ -544,7 +544,7 @@ func (c *domainSetup) explain(what, problem string, err error) error {
 	}
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) {
-		what += ": " + err.Error()
+		what += ": " + plain(err)
 	}
 	var said []string
 	for line := range strings.Lines(problem) {
