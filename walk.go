@@ -94,7 +94,7 @@ func (m pathMatcher) entry(l listing, d fs.DirEntry) (place string, blocked bool
 		}
 	} else {
 		sep := string(filepath.Separator)
-		place = normalizeReal(strings.TrimSuffix(l.place, sep) + sep + d.Name())
+		place = normalizeReal(strings.TrimSuffix(l.real, sep) + sep + d.Name())
 	}
 	return place, unusualPath(place) || m.matches(place)
 }
