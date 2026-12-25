@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -27,17 +28,24 @@ var ignoredFolders = map[string]bool{
 }
 
 // programFolders are full of files that people rarely look for, so they are searched last. Names that start
-// with a dot are too.
+// with a dot are too. A / means that the folder has to be in that one, or at the top of the drive, because
+// people also have their own folders with names such as bin and dev.
 var programFolders = map[string]bool{
-	"appdata": true, "library": true, "cache": true, "caches": true, "go": true, "snap": true, "site-packages": true,
-	"anaconda3": true, "miniconda3": true,
-	"windows": true, "program files": true, "program files (x86)": true, "programdata": true, "$recycle.bin": true,
-	"applications": true, "system": true, "bin": true, "sbin": true, "lib": true, "lib64": true, "usr": true, "var": true,
-	"opt": true, "etc": true, "proc": true, "sys": true, "dev": true, "run": true, "boot": true,
+	"appdata": true, "library": runtime.GOOS == "darwin", "cache": true, "caches": true, "go/pkg": true, "snap": true,
+	"site-packages": true, "anaconda3": true, "miniconda3": true,
+	"program files": true, "program files (x86)": true, "programdata": true, "$recycle.bin": true,
+	"/windows": true, "c/windows": true, // the second one is for WSL
+	"/applications": true, "/system": true, "/private": true, "/bin": true, "/sbin": true, "/lib": true, "/lib64": true,
+	"/usr": true, "/var": true, "/opt": true, "/etc": true, "/proc": true, "/sys": true, "/dev": true, "/run": true, "/boot": true,
 }
 
-func searchLast(name string) bool {
-	return name[0] == '.' || ignoredFolders[name] || programFolders[strings.ToLower(name)]
+func searchLast(folder, name string) bool {
+	in := strings.ToLower(filepath.Base(folder))
+	if filepath.Dir(folder) == folder {
+		in = ""
+	}
+	low := strings.ToLower(name)
+	return name[0] == '.' || ignoredFolders[name] || programFolders[low] || programFolders[in+"/"+low]
 }
 
 // listing is an open folder's entries. Asking the system where a path really leads is slow, most of all on
@@ -178,7 +186,7 @@ func (w *walk) files(root string, look func(f foundFile) (then func() bool)) err
 				case blocked:
 				case ignoredFolders[d.Name()] && !w.all:
 					w.ignored++
-				case searchLast(d.Name()):
+				case searchLast(at.path, d.Name()):
 					later = append(later, folder{path, rel, place})
 				default:
 					now = append(now, folder{path, rel, place})

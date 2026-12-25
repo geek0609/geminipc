@@ -200,3 +200,24 @@ func TestSearchUnreadableFolder(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestSearchLast(t *testing.T) {
+	top := filepath.VolumeName(t.TempDir()) + string(filepath.Separator)
+	project := filepath.Join(top, "home", "me", "project")
+	for _, name := range []string{"bin", "dev", "go", "lib", "run", "system", "windows", "pkg", "Documents"} {
+		if searchLast(project, name) {
+			t.Error("a user's own folder is searched last:", name)
+		}
+	}
+	for _, name := range []string{".cache", "AppData", "node_modules", "Program Files"} {
+		if !searchLast(project, name) {
+			t.Error(name)
+		}
+	}
+	if !searchLast(top, "Windows") || !searchLast(top, "usr") || !searchLast(filepath.Join(project, "go"), "pkg") {
+		t.Error("program folders are searched first")
+	}
+	if searchLast(project, "Library") != (runtime.GOOS == "darwin") {
+		t.Error("Library")
+	}
+}
