@@ -240,8 +240,11 @@ func resolveSymlinks(clean string) string {
 					if !filepath.IsAbs(target) {
 						// .. in the target starts from the real folder, but Windows does not count junctions as links here
 						dir, err := filepath.EvalSymlinks(filepath.Dir(cur))
-						if err != nil {
-							dir = filepath.Dir(cur)
+						if err != nil { // such as a symlink that leads through a junction
+							if dir, err = evalLinks(filepath.Dir(cur)); err != nil {
+								dir = filepath.Dir(cur)
+							}
+							dir = stripWindowsLongPrefix(dir)
 						}
 						if target != "" && os.IsPathSeparator(target[0]) { // Windows: from the root of the same drive
 							dir = filepath.VolumeName(dir) + `\`

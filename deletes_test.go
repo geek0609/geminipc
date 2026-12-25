@@ -12,9 +12,11 @@ import (
 // deletePlaces makes a home folder with a project and an own temporary folder, and returns the project.
 func deletePlaces(t *testing.T) (project string) {
 	t.Helper()
-	root := t.TempDir()
+	root, err := realPath(t.TempDir()) // through a link, commands with .. need a key
+	if err != nil {
+		t.Fatal(err)
+	}
 	if runtime.GOOS == "darwin" { // there it is in /var, a system folder
-		var err error
 		if root, err = os.MkdirTemp("/private/tmp", "geminipc-test-"); err != nil {
 			t.Fatal(err)
 		}
