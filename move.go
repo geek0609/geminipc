@@ -32,6 +32,9 @@ type mover struct {
 	match     pathMatcher
 	base      string // relative paths start here
 	overwrite bool
+	all       []fileMove
+	now       int            // the one of all that is being made
+	leaves    map[string]int // which move of all takes each canonical path away, for the last one that does
 
 	moved   []movedItem
 	folders []string        // that were created, each after the one it is in
@@ -46,7 +49,37 @@ func (m *mover) full(path string) string {
 	if !filepath.IsAbs(path) && filepath.VolumeName(path) == "" && !os.IsPathSeparator(path[0]) {
 		path = filepath.Join(m.base, path)
 	}
+	if abs, err := filepath.Abs(path); err == nil { // on Windows, a. is another name for a
+		return abs
+	}
 	return filepath.Clean(path)
+}
+
+// holds reports whether a path or a folder that it is in is one of these.
+func holds(places map[string]bool, path string) bool {
+	for ; !places[path]; path = filepath.Dir(path) {
+		if filepath.Dir(path) == path {
+			return false
+		}
+	}
+	return true
+}
+
+// leavesLater finds moves in the wrong order, such as a to b, then b to c. Made like that, they would
+// move a to c.
+func (m *mover) leavesLater(path string) error {
+	if m.leaves == nil {
+		m.leaves = map[string]int{}
+		for i, x := range m.all {
+			if real, err := m.place(longName(m.full(x.From))); err == nil {
+				m.leaves[normalizeCaseForFS(real)] = i
+			}
+		}
+	}
+	if i := m.leaves[normalizeCaseForFS(path)]; i > m.now {
+		return fmt.Errorf("#%d moves %s away only after this. Put that one first, and to swap two, move one to a temporary name first", i+1, path)
+	}
+	return nil
 }
 
 // isLink also finds junctions on Windows, but not files in OneDrive, which look similar.
@@ -130,6 +163,14 @@ func (m *mover) move(x fileMove) error {
 	into := os.IsPathSeparator(x.To[len(x.To)-1])
 	if now, err := os.Stat(to); !into && err == nil {
 		into = now.IsDir() && !os.SameFile(now, info) // the same one when only capital letters change
+		if there, err := os.Lstat(to); err == nil && os.SameFile(there, info) {
+			into = false // a link to a folder
+		}
+		if into && info.IsDir() {
+			if err := m.leavesLater(dst); err != nil {
+				return err
+			}
+		}
 	}
 	if into {
 		to = filepath.Join(to, filepath.Base(src))
@@ -153,14 +194,17 @@ func (m *mover) move(x fileMove) error {
 			m.done(movedItem{from: src, to: dst, sameFile: true})
 			return nil
 		}
+		later := m.leavesLater(dst)
 		switch place := normalizeCaseForFS(dst); {
 		case there.IsDir():
 			return fmt.Errorf("there is already a folder %s. To merge them, move what is inside", dst)
-		case m.taken[place]:
-			return fmt.Errorf("this call already moved another file to %s. Give this one another name", dst)
+		case holds(m.taken, place):
+			return fmt.Errorf("this call already moved another file to %s. Give this one another name. If that should be a folder, end to with /", dst)
+		case later != nil:
+			return later
 		case !m.overwrite || info.IsDir():
 			return alreadyThere(dst)
-		case m.stuck[place]:
+		case holds(m.stuck, place):
 			return fmt.Errorf("%s should have been moved away first, but that failed", dst)
 		}
 		replaces = true
@@ -172,9 +216,9 @@ func (m *mover) move(x fileMove) error {
 		if within(target, []string{normalizeCaseForFS(src)}) {
 			return errors.New("a folder can't be moved into itself")
 		}
-		if m.match.bringsDenied(src, target) {
-			return errPathBlocked
-		}
+	}
+	if m.match.bringsDenied(src, normalizeCaseForFS(dst)) { // a link to a folder can do that too
+		return errPathBlocked
 	}
 
 	created, err := m.createFolder(filepath.Dir(dst))
@@ -440,7 +484,7 @@ func (s *server) moveFiles(a arguments, pol *pathPolicy, meta *callMeta) (string
 }
 
 func (s *server) makeMoves(a arguments, pol *pathPolicy, tried *atomic.Int64) moveResult {
-	m := &mover{match: pol.matcher(), base: a.Path, overwrite: a.Overwrite, taken: map[string]bool{}, stuck: map[string]bool{}}
+	m := &mover{match: pol.matcher(), base: a.Path, overwrite: a.Overwrite, all: a.Moves, taken: map[string]bool{}, stuck: map[string]bool{}}
 	var failed []int
 	var reasons []string
 	stopped := ""
@@ -449,10 +493,11 @@ func (s *server) makeMoves(a arguments, pol *pathPolicy, tried *atomic.Int64) mo
 			stopped = fmt.Sprintf("The user paused geminipc or made it read-only, so nothing from #%d on was moved.", i+1)
 			break
 		}
+		m.now = i
 		if err := m.move(x); err != nil {
 			failed, reasons = append(failed, i), append(reasons, plain(err))
-			if real, err := canonicalPath(m.full(x.From)); err == nil {
-				m.stuck[real] = true
+			if real, err := m.place(longName(m.full(x.From))); err == nil {
+				m.stuck[normalizeCaseForFS(real)] = true
 			}
 		}
 		tried.Store(int64(i + 1))

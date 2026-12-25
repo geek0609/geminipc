@@ -515,6 +515,47 @@ func TestMoveFileIsListed(t *testing.T) {
 	}
 }
 
+// The result must not have a file under the name of another one, or lose one of them to the trash.
+func TestMoveInWrongOrder(t *testing.T) {
+	home := tempHome(t)
+	s := startServer(t)
+	dir := filepath.Join(home, "work")
+	for name, x := range map[string]struct {
+		moves  []object
+		errors string
+		want   string
+	}{
+		"chain":         {moves("a", "b", "b", "c"), `#1 a: #2 moves `, "a=a c=b p/ p/x=p q/ q/x=q"},
+		"swap":          {moves("a", "b", "b", "a"), `#2 b: `, "a=a b=b p/ p/x=p q/ q/x=q"},
+		"folders":       {moves("p", "q", "q", "r"), `#1 p: #2 moves `, "a=a b=b p/ p/x=p r/ r/x=q"},
+		"into":          {moves("a", "q", "q", "r"), "", "b=b p/ p/x=p r/ r/a=a r/x=q"},
+		"moved folder":  {moves("p", "all", "q/x", "all/x"), "#2 q/x: this call already moved another", "a=a all/ all/x=p b=b q/ q/x=q"},
+		"stuck folder":  {moves("p", "q/x/no", "q/x", "p/x"), "should have been moved away first", "a=a b=b p/ p/x=p q/ q/x=q"},
+		"without slash": {moves("a", "2015", "b", "2015"), "If that should be a folder, end to with /", "2015=a b=b p/ p/x=p q/ q/x=q"},
+	} {
+		os.RemoveAll(dir)
+		for _, f := range []string{"a", "b", "p/x", "q/x"} {
+			put(t, filepath.Join(dir, filepath.FromSlash(f)), f[:1])
+		}
+		before := tree(t, dir)
+		got := callTool(t, s, "move_file", object{"path": dir, "overwrite": true, "moves": x.moves})
+		if now := tree(t, dir); now != x.want || !strings.Contains(got, x.errors) {
+			t.Errorf("%s: %s\n%s", name, got, now)
+		}
+		for len(s.undo.list()) > 0 {
+			if got := undoLast(t, s); tree(t, dir) != before {
+				t.Fatalf("%s: undo: %s\n%s", name, got, tree(t, dir))
+			}
+		}
+	}
+	if runtime.GOOS == "windows" { // b. is another name for b
+		got := callTool(t, s, "move_file", object{"path": dir, "overwrite": true, "moves": moves("a", "new", "b", "new.")})
+		if !strings.Contains(got, "moved 1 of 2") || !there(filepath.Join(dir, "b")) {
+			t.Error(got)
+		}
+	}
+}
+
 // When a later move can't be undone, an earlier one must not take what is in its place now.
 func TestUndoMovesInOrder(t *testing.T) {
 	home := tempHome(t)
@@ -552,6 +593,30 @@ func TestUndoMovesInOrder(t *testing.T) {
 	callTool(t, s, "move_file", object{"path": dir, "overwrite": true, "moves": moves("a", "b")})
 	os.Remove(in("b"))
 	if got := undoLast(t, s); !strings.Contains(got, "The file that was there before is in ") || !strings.Contains(got, ".geminipc-trash") {
+		t.Error(got)
+	}
+}
+
+func TestMoveFolderLinks(t *testing.T) {
+	home := tempHome(t)
+	s := startServer(t)
+	in := func(names ...string) string { return filepath.Join(append([]string{home}, names...)...) }
+	put(t, in("real", "gh", "hosts.yml"), "token")
+	linkFolder(t, in("real"), in("link"))
+	// ~/.config/gh would be the folder that the link leads to
+	if got := callTool(t, s, "move_file", object{"path": home, "moves": moves("link", ".config")}); !strings.Contains(got, "geminipc blocks") || there(in(".config")) {
+		t.Error(got)
+	}
+	// where capital letters don't matter, the new name must not count as the folder that the link leads to
+	if got := callTool(t, s, "move_file", object{"path": home, "moves": moves("link", "Link")}); !strings.HasPrefix(got, "Moved") || there(in("real", "link")) {
+		t.Error(got)
+	}
+	if entries, _ := os.ReadDir(home); !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == "Link" }) {
+		t.Error(entries)
+	}
+	// new folders are listed as paths in path, also when that is a link
+	put(t, in("a"), "a")
+	if got := callTool(t, s, "move_file", object{"path": in("Link"), "moves": moves(in("a"), "2015/")}); !strings.HasSuffix(got, "New folders: 2015") {
 		t.Error(got)
 	}
 }
