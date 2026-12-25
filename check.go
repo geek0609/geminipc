@@ -19,7 +19,7 @@ const (
 
 // atStart matches where a command name can begin, also inside quotes, so that bash -c "rm x" counts
 // while docker run --rm and git rm do not.
-const atStart = "(?:^|[\\n;&|(){\"'`!]|\\$[\\w:]+\\s*=\\s*|(?:^|[\\s;&|(){\"'@])(?:if|elif|while|until|then|do|else|if\\s+(?:not\\s+)?exist\\s+(?:\"[^\"]*\"|\\S+)|timeout\\s+\\S+|/c|/k|-exec|-execdir|-ok|-okdir|" + wrapped + ")\\s)\\s*(?:\\w+=\\S*\\s+)*(?:[^\\s\"']*[/\\\\])?"
+const atStart = "(?:^|[\\n;&|(){\"'`!]|\\$[\\w:]+\\s*=\\s*|(?:^|[\\s;&|(){\"'@])(?:if|elif|while|until|then|do|else|if\\s+(?:not\\s+)?exist\\s+(?:\"[^\"]*\"|\\S+)|timeout\\s+\\S+|ssh\\s[^\\n;|&\"']*|/c|/k|-exec|-execdir|-ok|-okdir|" + wrapped + ")\\s)\\s*(?:\\w+=\\S*\\s+)*(?:[^\\s\"']*[/\\\\])?"
 
 // wrapped is a program that runs the command after it, with its options, such as sudo -u root.
 const wrapped = `(?:sudo|doas|env|xargs|nohup|time|nice|exec|command|busybox|wsl(?:\.exe)?)(?:\s+-\S+(?:\s+[^\s-]\S*)?|\s+\w+=\S*)*`
