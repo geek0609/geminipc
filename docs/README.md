@@ -53,7 +53,7 @@ Keep the window open and ask Gemini, also from the Gemini app on your phone:
 
 Gemini asks you before it changes something. geminipc also waits for a key in its window before commands that erase a disk, or that delete your home folder, the whole project or a folder outside it. Press `a` to allow or `d` to refuse. If you are away, [answer from your phone](stay-in-control.md#answer-from-your-phone).
 
-In the window, press `p` to pause, `r` to block commands and changes, or `u` to undo a file change. Changes made by commands can't be undone. See [all keys](use.md#keys) and [all commands](use.md#commands).
+In the window, press `p` to pause, `r` to block commands and changes, or `u` to undo a file change or move. Changes made by commands can't be undone. See [all keys](use.md#keys) and [all commands](use.md#commands).
 
 ## Safety
 

@@ -52,7 +52,7 @@ The time that the computer sleeps counts for both limits. Gemini can't reach a c
 
 ## Files and searches
 
-Gemini can search names and contents, read the end of a log, and read text from Word, Excel and PowerPoint files. It can also list running commands and recent activity.
+Gemini can move and rename thousands of files in one step, which one `u` undoes. It can search names and contents, read the end of a log, and read text from Word, Excel and PowerPoint files. It can also list running commands and recent activity.
 
 | What | Limit |
 |---|---|
@@ -65,11 +65,11 @@ Gemini can search names and contents, read the end of a log, and read text from 
 
 Press `u` on the computer where the change happened.
 
-- It works for files that Gemini's file tools wrote, edited, uploaded or moved to the trash. **Changes by commands and MCP tools can't be undone.**
+- It works for files that Gemini's file tools wrote, edited, uploaded, moved or put in the trash. **Changes by commands and MCP tools can't be undone.**
 - It keeps the old contents of files up to 10 MB, and 50 MB in all, until geminipc closes.
-- It refuses if the file changed again since then.
+- It refuses if a written file changed again since then. Moved files go back as they are now, but never over a file that is there.
 
-Gemini's trash is the folder `~/.geminipc-trash`. Files stay there after geminipc closes. Move them back yourself, or delete them to free space.
+Gemini's trash is the folder `~/.geminipc-trash`. Files that a move replaced are there too. Files stay there after geminipc closes. Move them back yourself, or delete them to free space.
 
 ## Temporary secrets
 
