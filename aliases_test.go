@@ -60,6 +60,11 @@ func checkAllBlocked(t *testing.T, s *server, home string) {
 			t.Errorf("%s %s: %.200s", tool, folder, got)
 		}
 	}
+	for _, pair := range [][2]string{{file, home + `\x`}, {folder, home + `\x`}, {home + `\work\ok.txt`, folder + `\`}, {home + `\work\ok.txt`, home + `\.cloudflared\new\x`}} {
+		if got := callTool(t, s, "move_file", object{"moves": moves(pair[0], pair[1])}); got != "Error: nothing was moved: "+errPathBlocked.Error() {
+			t.Errorf("move %v: %.200s", pair, got)
+		}
+	}
 	for _, got := range []string{
 		callTool(t, s, "list_files", object{"path": home}),
 		callTool(t, s, "search_files", object{"path": home + `\`, "pattern": "geminipc"}),

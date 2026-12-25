@@ -443,13 +443,20 @@ func (m pathMatcher) matches(target string) bool {
 }
 
 func (m pathMatcher) check(path string) error {
-	if !m.isDenied(path) {
-		return nil
+	_, err := m.resolve(path)
+	return err
+}
+
+// resolve is realPath for a path that is not blocked.
+func (m pathMatcher) resolve(path string) (string, error) {
+	real, err := realPath(path)
+	if err == errUnusualPath {
+		return "", err
 	}
-	if _, err := realPath(path); err == errUnusualPath {
-		return err
+	if target := normalizeCaseForFS(real); err != nil || unusualPath(target) || m.matches(target) { // a link can lead to an unusual path
+		return "", errPathBlocked // also when it can't be told
 	}
-	return errPathBlocked
+	return real, nil
 }
 
 func (m pathMatcher) isDenied(path string) bool {

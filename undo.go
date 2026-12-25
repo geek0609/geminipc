@@ -21,7 +21,7 @@ const (
 
 type undoEntry struct {
 	ID       int
-	Kind     string // "write", "edit", "upload", "trash"
+	Kind     string // "write", "edit", "upload", "trash", "move"
 	Path     string // original absolute path
 	Existed  bool   // false if write_file/upload created a brand-new file
 	Snapshot string // temp snapshot path (write/edit/upload) OR persistent trash path (trash)
@@ -30,6 +30,9 @@ type undoEntry struct {
 	Reverted bool
 	Partial  bool // trash: some of the original could not be deleted, so Snapshot is only a copy
 	After    [sha256.Size]byte
+
+	moves   []movedItem // move: what is still to be undone
+	folders []string    // move: that were created for it
 }
 
 // undoTape records reversible pre-edit snapshots (session temp dir) and persistent trash moves.
@@ -314,6 +317,10 @@ func (u *undoTape) revert(id int) (string, error) {
 	entry := *target
 
 	switch entry.Kind {
+	case "move":
+		msg, err := revertMoves(target)
+		target.Reverted = err == nil
+		return msg, err
 	case "trash":
 		if entry.Partial {
 			kept, err := restoreMissing(entry.Snapshot, entry.Path)
@@ -425,10 +432,10 @@ func trashFile(src string, pol *pathPolicy, undo *undoTape) (msg string, undoID 
 	if err != nil {
 		return "", 0, err
 	}
-	if err := os.MkdirAll(trashDir, 0o700); err != nil {
+	dst, err := trashPlace(abs)
+	if err != nil {
 		return "", 0, err
 	}
-	dst := filepath.Join(trashDir, time.Now().Format("20060102-150405")+"-"+rand.Text()[:6]+"-"+filepath.Base(abs))
 	left, err := movePath(abs, dst)
 	if err != nil {
 		return "", 0, fmt.Errorf("could not move this to the trash. Nothing was changed (%w)", err)
@@ -440,6 +447,15 @@ func trashFile(src string, pol *pathPolicy, undo *undoTape) (msg string, undoID 
 	}
 	logf("TRASH %s -> %s  (#u%d)", abs, dst, id)
 	return fmt.Sprintf("Moved to trash: %s (#u%d)", dst, id), id, nil
+}
+
+// trashPlace gives a new path in the trash for a file or folder.
+func trashPlace(path string) (string, error) {
+	dir := homeFile(".geminipc-trash")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, time.Now().Format("20060102-150405")+"-"+rand.Text()[:6]+"-"+filepath.Base(path)), nil
 }
 
 // copyFileExact never replaces a file, and leaves none behind when it fails.
@@ -463,7 +479,18 @@ func copyFileExact(src, dst string, mode os.FileMode) error {
 	return err
 }
 
-var rename = os.Rename
+// rename never replaces anything, so nothing is lost that was created at the last moment.
+var rename = renameNew
+
+// renameChecked is for drives and systems that can't do both in one step.
+func renameChecked(src, dst string) error {
+	if _, err := os.Lstat(dst); err == nil {
+		return &os.LinkError{Op: "rename", Old: src, New: dst, Err: fs.ErrExist}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return os.Rename(src, dst)
+}
 
 // movePath renames, and copies and deletes only when dst is on another drive. Any other error, such
 // as a folder in use, has to stop it: deleting would stop halfway too. After err nothing has changed.

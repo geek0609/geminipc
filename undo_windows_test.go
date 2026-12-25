@@ -141,6 +141,17 @@ func TestChangeCloudFiles(t *testing.T) {
 		}
 	}
 
+	put(t, filepath.Join(home, "in the way.txt"), "old")
+	if got := callTool(t, s, "move_file", object{"path": filepath.Join(root, "sub"), "overwrite": true, "moves": moves("edit.txt", "Edit.TXT", "write.txt", home+`\`, "trash.txt", filepath.Join(home, "in the way.txt"), filepath.Join(root, "sub"), filepath.Join(home, "sub2"))}); !strings.HasPrefix(got, "Moved all 4") {
+		t.Error(got)
+	}
+	if got := tree(t, filepath.Join(home, "sub2")); got != "Edit.TXT=one upload.txt=one" {
+		t.Error(got)
+	}
+	if got := undoLast(t, s); tree(t, root) != "sub/ sub/edit.txt=one sub/trash.txt=one sub/upload.txt=one sub/write.txt=one" {
+		t.Errorf("%s: %s", got, tree(t, root))
+	}
+
 	// a junction looks the same, but must not be written or copied
 	junction := in("junction")
 	linkFolder(t, home, junction)

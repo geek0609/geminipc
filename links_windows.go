@@ -12,6 +12,21 @@ import (
 
 const errOtherDrive = windows.ERROR_NOT_SAME_DEVICE // a move between two drives, which only a copy can do
 
+// renameNew is os.Rename that never replaces anything.
+func renameNew(src, dst string) error {
+	from, err := windows.UTF16PtrFromString(src)
+	if err == nil {
+		var to *uint16
+		if to, err = windows.UTF16PtrFromString(dst); err == nil {
+			err = windows.MoveFileEx(from, to, 0)
+		}
+	}
+	if err != nil {
+		return &os.LinkError{Op: "rename", Old: src, New: dst, Err: err}
+	}
+	return nil
+}
+
 // copySymlink keeps whether a link is for a folder. os.Symlink looks at the target to find out,
 // but a relative target may not be there yet, or never in the trash.
 func copySymlink(target, dst string, info os.FileInfo) error {

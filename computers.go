@@ -81,7 +81,7 @@ func (s *server) forward(ctx context.Context, tool string, a arguments, given ma
 	args, _ := json.Marshal(given)
 	var logged arguments
 	json.Unmarshal(args, &logged) // logged as the other computer reads it, because keys that differ only in case can resolve differently
-	parts := []string{tool, logged.Command, logged.Path, logged.Project, logged.Pattern, logged.Query}
+	parts := []string{tool, logged.Command, movesSummary(logged.Moves), logged.Path, logged.Project, logged.Pattern, logged.Query}
 	if logged.EnvVar != "" {
 		parts = append(parts, "$"+logged.EnvVar)
 	}
@@ -106,7 +106,12 @@ func (s *server) forward(ctx context.Context, tool string, a arguments, given ma
 	if result.IsError {
 		msg := strings.TrimPrefix(text, "Error: ")
 		if strings.Contains(strings.ToLower(msg), "unknown tool") {
-			msg += " (the remote computer may need geminipc update)"
+			// not everything that has these words comes from geminipc itself
+			if before, ok := strings.CutSuffix(msg, "unknown tool"); ok && s.hasTool(tool) {
+				msg = before + fmt.Sprintf("nothing was done, because geminipc on %s is too old for %s. Use run_command there instead, and tell the user to run geminipc update on %s", name, tool, name)
+			} else {
+				msg += " (the remote computer may need geminipc update)"
+			}
 		}
 		return "", errors.New(msg)
 	}

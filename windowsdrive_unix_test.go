@@ -68,6 +68,29 @@ func TestDenyPathsOnWindowsDrive(t *testing.T) {
 			}
 		}
 	}
+	for _, path := range paths {
+		for _, pair := range [][]string{{path, filepath.Join(dir, "x")}, {filepath.Join(dir, "Other~1.txt"), path}} {
+			if got := callTool(t, s, "move_file", object{"moves": moves(pair...)}); got != "Error: nothing was moved: "+errPathBlocked.Error() {
+				t.Errorf("move %v: %s", pair, got)
+			}
+		}
+	}
+	put(t, filepath.Join(dir, "Letters", "Photo.JPG"), "p")
+	letters := func(want string) {
+		t.Helper()
+		if got := tree(t, filepath.Join(dir, "Letters")); got != want {
+			t.Errorf("got %s, want %s", got, want)
+		}
+	}
+	if got := callTool(t, s, "move_file", object{"path": filepath.Join(dir, "Letters"), "moves": moves("Photo.JPG", "photo.jpg")}); !strings.HasPrefix(got, "Moved") {
+		t.Error(got)
+	}
+	letters("photo.jpg=p")
+	if got := undoLast(t, s); !strings.HasPrefix(got, "moved back") {
+		t.Error(got)
+	}
+	letters("Photo.JPG=p")
+	os.RemoveAll(filepath.Join(dir, "Letters"))
 	if err := os.Symlink(filepath.Join(dir, "secret folder"), filepath.Join(dir, "link")); err != nil {
 		t.Log(err)
 	}

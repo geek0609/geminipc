@@ -383,6 +383,9 @@ func TestOtherComputers(t *testing.T) {
 			t.Error("a redirect was followed")
 		case "/huge":
 			text = strings.Repeat("x", 20<<20)
+		case "/old": // a version without the tool
+			reply(w, 200, object{"jsonrpc": "2.0", "id": 1, "result": object{"content": []object{{"type": "text", "text": "Error: unknown tool"}}, "isError": true}})
+			return
 		case "/case":
 			// only checks how forward logs duplicate keys differing in case
 		case "/record":
@@ -413,6 +416,7 @@ func TestOtherComputers(t *testing.T) {
 		"huge":   {URL: fake.URL + "/huge", Token: token},
 		"record": {URL: fake.URL + "/record", Token: token},
 		"case":   {URL: fake.URL + "/case", Token: token},
+		"old":    {URL: fake.URL + "/old", Token: token},
 	}
 
 	for _, step := range []struct {
@@ -429,7 +433,9 @@ func TestOtherComputers(t *testing.T) {
 		{"run_command", object{"computer": "down", "command": "echo hi"}, "Error: down is not reachable"},
 		{"run_command", object{"computer": "moved", "command": "echo hi"}, "Error: moved is not reachable"},
 		{"run_command", object{"computer": "huge", "command": "echo hi"}, "Error: huge is not reachable"},
-		{"run_command", object{"computer": "nobody", "command": "echo hi"}, "Error: there is no computer named nobody. Use one of: main, case, closed, down, huge, laptop, moved, record, wrong"},
+		{"run_command", object{"computer": "nobody", "command": "echo hi"}, "Error: there is no computer named nobody. Use one of: main, case, closed, down, huge, laptop, moved, old, record, wrong"},
+		{"move_file", object{"computer": "old", "moves": moves("a", "b")}, "Error: nothing was done, because geminipc on old is too old for move_file. Use run_command there instead, and tell the user to run geminipc update on old"},
+		{"nonsense", object{"computer": "old"}, "Error: unknown tool (the remote computer may need geminipc update)"},
 	} {
 		if got := callTool(t, here, step.tool, step.args); !strings.Contains(got, step.want) || strings.Contains(got, "Error: Error") || strings.Contains(got, "<html") {
 			t.Errorf("%v: got %.200q, want %q", step.args, got, step.want)

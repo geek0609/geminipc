@@ -611,19 +611,26 @@ func (httpErrors) Write(p []byte) (int, error) {
 // logf shows what Gemini does. Hidden characters are removed and extra lines are indented,
 // so a command cannot disguise itself as something else. Secrets are hidden here, so no caller can forget to.
 func logf(format string, a ...any) {
-	now := time.Now()
 	a = slices.Clone(a)
 	for i := range a {
 		if err, ok := a[i].(error); ok {
 			a[i] = plain(err)
 		}
 	}
+	text := fmt.Sprintf(format, a...)
+	logBoth(text, text)
+}
+
+// logBoth is logf for something that is too long for the window, but should be in the file.
+func logBoth(window, file string) {
+	now := time.Now()
 	scrubber := logScrubber.Load()
 	// again after hidden characters are gone, because they can split a secret
-	text := scrubber.redact(visible(scrubber.redact(fmt.Sprintf(format, a...))))
+	clean := func(text string) string { return scrubber.redact(visible(scrubber.redact(text))) }
 	if l := activityFile.Load(); l != nil {
-		l.write(now, text)
+		l.write(now, clean(file))
 	}
+	text := clean(window)
 	line := accent(now.Format("15:04:05")) + "  " + strings.ReplaceAll(text, "\n", "\n          ") + "\n"
 	if c := activeCockpit.Load(); c != nil {
 		c.logLine(line)

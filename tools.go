@@ -35,6 +35,8 @@ type arguments struct {
 	OldText        string     `json:"old_text"`
 	NewText        string     `json:"new_text"`
 	Edits          []textEdit `json:"edits"`
+	Moves          []fileMove `json:"moves"`
+	Overwrite      bool       `json:"overwrite"`
 	Project        string     `json:"project"`
 	Pattern        string     `json:"pattern"`
 	Ext            string     `json:"ext"`
@@ -151,6 +153,10 @@ func (s *server) isToolReadOnly(name string) bool {
 	return false
 }
 
+func (s *server) hasTool(name string) bool {
+	return slices.ContainsFunc(s.tools(), func(t tool) bool { return t.name == name })
+}
+
 func (s *server) tools() []tool {
 	return s.toolsWithMeta(nil)
 }
@@ -178,7 +184,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 		}, {
 			name: "run_command", about: "Run a " + shellName + " command on the " + computer + "." + shellNote + " If a call ends without a result, use list_jobs before you run the command again.",
 			required: []string{"command"}, expected: []string{"check"}, properties: object{
-				"check":   text("Write this first, in one or two sentences: what the user asked for, what this command changes, and what could go wrong. If the user did not ask for the change, ask them instead of calling. Risky commands are sent back once so you can check them again, or wait for the user. To delete files, trash_file needs neither and can be undone."),
+				"check":   text("Write this first, in one or two sentences: what the user asked for, what this command changes, and what could go wrong. If the user did not ask for the change, ask them instead of calling. Risky commands are sent back once so you can check them again, or wait for the user. To delete files, use trash_file, and to move or rename them, move_file. Those need neither and can be undone."),
 				"command": text(command), "cwd": text("Working folder"), "wait_seconds": waitSeconds,
 			},
 			run: func(a arguments) (string, error) {
@@ -402,6 +408,25 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				return msg, err
 			},
 		}, {
+			name: "move_file", about: "Move or rename files and folders, one or thousands in one call. Use this instead of mv or Move-Item, because the user can undo it. Creates missing folders. Goes on when a move fails, and says which ones did.",
+			required: []string{"moves"}, properties: object{
+				"path": text("Folder that relative paths in moves start in, which keeps a long list short"),
+				"moves": object{
+					"type":        "array",
+					"description": "List of moves, made in this order",
+					"items": object{
+						"type": "object",
+						"properties": object{
+							"from": text("File or folder to move"),
+							"to":   text("New path. If it ends in / or is an existing folder, the file goes into that folder and keeps its name"),
+						},
+						"required": []string{"from", "to"},
+					},
+				},
+				"overwrite": boolean("Replace files that are already there, and keep the old ones in ~/.geminipc-trash. Default false: such files are not moved"),
+			},
+			run: func(a arguments) (string, error) { return s.moveFiles(a, pol, meta) },
+		}, {
 			name: "recent_activity", about: "Show the last 25 actions performed in this geminipc session and any open jobs.", readOnly: true,
 			properties: object{"limit": number("Maximum entries to show (default 25, max 25)")},
 			run: func(a arguments) (string, error) {
@@ -535,6 +560,8 @@ func editFileWithUndo(a arguments, undo *undoTape, scrubber *secretScrubber, met
 
 func callSummary(name string, a arguments) string {
 	switch {
+	case len(a.Moves) > 0:
+		return movesSummary(a.Moves)
 	case a.Command != "":
 		return a.Command
 	case a.Path != "":
