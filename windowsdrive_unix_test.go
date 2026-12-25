@@ -57,6 +57,16 @@ func TestDenyPathsOnWindowsDrive(t *testing.T) {
 			}
 		}
 	}
+	if err := os.Symlink(filepath.Join(dir, "secret folder"), filepath.Join(dir, "link")); err != nil {
+		t.Log(err)
+	}
+	for _, start := range []string{dir, strings.ToLower(dir)} {
+		for _, tool := range []string{"search_files", "grep_files"} {
+			if got := callTool(t, s, tool, object{"path": start, "query": "e"}); !strings.HasPrefix(got, "Other~1.txt") || strings.Contains(strings.ToLower(got), "key") || strings.Contains(got, "link") {
+				t.Errorf("%s %s: %s", tool, start, got)
+			}
+		}
+	}
 	if got := callTool(t, s, "trash_file", object{"path": strings.ToLower(dir)}); !strings.HasPrefix(got, "Error: ") {
 		t.Error(got)
 	}

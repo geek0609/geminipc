@@ -1,10 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,26 +16,12 @@ import (
 )
 
 const (
-	searchTimeout     = 20 * time.Second
-	maxSearchVisited  = 100_000
-	maxGrepScanned    = 50_000
 	maxGrepFileBytes  = 5 << 20
 	maxGrepLineBytes  = 5 << 20 // only the start of a longer line is searched
 	maxGrepLineRunes  = 500
 	defaultMaxResults = 100
 	hardMaxResults    = 500
 )
-
-var defaultIgnoredDirs = map[string]bool{
-	".git":         true,
-	"node_modules": true,
-	".venv":        true,
-	"venv":         true,
-	"__pycache__":  true,
-	"target":       true,
-	".next":        true,
-	"vendor":       true,
-}
 
 // parseModifiedWithin parses Go durations (e.g. "24h", "30m") plus a day suffix (e.g. "7d").
 func parseModifiedWithin(s string) (time.Duration, error) {
@@ -82,16 +68,6 @@ func truncateRunes(s string, maxRunes int) string {
 	return b.String()
 }
 
-// startFolder follows a link that is searched by name, because WalkDir doesn't. Links inside stay unfollowed.
-func startFolder(root string) string {
-	if info, err := os.Lstat(root); err == nil && info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-		if real, err := realPath(root); err == nil {
-			return real // and WalkDir's function checks it
-		}
-	}
-	return root
-}
-
 type fileMatch struct {
 	rel     string
 	size    int64
@@ -134,46 +110,21 @@ func searchFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 	}
 
 	maxResults := clampMaxResults(a.MaxResults)
-	deadline := time.Now().Add(searchTimeout)
-	visited := 0
-	var reason string
+	total := 0
 	var matches []fileMatch
+	newest := func() { // newest first
+		slices.SortFunc(matches, func(x, y fileMatch) int {
+			return cmp.Or(y.modTime.Compare(x.modTime), strings.Compare(x.rel, y.rel))
+		})
+		matches = matches[:min(len(matches), maxResults)]
+	}
 
 	logf("SEARCH %s %s", root, strings.TrimSpace(a.Pattern+" "+ext))
-	root = startFolder(root)
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
-		if werr != nil {
-			return nil
-		}
-		if m.isDenied(path) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if path != root && d.IsDir() && !a.IncludeIgnored && defaultIgnoredDirs[d.Name()] {
-			return filepath.SkipDir
-		}
-		if time.Now().After(deadline) {
-			reason = "reached 20-second search limit"
-			return filepath.SkipAll
-		}
-		visited++
-		if visited > maxSearchVisited {
-			reason = fmt.Sprintf("reached %d visited entries limit", maxSearchVisited)
-			return filepath.SkipAll
-		}
-		if d.IsDir() {
-			return nil
-		}
-		rel, rerr := filepath.Rel(root, path)
-		if rerr != nil {
-			return nil
-		}
-		relSlash := filepath.ToSlash(rel)
-		nameLow := strings.ToLower(d.Name())
-		relLow := strings.ToLower(relSlash)
-		if ext != "" && strings.ToLower(filepath.Ext(nameLow)) != ext {
+	w := walk{policy: m, all: a.IncludeIgnored, deadline: time.Now().Add(searchTimeout)}
+	err = w.files(root, func(f foundFile) func() bool {
+		nameLow := strings.ToLower(f.Name())
+		relLow := strings.ToLower(f.rel)
+		if ext != "" && filepath.Ext(nameLow) != ext {
 			return nil
 		}
 		if pat != "" {
@@ -183,62 +134,74 @@ func searchFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 				if !okName && !okRel {
 					return nil
 				}
-			} else if !strings.Contains(nameLow, pat) && !strings.Contains(relLow, pat) {
+			} else if !strings.Contains(relLow, pat) {
 				return nil
 			}
 		}
-		fi, ierr := d.Info()
-		if ierr != nil {
+		if _, blocked := m.entry(f.in, f); blocked {
 			return nil
 		}
-		if !cutoff.IsZero() && fi.ModTime().Before(cutoff) {
+		fi, err := f.Info()
+		if err != nil || !cutoff.IsZero() && fi.ModTime().Before(cutoff) {
 			return nil
 		}
-		matches = append(matches, fileMatch{rel: relSlash, size: fi.Size(), modTime: fi.ModTime()})
-		return nil
+		return func() bool {
+			matches = append(matches, fileMatch{rel: f.rel, size: fi.Size(), modTime: fi.ModTime()})
+			if total++; len(matches) >= 10_000 { // so that they fit in memory
+				newest()
+			}
+			return true
+		}
 	})
-	if err != nil && !errors.Is(err, filepath.SkipAll) {
+	if err != nil {
 		return "", err
 	}
-	if len(matches) == 0 {
-		if reason != "" {
-			return "No matching files found (" + reason + "; narrow path or pattern).", nil
+	unfinished := w.unfinished(root)
+	if total == 0 {
+		var skipped []string
+		if n := len(w.unreadable); n > 0 {
+			skipped = append(skipped, fmt.Sprintf("%s (%s)", count(n, "folder that could not be read", "folders that could not be read"), firstNames(w.unreadable, 3)))
 		}
-		return "No matching files found.", nil
+		if w.ignored > 0 {
+			skipped = append(skipped, ignoredNote(w.ignored))
+		}
+		result := "No matching files found."
+		if unfinished != "" {
+			result = "No match so far. " + unfinished
+		}
+		if len(skipped) > 0 {
+			result += "\n[not searched: " + strings.Join(skipped, ", ") + "]"
+		}
+		return result, nil
 	}
 
-	// Sort newest first, tie-break alphabetically by relative path.
-	slices.SortFunc(matches, func(x, y fileMatch) int {
-		if !x.modTime.Equal(y.modTime) {
-			if x.modTime.After(y.modTime) {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(x.rel, y.rel)
-	})
-
-	total := len(matches)
-	truncated := total > maxResults
-	if truncated {
-		matches = matches[:maxResults]
-	}
-
+	newest()
 	var out strings.Builder
 	for _, fm := range matches {
 		fmt.Fprintf(&out, "%s\t%d B\t%s\n", fm.rel, fm.size, fm.modTime.Format("2006-01-02 15:04"))
 	}
-	if truncated && reason != "" {
-		fmt.Fprintf(&out, "[showing newest %d of %d matches; %s — narrow path, pattern, or ext]", len(matches), total, reason)
-	} else if truncated {
-		fmt.Fprintf(&out, "[showing newest %d of %d matches — narrow path, pattern, or increase max_results up to %d]", len(matches), total, hardMaxResults)
-	} else if reason != "" {
-		fmt.Fprintf(&out, "[partial results: %s — narrow path, pattern, or ext]", reason)
+	if total > len(matches) {
+		fmt.Fprintf(&out, "[showing newest %d of %d matches — narrow path, pattern, or increase max_results up to %d]\n", len(matches), total, hardMaxResults)
+	}
+	if unfinished != "" {
+		fmt.Fprintf(&out, "[there may be more matches. %s]", unfinished)
 	}
 	return strings.TrimRight(out.String(), "\n"), nil
 }
 
-var errGrepTime = errors.New("reached 20-second grep limit")
+func linkToFolder(f foundFile) bool {
+	if f.Type()&(os.ModeSymlink|os.ModeIrregular) == 0 {
+		return false
+	}
+	to, err := os.Stat(f.path)
+	return err == nil && to.IsDir()
+}
+
+func ignoredNote(n int) string {
+	return count(n, "folder", "folders") + " of dependencies or build files, such as node_modules (set include_ignored to search them too)"
+}
+
+var errGrepTime = errors.New("the time is up")
 
 // timedReader stops a search in a big file or on a slow drive.
 type timedReader struct {
@@ -257,6 +220,16 @@ func (r timedReader) Read(p []byte) (int, error) {
 type grepSkips struct {
 	big                                             []string
 	binary, unreadable, notRegular, links, cutLines int
+	ignored                                         int // folders
+}
+
+func (k *grepSkips) add(o grepSkips) {
+	k.big = append(k.big, o.big...)
+	k.binary += o.binary
+	k.unreadable += o.unreadable
+	k.notRegular += o.notRegular
+	k.links += o.links
+	k.cutLines += o.cutLines
 }
 
 func (k grepSkips) String() string {
@@ -278,6 +251,9 @@ func (k grepSkips) String() string {
 	add(k.notRegular, "pipe or device", "pipes or devices")
 	add(k.links, "link to a folder", "links to folders")
 	add(k.cutLines, "line after its first 5 MB", "lines after their first 5 MB")
+	if k.ignored > 0 {
+		parts = append(parts, ignoredNote(k.ignored))
+	}
 	return strings.Join(parts, ", ")
 }
 
@@ -328,50 +304,47 @@ func grepFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 
 	ctxLines := min(max(int(a.Context), 0), 5)
 	maxResults := clampMaxResults(a.MaxResults)
-	deadline := time.Now().Add(searchTimeout)
-	scanned := 0
+	w := walk{policy: m, all: a.IncludeIgnored, deadline: time.Now().Add(searchTimeout)}
 	matchCount := 0
-	var reason string
 	var skipped grepSkips
 	var out strings.Builder
 
 	named := !info.IsDir() // a file that is asked for by name is searched whatever its size
-	scanFile := func(path, rel string) error {
+	type result struct {
+		out     strings.Builder
+		matches int
+		skipped grepSkips
+		timeUp  bool
+	}
+	// scanFile stops after limit matches. place is from entry, or "".
+	scanFile := func(path, rel, place string, limit int) *result {
+		var r result
 		if globPat != "" {
 			ok, _ := filepath.Match(globPat, strings.ToLower(filepath.Base(path)))
 			if !ok {
-				return nil
+				return &r
 			}
 		}
-		if time.Now().After(deadline) {
-			reason = "reached 20-second grep limit"
-			return filepath.SkipAll
-		}
-		scanned++
-		if scanned > maxGrepScanned {
-			reason = fmt.Sprintf("reached %d files scanned limit", maxGrepScanned)
-			return filepath.SkipAll
-		}
-		f, info, err := openChecked(path, m.check)
+		f, info, err := m.openFound(path, place, m.check)
 		if errors.Is(err, errPathBlocked) {
-			return nil
+			return &r
 		} else if errors.Is(err, errNotOrdinary) {
-			skipped.notRegular++
-			return nil
+			r.skipped.notRegular++
+			return &r
 		} else if err != nil {
-			skipped.unreadable++
-			return nil
+			r.skipped.unreadable++
+			return &r
 		}
 		defer f.Close()
 		if !named && info.Size() > maxGrepFileBytes {
-			skipped.big = append(skipped.big, rel)
-			return nil
+			r.skipped.big = append(r.skipped.big, rel)
+			return &r
 		}
 		// line by line, so a file of any size fits in memory
-		text, binaryFile, err := textReader(timedReader{f, deadline})
+		text, binaryFile, err := textReader(timedReader{f, w.deadline})
 		if binaryFile {
-			skipped.binary++
-			return nil
+			r.skipped.binary++
+			return &r
 		}
 		type numbered struct {
 			n    int
@@ -381,32 +354,30 @@ func grepFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 		lastPrinted, after := 0, 0
 		show := func(sep byte, l numbered) {
 			if lastPrinted > 0 && l.n > lastPrinted+1 && ctxLines > 0 {
-				out.WriteString("--\n")
+				r.out.WriteString("--\n")
 			}
-			fmt.Fprintf(&out, "%s%c%d%c %s\n", rel, sep, l.n, sep, truncateRunes(l.line, maxGrepLineRunes))
+			fmt.Fprintf(&r.out, "%s%c%d%c %s\n", rel, sep, l.n, sep, truncateRunes(l.line, maxGrepLineRunes))
 			lastPrinted = l.n
 		}
-		full := false
-		for n := 1; err == nil && (!full || after > 0); n++ {
+		for n := 1; err == nil && (r.matches < limit || after > 0); n++ {
 			var line string
 			var cut bool
 			if line, cut, err = readLine(text, maxGrepLineBytes); err != nil {
 				break
 			}
 			if cut {
-				skipped.cutLines++
+				r.skipped.cutLines++
 			}
 			l := numbered{n, line}
 			switch {
-			case !full && matchLine(line):
+			case r.matches < limit && matchLine(line):
 				for _, b := range before {
 					show('-', b)
 				}
 				before = before[:0]
 				show(':', l)
 				after = ctxLines
-				matchCount++
-				full = matchCount >= maxResults
+				r.matches++
 			case after > 0:
 				show('-', l)
 				after--
@@ -417,57 +388,52 @@ func grepFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 				before = append(before, l)
 			}
 		}
-		switch {
-		case full:
-			reason = fmt.Sprintf("reached max_results limit of %d", maxResults)
-			return filepath.SkipAll
-		case errors.Is(err, errGrepTime):
-			reason = err.Error()
-			return filepath.SkipAll
-		case err != nil && err != io.EOF:
-			skipped.unreadable++
+		if r.timeUp = errors.Is(err, errGrepTime); !r.timeUp && err != nil && err != io.EOF {
+			r.skipped.unreadable++
 		}
-		return nil
+		return &r
+	}
+	// use adds the result of a file and reports whether to go on.
+	use := func(r *result) bool {
+		skipped.add(r.skipped)
+		matchCount += r.matches
+		out.WriteString(r.out.String())
+		return matchCount < maxResults && !(r.timeUp && w.timeUp())
 	}
 
 	logf("GREP   %s %q", root, a.Query)
 	if named {
-		err = scanFile(root, filepath.Base(root))
+		use(scanFile(root, filepath.Base(root), "", maxResults))
 	} else {
-		root = startFolder(root)
-		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
-			// scanFile checks ordinary files, and checking takes most of the time on Windows
-			if (werr != nil || d.Type() != 0) && m.isDenied(path) {
-				if d != nil && d.IsDir() {
-					return filepath.SkipDir
+		err = w.files(root, func(f foundFile) func() bool {
+			place, blocked := m.entry(f.in, f)
+			if blocked {
+				return nil
+			}
+			var r *result
+			if linkToFolder(f) {
+				r = &result{skipped: grepSkips{links: 1}}
+			} else {
+				r = scanFile(f.path, f.rel, place, maxResults)
+			}
+			return func() bool {
+				if left := maxResults - matchCount; r.matches > left {
+					r = scanFile(f.path, f.rel, place, left)
 				}
-				return nil
+				return use(r)
 			}
-			if werr != nil {
-				skipped.unreadable++
-				return nil
-			}
-			if !d.IsDir() && d.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 { // folders in OneDrive are irregular too, but no links
-				if to, err := os.Stat(path); err == nil && to.IsDir() {
-					skipped.links++
-					return nil
-				}
-			}
-			if d.IsDir() {
-				if path != root && !a.IncludeIgnored && defaultIgnoredDirs[d.Name()] {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			rel, rerr := filepath.Rel(root, path)
-			if rerr != nil {
-				return nil
-			}
-			return scanFile(path, filepath.ToSlash(rel))
 		})
 	}
-	if err != nil && !errors.Is(err, filepath.SkipAll) {
+	if err != nil {
 		return "", err
+	}
+	skipped.unreadable += len(w.unreadable)
+	unfinished := w.unfinished(root)
+	if named && w.stopped != "" {
+		unfinished = "The search stopped " + w.stopped + ", before the end of this file, so search it with a command instead."
+	}
+	if matchCount == 0 {
+		skipped.ignored = w.ignored
 	}
 	notSearched := ""
 	if list := skipped.String(); list != "" {
@@ -475,13 +441,15 @@ func grepFiles(root string, a arguments, pol *pathPolicy) (string, error) {
 	}
 	if matchCount == 0 {
 		result := "No matches found."
-		if reason != "" {
-			result = "No matches found (" + reason + "; narrow path or glob)."
+		if unfinished != "" {
+			result = "No match so far. " + unfinished
 		}
 		return strings.TrimSpace(result + "\n" + notSearched), nil
 	}
-	if reason != "" {
-		fmt.Fprintf(&out, "[stopped: %s — narrow path, query, or glob]\n", reason)
+	if matchCount >= maxResults {
+		fmt.Fprintf(&out, "[stopped: reached max_results limit of %d — narrow path, query, or glob]\n", maxResults)
+	} else if unfinished != "" {
+		fmt.Fprintf(&out, "[there may be more matches. %s]\n", unfinished)
 	}
 	out.WriteString(notSearched)
 	return strings.TrimRight(out.String(), "\n"), nil
