@@ -514,3 +514,44 @@ func TestMoveFileIsListed(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// When a later move can't be undone, an earlier one must not take what is in its place now.
+func TestUndoMovesInOrder(t *testing.T) {
+	home := tempHome(t)
+	s := startServer(t)
+	dir := filepath.Join(home, "work")
+	in := func(names ...string) string { return filepath.Join(append([]string{dir}, names...)...) }
+	put(t, in("a"), "a")
+	put(t, in("d", "x"), "x")
+	put(t, in("d", "y"), "y")
+	before := tree(t, dir)
+	for _, blocks := range []string{in("b"), in("e", "x")} {
+		if got := callTool(t, s, "move_file", object{"path": dir, "moves": moves("a", "b", "b", "c", "d", "e", "e/x", "f")}); !strings.HasPrefix(got, "Moved all 4") {
+			t.Fatal(got)
+		}
+		put(t, blocks, "the user's")
+		if got := undoLast(t, s); !strings.Contains(got, "moved back 2 of 4") || !strings.Contains(got, "has to go back first") {
+			t.Error(got)
+		}
+		if data, _ := os.ReadFile(blocks); string(data) != "the user's" {
+			t.Error("undo moved it: ", tree(t, dir))
+		}
+		os.Remove(blocks)
+		if got := undoLast(t, s); tree(t, dir) != before {
+			t.Fatalf("%s\n%s", got, tree(t, dir))
+		}
+	}
+	// a file that is gone doesn't keep its folder from going back
+	callTool(t, s, "move_file", object{"path": dir, "moves": moves("d", "e", "e/x", "f")})
+	os.Remove(in("f"))
+	if got := undoLast(t, s); tree(t, dir) != "a=a d/ d/y=y" {
+		t.Errorf("%s\n%s", got, tree(t, dir))
+	}
+	// and undo says where the file is that it replaced
+	put(t, in("b"), "b")
+	callTool(t, s, "move_file", object{"path": dir, "overwrite": true, "moves": moves("a", "b")})
+	os.Remove(in("b"))
+	if got := undoLast(t, s); !strings.Contains(got, "The file that was there before is in ") || !strings.Contains(got, ".geminipc-trash") {
+		t.Error(got)
+	}
+}

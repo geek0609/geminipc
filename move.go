@@ -279,6 +279,9 @@ func (x *movedItem) back() (note string, err error) {
 	}
 	if x.from != "" {
 		if _, err := os.Lstat(x.to); err != nil {
+			if x.old != "" {
+				err = fmt.Errorf("%w. The file that was there before is in %s", err, x.old)
+			}
 			return "", err
 		}
 		switch {
@@ -338,10 +341,24 @@ func revertMoves(e *undoEntry) (string, error) {
 	var notes, problems []string
 	var rest []movedItem
 	all := len(e.moves)
+	var same, inside []string // canonical places that something still has to go back to
 	for _, x := range slices.Backward(e.moves) {
-		from := cmp.Or(x.from, x.to)
-		note, err := x.back()
+		from, to := cmp.Or(x.from, x.to), normalizeCaseForFS(x.to)
+		var note string
+		var err error
+		if slices.Contains(same, to) || slices.ContainsFunc(inside, func(p string) bool { return within(p, []string{to}) }) {
+			// what is there now is something else, or would leave without it
+			err = fmt.Errorf("something from %s has to go back first", x.to)
+		} else {
+			note, err = x.back()
+		}
 		if err != nil {
+			if x.from != "" {
+				same = append(same, normalizeCaseForFS(x.from))
+				if _, gone := os.Lstat(x.to); !errors.Is(gone, fs.ErrNotExist) { // or the folder could never go back
+					inside = append(inside, normalizeCaseForFS(x.from))
+				}
+			}
 			rest = append(rest, x)
 			problems = append(problems, from+": "+plain(err))
 		} else if note != "" {
