@@ -21,7 +21,7 @@ func TestLowerOnWindowsDrives(t *testing.T) {
 		"/home/Me/A.txt": "/home/Me/A.txt", "/mnt/c/Users/Me/A.txt": "/mnt/c/users/me/a.txt", "/mnt/c": "/mnt/c", "/mnt/cD/A": "/mnt/cD/A",
 		"/mnt/My Disk/Secret": "/mnt/My Disk/secret", "/mnt/c/linux/Secret": "/mnt/c/linux/Secret", "/usr/lib/wsl/drivers/A": "/usr/lib/wsl/drivers/A",
 	} {
-		if got := lowerOnWindowsDrive(path, someMounts); got != want {
+		if got := lowerOnWindowsDrive(path, readMounts(someMounts)); got != want {
 			t.Errorf("%s: got %s, want %s", path, got, want)
 		}
 	}
@@ -30,7 +30,7 @@ func TestLowerOnWindowsDrives(t *testing.T) {
 func TestDenyPathsOnWindowsDrive(t *testing.T) {
 	tempHome(t)
 	folder, _ := os.Getwd()
-	if mounts, _ := os.ReadFile("/proc/self/mountinfo"); lowerOnWindowsDrive(folder+"/A", string(mounts)) == folder+"/A" {
+	if lowerOnWindowsDrive(folder+"/A", mounts()) == folder+"/A" {
 		t.Skip("needs WSL and this folder on a Windows drive")
 	}
 	dir, err := os.MkdirTemp(folder, "Test Drive")
@@ -47,6 +47,10 @@ func TestDenyPathsOnWindowsDrive(t *testing.T) {
 	paths := []string{secret, filepath.Join(dir, "secret folder", "key.txt"), filepath.Join(filepath.Dir(dir), strings.ToUpper(filepath.Base(dir)), "SECRET FOLDER", "KEY.TXT"), filepath.Join(dir, "not there YET", "x")}
 	if short := filepath.Join(dir, "SECRET~1", "Key.txt"); there(short) { // the drive has short names
 		paths = append(paths, short)
+		put(t, filepath.Join(dir, "Long Folder Name", "a.txt"), "fine")
+		if got := callTool(t, s, "read_file", object{"path": filepath.Join(dir, "LONGFO~1", "a.txt")}); got != "fine" {
+			t.Error(got)
+		}
 	} else {
 		t.Log("no short names here")
 	}

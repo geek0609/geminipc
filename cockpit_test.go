@@ -290,16 +290,16 @@ func TestAutoShutdownTimersAndFlags(t *testing.T) {
 	started := now.Add(-2 * time.Hour)
 	lastAct := now.Add(-90 * time.Minute)
 
-	if done, _ := shouldShutdownTimer(now, started, lastAct, time.Hour, 0, 1); done {
+	if done, _ := shouldShutdownTimer(started, lastAct, time.Hour, 0, 1); done {
 		t.Error("--idle must not fire while a job is active")
 	}
-	if done, msg := shouldShutdownTimer(now, started, lastAct, time.Hour, 0, 0); !done || !strings.Contains(msg, "Idle timeout") {
+	if done, msg := shouldShutdownTimer(started, lastAct, time.Hour, 0, 0); !done || !strings.Contains(msg, "Idle timeout") {
 		t.Errorf("--idle with 0 jobs = (%v, %q)", done, msg)
 	}
-	if done, msg := shouldShutdownTimer(now, started, now, 0, 2*time.Hour, 2); !done || !strings.Contains(msg, "time limit") {
+	if done, msg := shouldShutdownTimer(started, now, 0, 2*time.Hour, 2); !done || !strings.Contains(msg, "time limit") {
 		t.Errorf("--for did not fire at deadline = (%v, %q)", done, msg)
 	}
-	if done, _ := shouldShutdownTimer(now, now.Add(-30*time.Minute), now.Add(-10*time.Minute), time.Hour, 2*time.Hour, 0); done {
+	if done, _ := shouldShutdownTimer(now.Add(-30*time.Minute), now.Add(-10*time.Minute), time.Hour, 2*time.Hour, 0); done {
 		t.Error("timer fired before deadline")
 	}
 

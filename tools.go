@@ -334,10 +334,13 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				if err != nil {
 					return "", err
 				}
-				if s.scrubber.sawHidden(a.Content) {
-					if a.Content, err = s.scrubber.putBack(currentText(target, pol), a.Content); err != nil {
+				note := ""
+				if strings.Contains(a.Content, redactPlaceholder) {
+					old := currentText(target, pol)
+					if a.Content, err = s.scrubber.putBack(old, a.Content); err != nil {
 						return "", err
 					}
+					note = placeholderNote(old, a.Content)
 				}
 				if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 					return "", err
@@ -350,7 +353,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				if meta != nil {
 					meta.undoID = undoID
 				}
-				return savedIn(a.Path, target), nil
+				return savedIn(a.Path, target) + note, nil
 			},
 		}, {
 			name: "edit_file", about: "Replace one exact piece of text in a file, or apply multiple edits atomically via edits.",
@@ -378,10 +381,11 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 				if a.Path, err = pol.writeTarget(path); err != nil {
 					return "", err
 				}
-				if _, err := editFileWithUndo(a, s.undo, s.scrubber, meta); err != nil {
+				note, err := editFileWithUndo(a, s.undo, s.scrubber, meta)
+				if err != nil {
 					return "", err
 				}
-				return savedIn(path, a.Path), nil
+				return savedIn(path, a.Path) + note, nil
 			},
 		}, {
 			name: "trash_file", about: "Move a file or folder to ~/.geminipc-trash instead of permanently deleting it.",
@@ -425,7 +429,8 @@ func savedIn(path, target string) string {
 	return "Saved in " + target + ", which this link leads to"
 }
 
-func applyEdits(content string, edits []textEdit, multi bool) (string, error) {
+// applyEdits tells replacing about each change right before it is made, if that isn't nil.
+func applyEdits(content string, edits []textEdit, multi bool, replacing func(before, oldText, newText, after string) error) (string, error) {
 	crlf := strings.NewReplacer("\r\n", "\r\n", "\n", "\r\n") // leaves \r\n that is already there
 	for i, e := range edits {
 		oldText, newText := e.OldText, e.NewText
@@ -441,7 +446,13 @@ func applyEdits(content string, edits []textEdit, multi bool) (string, error) {
 			}
 			return "", fmt.Errorf("old_text appears %d times, not once. Copy it exactly from the file, with enough lines to be unique", n)
 		}
-		content = strings.Replace(content, oldText, newText, 1)
+		before, after, _ := strings.Cut(content, oldText)
+		if replacing != nil {
+			if err := replacing(before, oldText, newText, after); err != nil {
+				return "", err
+			}
+		}
+		content = before + newText + after
 	}
 	return content, nil
 }
@@ -462,10 +473,14 @@ func currentText(path string, pol *pathPolicy) string {
 }
 
 func editFile(a arguments) (string, error) {
-	return editFileWithUndo(a, nil, nil, nil)
+	note, err := editFileWithUndo(a, nil, nil, nil)
+	if err != nil {
+		return "", err
+	}
+	return "Saved" + note, nil
 }
 
-func editFileWithUndo(a arguments, undo *undoTape, scrubber *secretScrubber, meta *callMeta) (string, error) {
+func editFileWithUndo(a arguments, undo *undoTape, scrubber *secretScrubber, meta *callMeta) (note string, err error) {
 	multi := len(a.Edits) > 0
 	edits := a.Edits
 	if !multi {
@@ -486,15 +501,16 @@ func editFileWithUndo(a arguments, undo *undoTape, scrubber *secretScrubber, met
 		return "", err
 	}
 	updated, err := changeText(data, func(text string) (string, error) {
-		if !slices.ContainsFunc(edits, func(e textEdit) bool { return scrubber.sawHidden(e.OldText + "\n" + e.NewText) }) || strings.Contains(text, redactPlaceholder) {
-			return applyEdits(text, edits, multi)
+		if !slices.ContainsFunc(edits, func(e textEdit) bool {
+			return strings.Contains(e.OldText, redactPlaceholder) || strings.Contains(e.NewText, redactPlaceholder)
+		}) {
+			return applyEdits(text, edits, multi, nil)
 		}
-		// Gemini copied old_text from what it saw
-		changed, err := applyEdits(scrubber.redact(text), edits, multi)
-		if err != nil {
-			return "", err
+		changed, err := scrubber.editAndPutBack(text, edits, multi)
+		if err == nil {
+			note = placeholderNote(text, changed)
 		}
-		return scrubber.putBack(text, changed)
+		return changed, err
 	})
 	if err != nil {
 		return "", err
@@ -507,7 +523,7 @@ func editFileWithUndo(a arguments, undo *undoTape, scrubber *secretScrubber, met
 	if meta != nil {
 		meta.undoID = undoID
 	}
-	return "Saved", nil
+	return note, nil
 }
 
 func callSummary(name string, a arguments) string {

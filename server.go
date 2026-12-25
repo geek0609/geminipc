@@ -82,10 +82,14 @@ type server struct {
 	pairing      *pairing       // guarded by phoneMu
 	phoneFileMu  sync.Mutex     // held while the phone in the settings file and the one in use are compared or changed together
 	ignoredPhone *phoneSettings // from the settings file, guarded by phoneFileMu
-	lastActivity atomic.Int64
+	lastActivity atomic.Pointer[time.Time]
 
-	mu    sync.Mutex
-	codes map[string]code
+	started time.Time // only set before serving
+
+	mu            sync.Mutex
+	usedCodes     map[string]time.Time // by code.id, when it was used
+	refusalsBegan time.Time
+	refusals      int // logged since then
 }
 
 func newServer(base, key string) *server {
@@ -96,7 +100,8 @@ func newServer(base, key string) *server {
 	s := &server{
 		base:       base,
 		key:        key,
-		codes:      map[string]code{},
+		started:    time.Now(),
+		usedCodes:  map[string]time.Time{},
 		policy:     newPathPolicy(nil, nil),
 		mcpMgr:     newMCPManager(),
 		scrubber:   newSecretScrubber(),
@@ -110,7 +115,7 @@ func newServer(base, key string) *server {
 	}
 	c.setupPhone = s.setupPhone
 	u.policy = s.currentPolicy
-	s.lastActivity.Store(time.Now().UnixNano())
+	s.touchActivity()
 	s.syncSecrets(settings{Key: key})
 	return s
 }
@@ -152,7 +157,8 @@ func (s *server) asksInWindow() bool {
 }
 
 func (s *server) touchActivity() {
-	s.lastActivity.Store(time.Now().UnixNano())
+	now := time.Now()
+	s.lastActivity.Store(&now)
 }
 
 func hmacSign(key, text string) string {
@@ -340,11 +346,8 @@ func (s *server) answer(m request) any {
 				text = "Error: " + err.Error()
 			}
 			text = s.scrubber.redact(text)
-			if s.cockpit != nil {
-				if note := s.cockpit.takeNote(); note != "" {
-					text = formatSteerNote(note) + text
-					logf("NOTE delivered to Gemini")
-				}
+			if note := s.noteFor(m); note != "" {
+				text = formatSteerNote(note) + text
 			}
 			status := "ok"
 			if err != nil {
@@ -385,11 +388,8 @@ func (s *server) answer(m request) any {
 			text = "Error: " + err.Error()
 		}
 		text = s.scrubber.redact(text)
-		if s.cockpit != nil {
-			if note := s.cockpit.takeNote(); note != "" {
-				text = formatSteerNote(note) + text
-				logf("NOTE delivered to Gemini")
-			}
+		if note := s.noteFor(m); note != "" {
+			text = formatSteerNote(note) + text
 		}
 		if m.Params.Name != "recent_activity" && s.ledger != nil {
 			status := meta.status
@@ -435,11 +435,8 @@ func (s *server) invokeMCPTool(m request, t mcpTool, toolName string, rawArgs js
 	if res == nil {
 		res = s.finishMCPResult(t.call(rawArgs, wait))
 	}
-	if s.cockpit != nil {
-		if note := s.cockpit.takeNote(); note != "" {
-			res = prependMCPNote(res, note)
-			logf("NOTE delivered to Gemini")
-		}
+	if note := s.noteFor(m); note != "" {
+		res = prependMCPNote(res, note)
 	}
 	if status == "" {
 		status = "ok"
@@ -459,6 +456,22 @@ func (s *server) invokeMCPTool(m request, t mcpTool, toolName string, rawArgs js
 		}, s.scrubber)
 	}
 	return res
+}
+
+// noteFor takes the user's note for the answer to a request. It goes back when that answer can't be sent.
+func (s *server) noteFor(m request) string {
+	if s.cockpit == nil {
+		return ""
+	}
+	note, putBack := s.cockpit.takeNoteFor()
+	if note == "" {
+		return ""
+	}
+	logf("NOTE delivered to Gemini")
+	if m.lost != nil {
+		*m.lost = append(*m.lost, putBack)
+	}
+	return note
 }
 
 func formatSteerNote(note string) string {
@@ -511,7 +524,7 @@ func prependMCPNote(res any, note string) any {
 			return res
 		}
 		var content []map[string]json.RawMessage
-		if json.Unmarshal(fields["content"], &content) != nil {
+		if old := fields["content"]; old != nil && json.Unmarshal(old, &content) != nil {
 			return res
 		}
 		if len(content) > 0 {
@@ -537,8 +550,8 @@ func prependMCPNote(res any, note string) any {
 	}
 }
 
-// Scrub nested structuredContent, resources and metadata too. Only ordinary
-// text blocks are shortened. UseNumber preserves large IDs across decoding.
+// Scrub nested structuredContent, resources and metadata too. Only the ordinary
+// text is shortened. UseNumber preserves large IDs across decoding.
 func (s *server) filterMCPResult(res any, shortenText bool) any {
 	data, raw := res.(json.RawMessage)
 	if raw {
@@ -575,22 +588,18 @@ func (s *server) filterMCPResult(res any, shortenText bool) any {
 		}
 		return value
 	}
+	fields, _ := res.(object)
+	if shortenText && fields != nil {
+		// before scrubbing, because a secret may only be whole once the text is
+		joinMCPText(fields, s.scrubber.snapshot(), scrub)
+	}
 	res = scrub(res)
-	if fields, ok := res.(object); ok && shortenText {
-		shortenBlock := func(item object) {
-			if text, ok := item["text"].(string); ok && item["type"] == "text" {
-				item["text"], _ = shortenWithSpillover(text, s.spillover)
-			}
-		}
-		switch items := fields["content"].(type) {
-		case []any:
-			for _, v := range items {
-				item, _ := v.(object)
-				shortenBlock(item)
-			}
-		case []object:
-			for _, item := range items {
-				shortenBlock(item)
+	if fields, _ = res.(object); shortenText && fields != nil {
+		if items, _ := fields["content"].([]any); len(items) > 0 {
+			if first, _ := items[0].(object); first["type"] == "text" {
+				if text, ok := first["text"].(string); ok {
+					first["text"], _ = shortenWithSpillover(text, s.spillover)
+				}
 			}
 		}
 	}
@@ -608,8 +617,20 @@ func mcpFilterError() object {
 	return object{"isError": true, "content": []object{{"type": "text", "text": "Error: invalid MCP result"}}}
 }
 
-func (s *server) finishMCPResult(res any) any { return s.filterMCPResult(res, true) }
+func (s *server) finishMCPResult(res any) any {
+	if _, raw := res.(json.RawMessage); !raw { // an error of our own
+		data, err := json.Marshal(res)
+		if err != nil {
+			return mcpFilterError()
+		}
+		res = json.RawMessage(data)
+	}
+	return s.filterMCPResult(res, true)
+}
+
 func (s *server) redactMCPResult(res any) any { return s.filterMCPResult(res, false) }
+
+const linkFor = 15 * time.Minute
 
 // A link lets one file or folder ZIP be downloaded or uploaded for 15 minutes, without signing in.
 type link struct {
@@ -617,6 +638,11 @@ type link struct {
 	Method string
 	Until  int64
 	Kind   string `json:",omitempty"` // "" = file, "zip" = directory archive
+
+	// The same limit on the steady clock, see clocks: which run of geminipc made the link, and the seconds since its start.
+	// After a restart only Until is left.
+	Run     int64
+	UntilUp int64
 }
 
 func (s *server) newLink(path, method string) string {
@@ -624,7 +650,8 @@ func (s *server) newLink(path, method string) string {
 }
 
 func (s *server) newLinkWithKind(path, method, kind string) string {
-	data, _ := json.Marshal(link{Path: path, Method: method, Until: time.Now().Add(15 * time.Minute).Unix(), Kind: kind})
+	until := time.Now().Add(linkFor)
+	data, _ := json.Marshal(link{Path: path, Method: method, Until: until.Unix(), Kind: kind, Run: s.started.UnixNano(), UntilUp: int64(until.Sub(s.started) / time.Second)})
 	text := base64.RawURLEncoding.EncodeToString(data)
 	name := filepath.Base(path)
 	if kind == "zip" {
@@ -646,12 +673,17 @@ func safeZipName(base string) string {
 	return clean
 }
 
+func (s *server) linkExpired(l link) bool {
+	steady, wall := clocks()
+	return wall.Unix() >= l.Until || l.Run == s.started.UnixNano() && int64(steady.Sub(s.started)/time.Second) >= l.UntilUp
+}
+
 // parseLink verifies the signed link token, method, and expiry.
 func (s *server) parseLink(w http.ResponseWriter, r *http.Request, method string) (link, bool) {
 	text, signature, _ := strings.Cut(r.PathValue("data"), ".")
 	data, _ := base64.RawURLEncoding.DecodeString(text)
 	var l link
-	if !same(signature, s.sign("link "+text)) || json.Unmarshal(data, &l) != nil || l.Method != method || l.Until < time.Now().Unix() {
+	if !same(signature, s.sign("link "+text)) || json.Unmarshal(data, &l) != nil || l.Method != method || s.linkExpired(l) {
 		http.Error(w, "This link has expired or is for another use. Get a new one with download_link or upload_link.", 403)
 		return link{}, false
 	}

@@ -107,10 +107,9 @@ func TestSignIn(t *testing.T) {
 		}
 		return f
 	}
-	s.mu.Lock()
-	s.codes["old"] = code{googleRedirect, "", time.Now().Add(-time.Second)}
-	s.mu.Unlock()
-	for _, bad := range []url.Values{form("client_secret", "wrong"), form("client_secret", ""), form("code_verifier", "wrong"), form("code", "wrong"), form("code", "old"),
+	old := startServer(t).newCode(googleRedirect, "") // from before a restart
+	forged := strings.Replace(s.newCode(googleRedirect, ""), ".", "x.", 1)
+	for _, bad := range []url.Values{form("client_secret", "wrong"), form("client_secret", ""), form("code_verifier", "wrong"), form("code", "wrong"), form("code", old), form("code", forged), form("code", "."), form("code", ""),
 		form("redirect_uri", "https://other.example"), {"grant_type": {"refresh_token"}, "refresh_token": {"wrong"}}} {
 		if status, _ := askToken(t, s, bad); status == 200 {
 			t.Errorf("accepted %v", bad)
@@ -730,10 +729,19 @@ func TestMain(m *testing.M) {
 		fakeAwake()
 		os.Exit(0)
 	}
+	if os.Getenv("GEMINIPC_FAKE_OPEN") == "1" {
+		fmt.Println("open")
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}
 	if folder := os.Getenv("GEMINIPC_FAKE_CLOUD"); folder != "" {
 		os.Exit(fakeCloud(folder, os.Args[1:]))
 	}
 	if mode := os.Getenv("GEMINIPC_FAKE_CLOUDFLARED"); mode != "" {
+		if len(os.Args) == 2 && os.Args[1] == "--version" {
+			fmt.Println("cloudflared version", mode)
+			os.Exit(0)
+		}
 		fmt.Fprintf(os.Stderr, "started with %q, has token %v, post-quantum %s\n", os.Args[1:], os.Getenv("TUNNEL_TOKEN") == "token", os.Getenv("TUNNEL_POST_QUANTUM"))
 		if mode == "connects" {
 			fmt.Fprintln(os.Stderr, "INF Registered tunnel connection connIndex=0")

@@ -241,3 +241,40 @@ func TestTrashFolderAroundTheTrash(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// limited is a file on a drive with room for size bytes, which fails after some writes.
+type limited struct {
+	data         []byte
+	size, writes int
+}
+
+func (l *limited) WriteAt(p []byte, at int64) (int, error) {
+	if l.writes--; l.writes < 0 || int(at)+len(p) > l.size {
+		return 0, errors.New("no more")
+	}
+	l.data = append(l.data, make([]byte, max(0, int(at)+len(p)-len(l.data)))...)
+	return copy(l.data[at:], p), nil
+}
+
+func (l *limited) Truncate(size int64) error {
+	l.data = l.data[:size]
+	return nil
+}
+
+func TestOverwrite(t *testing.T) {
+	for _, c := range []struct {
+		old, new     string
+		size, writes int
+		want         string
+		began, fails bool
+	}{
+		{"one", "longer", 10, 9, "longer", true, false}, {"longer", "one", 10, 9, "one", true, false}, {"", "one", 10, 9, "one", true, false}, {"one", "", 10, 9, "", true, false},
+		{"one", "longer", 5, 9, "one", false, true}, {"one", "longer", 10, 1, "oneger", true, true},
+	} {
+		file := &limited{[]byte(c.old), c.size, c.writes}
+		began, err := overwrite(file, int64(len(c.old)), strings.NewReader(c.new), int64(len(c.new)))
+		if string(file.data) != c.want || began != c.began || (err != nil) != c.fails {
+			t.Errorf("%+v: %q %v %v", c, file.data, began, err)
+		}
+	}
+}
