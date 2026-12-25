@@ -108,7 +108,7 @@ func (s *server) tellPhone(id string) {
 	if phone == nil {
 		return
 	}
-	if err := push(phone.Push, "Gemini is waiting for your answer. Tap to see what it wants to do.", s.base+"/link/approve/"+id); err != nil {
+	if err := push(phone.Push, "Allow or refuse? Tap to see what Gemini wants to do.", s.base+"/link/approve/"+id); err != nil {
 		logf("Could not notify your phone: %v", err)
 	}
 }
@@ -249,11 +249,10 @@ func computerName() string {
 }
 
 type phoneView struct {
-	Title, Message           string
-	Pair                     bool
-	ID, CSRF                 string
-	Note, What, Body, Folder string
-	Computer                 string
+	Title, Message         string
+	Pair                   bool
+	ID, CSRF               string
+	Body, Folder, Computer string
 }
 
 func showPhonePage(w http.ResponseWriter, status int, view phoneView) {
@@ -347,7 +346,7 @@ func (s *server) approvePage(w http.ResponseWriter, r *http.Request) {
 			showPhonePage(w, 404, gone)
 			return
 		}
-		showPhonePage(w, 200, phoneView{Title: q.kind.title, ID: id, CSRF: csrf, Computer: computerName(), Note: q.kind.note, What: q.kind.what, Body: spellOut(q.command), Folder: spellOut(q.cwd)})
+		showPhonePage(w, 200, phoneView{Title: q.title, ID: id, CSRF: csrf, Computer: computerName(), Body: spellOut(q.command), Folder: spellOut(q.cwd)})
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)

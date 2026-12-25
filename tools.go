@@ -172,7 +172,7 @@ func (s *server) toolsWithMeta(meta *callMeta) []tool {
 		}, {
 			name: "run_command", about: "Run a " + shellName + " command on the " + computer + "." + shellNote + " If a call ends without a result, use list_jobs before you run the command again.",
 			required: []string{"command"}, expected: []string{"check"}, properties: object{
-				"check":   text("Write this first, in one or two sentences: what the user asked for, what this command changes, and what could go wrong. If the user did not ask for the change, ask them instead of calling. Risky commands are held back once so you can check them again."),
+				"check":   text("Write this first, in one or two sentences: what the user asked for, what this command changes, and what could go wrong. If the user did not ask for the change, ask them instead of calling. Risky commands are sent back once so you can check them again, or wait for the user. To delete files, trash_file needs neither and can be undone."),
 				"command": text("Shell command for the selected computer"), "cwd": text("Working folder"), "wait_seconds": waitSeconds,
 			},
 			run: func(a arguments) (string, error) {

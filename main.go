@@ -255,7 +255,7 @@ func runWith(flags runFlags) error {
 			srv.configureProtection(set)
 			logScrubber.Store(srv.scrubber)
 			activityFile.Store(&fileLog{path: homeFile(activityLogName), max: maxActivityLog, on: onByDefault(set.ActivityLog)})
-			srv.cockpit.notify = func() { _ = notifyDesktop() }
+			srv.cockpit.notify = func(title string) { _ = notifyDesktop(title) }
 			addStopHook(srv.spillover.cleanup)
 			addStopHook(srv.undo.cleanup)
 			addStopHook(srv.secrets.clear)

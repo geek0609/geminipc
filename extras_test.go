@@ -88,7 +88,7 @@ func TestAskAllowFolder(t *testing.T) {
 	dir := fullFolder(t)
 	parent := filepath.Dir(dir)
 	got := askToRun(t, s, deleteFolder(dir))
-	if !strings.Contains(shownText(s), "to allow this and other simple deletes") {
+	if !strings.Contains(shownText(s), "Allow simple deletes") {
 		t.Fatal(shownText(s))
 	}
 	press(s, "f") // too soon
@@ -106,7 +106,7 @@ func TestAskAllowFolder(t *testing.T) {
 		}
 	}
 	again()
-	if text := callTool(t, s, "run_command", checked(t, s, deleteFolder(dir))); !strings.Contains(text, "[exit code 0]") || there(dir) {
+	if text := callTool(t, s, "run_command", deleteFolder(dir)); !strings.Contains(text, "[exit code 0]") || there(dir) {
 		t.Fatalf("asked again: %s", text)
 	}
 
@@ -149,7 +149,7 @@ func TestAskNotifies(t *testing.T) {
 	setWaits(t, 20*time.Second, 0, 30*time.Second)
 	s := askingServer(t)
 	told := make(chan bool, 5)
-	s.cockpit.notify = func() { told <- true }
+	s.cockpit.notify = func(string) { told <- true }
 	got := askToRun(t, s, deleteFolder(fullFolder(t)))
 	select {
 	case <-told:
@@ -179,7 +179,7 @@ func TestAskForMCPTools(t *testing.T) {
 			got := make(chan string, 1)
 			go func() { got <- callTool(t, s, step.tool, step.args) }()
 			eventually(t, "the question", func() bool { return shownText(s) != "" || len(got) > 0 })
-			if text := shownText(s); !strings.Contains(text, `mcp_x_send {"to":"bob"}`) || strings.Contains(text, "Folder:") {
+			if text := shownText(s); !strings.Contains(text, `mcp_x_send {"to":"bob"}`) || strings.Contains(text, "folder:") {
 				t.Errorf("question: %s", text)
 			}
 			press(s, key)
@@ -240,7 +240,7 @@ func TestActivityLog(t *testing.T) {
 		t.Errorf("part of a secret was kept: %s", text)
 	}
 	s.askUser(askTool, "mcp_x_delete {}", "", nil)
-	if !strings.Contains(read(path), "in a terminal on that computer, or run the command themselves  mcp_x_delete\n") {
+	if !strings.Contains(read(path), "in a terminal or to run the command themselves  mcp_x_delete\n") {
 		t.Errorf("does not say which tool was not called: %s", read(path))
 	}
 	logf("%s", strings.Repeat("é\n", 5000))

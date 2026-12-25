@@ -165,7 +165,7 @@ func TestEndedQuestionsLeaveQueue(t *testing.T) {
 	resume := stopWindow(t)
 	eventually(t, "the blocked write", func() bool { outMu.Lock(); defer outMu.Unlock(); return len(window.items) == 0 })
 	for range 50 {
-		q := &question{kind: askCommand, text: strings.Repeat("?", 1000), done: make(chan error, 1)}
+		q := &question{title: "DELETE?", text: strings.Repeat("?", 1000), done: make(chan error, 1)}
 		s.cockpit.logMu.Lock()
 		s.cockpit.questions = append(s.cockpit.questions, q)
 		s.cockpit.showQuestion()

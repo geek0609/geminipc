@@ -261,7 +261,7 @@ func TestAskOnPhone(t *testing.T) {
 			}
 		}
 		_, page, _ := browse(t, p.link, cookie, nil)
-		if !strings.Contains(page, "<pre>rm -r victim</pre>") || strings.Contains(page, "checked") {
+		if !strings.Contains(page, "<pre>rm -r victim</pre>") || !strings.Contains(page, "DELETE FILES AND FOLDERS?") {
 			t.Errorf("page: %s", page)
 		}
 		for _, form := range []url.Values{{"answer": {"allow"}}, {"answer": {"allow"}, "csrf": {hashOf("x")}}, {"csrf": {csrfOf(page)}}} {
@@ -282,13 +282,24 @@ func TestAskOnPhone(t *testing.T) {
 	}
 }
 
+// asksAgain checks that an earlier answer does not count for this command.
+func asksAgain(t *testing.T, s *server, sent chan pushed, args object) {
+	t.Helper()
+	got := askToRun(t, s, args)
+	nextPush(t, sent)
+	press(s, "d")
+	if text := <-got; strings.Contains(text, "[exit code") {
+		t.Fatalf("ran without a new answer: %s", text)
+	}
+}
+
 func TestAskOnPhoneLate(t *testing.T) {
 	setWaits(t, 300*time.Millisecond, 0, 30*time.Second)
 	s, cookie, sent := withPhone(t)
 	dir := fullFolder(t)
 	ask := func() string {
 		t.Helper()
-		if text := callTool(t, s, "run_command", checked(t, s, deleteFolder(dir))); text != "Error: "+errAskLate.Error() {
+		if text := callTool(t, s, "run_command", deleteFolder(dir)); text != "Error: "+errAskLate.Error()+". "+trashHint {
 			t.Fatal(text)
 		}
 		return nextPush(t, sent).link
@@ -304,31 +315,27 @@ func TestAskOnPhoneLate(t *testing.T) {
 	// only the same command in the same folder, and only once
 	other := deleteFolder(dir)
 	other["command"] = "rm -r ./victim"
-	if text := callTool(t, s, "run_command", other); !strings.Contains(text, "not run yet") {
-		t.Fatal(text)
-	}
-	if text := callTool(t, s, "run_command", deleteFolder(fullFolder(t))); !strings.Contains(text, "not run yet") {
-		t.Fatal(text)
-	}
+	asksAgain(t, s, sent, other)
+	asksAgain(t, s, sent, deleteFolder(fullFolder(t)))
 	if text := callTool(t, s, "run_command", deleteFolder(dir)); !strings.Contains(text, "[exit code 0]") || there(dir) {
 		t.Fatal(text)
 	}
-	if text := callTool(t, s, "run_command", deleteFolder(dir)); !strings.Contains(text, "not run yet") {
-		t.Fatalf("ran twice: %s", text)
-	}
+	asksAgain(t, s, sent, deleteFolder(dir)) // only once
 
 	// pausing takes a late answer back
 	dir = fullFolder(t)
 	answerOnPhone(t, ask(), cookie, "allow")
 	press(s, "pp")
-	if text := callTool(t, s, "run_command", deleteFolder(dir)); !strings.Contains(text, "not run yet") || !there(dir) {
-		t.Fatal(text)
+	asksAgain(t, s, sent, deleteFolder(dir))
+	if !there(dir) {
+		t.Fatal("ran")
 	}
 
 	// refused late, or allowed too long ago
 	answerOnPhone(t, ask(), cookie, "refuse")
-	if text := callTool(t, s, "run_command", deleteFolder(dir)); !strings.Contains(text, "not run yet") || !there(dir) {
-		t.Fatal(text)
+	asksAgain(t, s, sent, deleteFolder(dir))
+	if !there(dir) {
+		t.Fatal("ran")
 	}
 	answerOnPhone(t, ask(), cookie, "allow")
 	s.cockpit.logMu.Lock()
@@ -336,8 +343,9 @@ func TestAskOnPhoneLate(t *testing.T) {
 		s.cockpit.grants[key] = time.Now().Add(-time.Second)
 	}
 	s.cockpit.logMu.Unlock()
-	if text := callTool(t, s, "run_command", deleteFolder(dir)); !strings.Contains(text, "not run yet") || !there(dir) {
-		t.Fatal(text)
+	asksAgain(t, s, sent, deleteFolder(dir))
+	if !there(dir) {
+		t.Fatal("ran")
 	}
 }
 
@@ -482,7 +490,7 @@ func TestComputerNameOnlyForThePhone(t *testing.T) {
 	p := nextPush(t, sent)
 	_, page, _ := browse(t, p.link, cookie, nil)
 	_, other, _ := browse(t, p.link, "", nil)
-	if !strings.Contains(page, "on your "+name+".") || strings.Contains(p.text+other, name) {
+	if !strings.Contains(page, "On your "+name) || strings.Contains(p.text+other, name) {
 		t.Errorf("approval: %+v %s", p, page)
 	}
 	press(s, "d")
@@ -535,7 +543,7 @@ func TestShowsWhoAnswered(t *testing.T) {
 	askWait = 300 * time.Millisecond
 	dir := fullFolder(t)
 	for _, step := range []struct{ answer, line string }{{"refuse", "REFUSED"}, {"allow", "ALLOWED"}} {
-		callTool(t, s, "run_command", checked(t, s, deleteFolder(dir)))
+		callTool(t, s, "run_command", deleteFolder(dir))
 		answerOnPhone(t, nextPush(t, sent).link, cookie, step.answer)
 		if !strings.Contains(log(), step.line+" on your phone, after Gemini stopped waiting") {
 			t.Error(log())

@@ -33,31 +33,31 @@ const maxAskLines = 200 // more than anyone can check in the time there is
 
 var (
 	errAskRefused = errors.New("not run, because the user refused it. " +
-		"Do not send it again, and do not try to get the same result in another way, such as a different command, a script or smaller steps. " +
-		"Tell the user that it was refused and ask what they want instead")
-	errAskNoAnswer = errors.New("not run, because nobody allowed it in the geminipc window in time. " +
-		"That computer is set to ask the user first. " +
-		"Do not try another way. Tell the user, and send it again only when they say they are at that computer")
-	errAskLate = errors.New("not run yet, because nobody answered in time. The user can still answer on their phone for 10 minutes. " +
-		"Do not try another way. Tell the user. When they say they allowed it, send exactly the same thing again, once")
-	errAskNoKeys = errors.New("not run. That computer is set to ask the user first in the geminipc window, but geminipc can't read keys there, because it is not running in a terminal. " +
-		"Do not try another way. Tell the user. They can start geminipc in a terminal on that computer, or run the command themselves")
-	errAskTooLong = errors.New("not run, because the user has to allow this in the geminipc window and it is too long to check there. " +
-		"Send the part that needs it as something short of its own")
+		"Do not send it again or try to get the same result in another way, also not with trash_file. Ask the user what they want instead")
+	errAskNoAnswer = errors.New("not run, because nobody answered in the geminipc window in time. " +
+		"Do not rewrite it to get around the question. Tell the user, and send it again when they are at that computer")
+	errAskLate = errors.New("not run yet, because nobody answered in time. " +
+		"Do not rewrite it to get around the question. The user can still answer on their phone for 10 minutes. When they say they allowed it, send exactly the same thing again, once")
+	errAskNoKeys = errors.New("not run, because the user has to allow it in the geminipc window, and geminipc is not running in a terminal there. " +
+		"Do not rewrite it to get around the question. Tell the user to start it in a terminal or to run the command themselves")
+	errAskTooLong = errors.New("not run, because the user has to allow it and it is too long to check in the geminipc window. " +
+		"Send the part that needs the user as a short command of its own")
 	errAskClosing = errors.New("not run, because geminipc is closing")
 	errAskGone    = errors.New("not run, because the request was cancelled before the user answered")
 )
 
-type askKind struct{ title, note, what string }
+type askKind struct{ title, what string }
 
 var (
-	askCommand = askKind{"ALLOW THIS COMMAND?", "It can delete whole folders or erase a disk.", "Command"}
-	askTool    = askKind{"ALLOW THIS TOOL CALL?", "This MCP server is set to ask you first.", "Tool and what Gemini sends it"}
+	askCommand = askKind{"DELETE FILES AND FOLDERS?", "Command"}
+	askTool    = askKind{"USE THIS TOOL?", "Tool"}
 )
+
+const askDiskTitle = "ERASE OR CHANGE A DISK?"
 
 type question struct {
 	id, key      string
-	kind         askKind
+	title        string          // what happens when it is allowed
 	command, cwd string          // redacted, for the page on the phone
 	phone        func(id string) // tells the phone; nil without one
 
@@ -85,22 +85,25 @@ func questionKey(kind askKind, command, cwd string) string {
 	return kind.what + "\x00" + strings.TrimSpace(command) + "\x00" + cwd
 }
 
-// askUser waits until the user allows a command that already passed Gemini's own check, or a tool call.
+// askUser waits until the user allows a command or a tool call.
 // It returns how long it may still be waited for in this request.
 func (s *server) askUser(kind askKind, command, cwd string, meta *callMeta) (time.Duration, error) {
 	ctx, began := context.Background(), time.Now()
 	if meta != nil && meta.ctx != nil {
 		ctx, began = meta.ctx, meta.began
 	}
-	folder, offer := "", ""
+	folder, offer, title := "", "", kind.title
 	var err error
 	if kind == askCommand {
 		if folder, err = filepath.Abs(cwd); err != nil {
 			return 0, err
 		}
 		offer = folderToAllow(command, folder)
+		if strings.Contains(riskOf(command), changesDisk) {
+			title = askDiskTitle
+		}
 	}
-	text, err := questionText(kind, s.scrubber.redact(command), s.scrubber.redact(folder), offer != "", terminalWidth())
+	text, err := questionText(title, s.scrubber.redact(command), s.scrubber.redact(folder), offer != "", terminalWidth())
 	how, answer := "", "" // for the window and for the recent activity
 	key := questionKey(kind, command, cwd)
 	if err == nil {
@@ -109,7 +112,7 @@ func (s *server) askUser(kind askKind, command, cwd string, meta *callMeta) (tim
 		} else if kind == askCommand && s.cockpit.folderAllowed(command, folder) {
 			how, answer = "ALLOWED, because you allowed deletes in this folder. Press f to ask again", "allowed for this folder in the window"
 		} else {
-			q := &question{id: rand.Text(), key: key, kind: kind, command: s.scrubber.redact(command), cwd: s.scrubber.redact(folder), text: text, folder: offer}
+			q := &question{id: rand.Text(), key: key, title: title, command: s.scrubber.redact(command), cwd: s.scrubber.redact(folder), text: text, folder: offer}
 			if s.currentPhone() != nil {
 				q.phone = s.tellPhone
 			}
@@ -129,23 +132,27 @@ func (s *server) askUser(kind askKind, command, cwd string, meta *callMeta) (tim
 		err = s.cockpit.stillAllowed(ctx, began)
 	}
 	if err != nil {
-		status, tool := "not run", ""
-		if kind == askTool { // a command was already shown when it was held
-			tool, _, _ = strings.Cut(command, " ")
-			tool = "  " + tool
+		status, about := "not run", "\n"+s.scrubber.redact(command)
+		if kind == askTool {
+			about, _, _ = strings.Cut(command, " ")
+			about = "  " + about
 		}
 		switch {
 		case errors.Is(err, errAskRefused):
 			status = answer
-			logf("%s%s", how, tool)
+			logf("%s%s", how, about)
 		case errors.Is(err, errAskNoAnswer), errors.Is(err, errAskLate):
 			status = "no answer"
-			logf("NOT RUN, because nobody answered in time%s", tool)
+			logf("NOT RUN, because nobody answered in time%s", about)
 		default:
-			logf("NOT RUN  %v%s", err, tool)
+			logf("NOT RUN  %v%s", err, about)
 		}
 		if meta != nil {
 			meta.status = status
+		}
+		// not after a refusal
+		if kind == askCommand && title != askDiskTitle && (errors.Is(err, errAskNoAnswer) || errors.Is(err, errAskLate) || errors.Is(err, errAskNoKeys)) {
+			err = fmt.Errorf("%w. %s", err, trashHint)
 		}
 		return 0, err
 	}
@@ -186,7 +193,7 @@ func (c *cockpitState) ask(ctx context.Context, q *question, began time.Time) er
 	c.updateTitle()
 	defer c.updateTitle()
 	if c.notify != nil {
-		go c.notify()
+		go c.notify(q.title)
 	}
 	if q.phone != nil {
 		go q.phone(q.id)
@@ -452,12 +459,6 @@ func (c *cockpitState) answerFromPhone(id string, allow bool) (found, late bool)
 	return true, true
 }
 
-func (c *cockpitState) hasGrant(key string) bool {
-	c.logMu.Lock()
-	defer c.logMu.Unlock()
-	return !passed(c.grants[key])
-}
-
 func (c *cockpitState) takeGrant(key string) bool {
 	c.logMu.Lock()
 	defer c.logMu.Unlock()
@@ -468,7 +469,7 @@ func (c *cockpitState) takeGrant(key string) bool {
 
 // questionText builds the question. Every line of the command gets a mark in front, also where it
 // wraps, so no part of it can pass for geminipc's own text. The keys come last, where they stay visible.
-func questionText(kind askKind, command, folder string, offerFolder bool, width int) (string, error) {
+func questionText(title, command, folder string, offerFolder bool, width int) (string, error) {
 	if len(command)+len(folder) > 64<<10 {
 		return "", errAskTooLong
 	}
@@ -486,18 +487,19 @@ func questionText(kind askKind, command, folder string, offerFolder bool, width 
 		return "", errAskTooLong
 	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "\n  %s\n  %s\n\n  %s:\n%s", styled("1;33", kind.title), kind.note, kind.what, strings.Join(lines, ""))
+	fmt.Fprintf(&out, "\n  %s\n\n%s", styled("1;30;43", " "+title+" "), strings.Join(lines, ""))
 	if where != nil {
-		fmt.Fprintf(&out, "  Folder:\n%s", strings.Join(where, ""))
+		fmt.Fprintf(&out, "\n  In this folder:\n%s", strings.Join(where, ""))
 	}
 	out.WriteString("\n")
 	if len(lines) > 10 {
 		fmt.Fprintf(&out, "  It takes up %d lines. Scroll up to read all of it.\n", len(lines))
 	}
+	key := func(name string) string { return styled("1;7", "["+name+"]") }
 	if offerFolder {
-		fmt.Fprintf(&out, "  Press %s to allow this and other simple deletes inside this folder until geminipc closes.\n", styled("1", "F"))
+		fmt.Fprintf(&out, "  %s Allow simple deletes in this folder until geminipc closes\n", key("F"))
 	}
-	fmt.Fprintf(&out, "  Press %s to allow or %s to refuse. No answer means refuse.\n\n", styled("1", "A"), styled("1", "D"))
+	fmt.Fprintf(&out, "  %s Allow   %s Refuse   No answer = refuse\n\n", key("A"), key("D"))
 	return out.String(), nil
 }
 

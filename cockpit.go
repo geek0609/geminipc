@@ -52,7 +52,7 @@ type cockpitState struct {
 	grants map[string]time.Time // by question.key: the phone allowed it late, once, until then
 
 	setupPhone func(r *bufio.Reader)
-	notify     func() // tells the user that a question is waiting; nil in tests
+	notify     func(title string) // tells the user that a question is waiting; nil in tests
 
 	term    rawTerminal
 	undo    *undoTape

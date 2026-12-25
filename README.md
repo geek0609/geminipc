@@ -156,7 +156,7 @@ Commands that look hard to undo are held back the first time, such as deleting f
 
 #### Ask me before the riskiest commands
 
-Commands that delete whole folders, such as `rm -rf`, and commands that erase or change a disk wait for you. After Gemini's own check, the window shows the command and its folder, and your computer shows a notification.
+Commands that delete whole folders, such as `rm -rf`, and commands that erase or change a disk wait for you. The window shows the command and its folder, and your computer shows a notification. Gemini doesn't have to send these twice, as with the [other risky commands](#checking-commands).
 
 | Key | Answer |
 |---|---|
@@ -169,7 +169,7 @@ The window offers `f` only when the command does nothing except delete files or 
 If nobody answers within a minute of Gemini's request, it doesn't run. Keys pressed in the first second don't count, so that one you were already typing can't allow anything. Other activity appears after you answer.
 
 - **To answer from your phone**, press `m` in the geminipc window and follow the steps. See [below](#answer-from-your-phone). Without a phone, these commands are refused when nobody is at the computer or geminipc isn't running in a terminal.
-- **To turn this off**, add `"askInWindow": false` to `~/.geminipc.json`. To turn it off for one session, start geminipc with `--dangerously-skip-permissions`, which also skips the questions for MCP servers and shows a warning. A tricked Gemini could then delete your files. Gemini's own check stays on.
+- **To turn this off**, add `"askInWindow": false` to `~/.geminipc.json`. To turn it off for one session, start geminipc with `--dangerously-skip-permissions`, which also skips the questions for MCP servers and shows a warning. A tricked Gemini could then delete your files. Gemini then has to send these commands twice too.
 - **A command for another computer asks on that computer**, with its own settings.
 - **This is not a lock.** geminipc recognizes these commands by their text, so scripts, programs and unusual commands can delete folders without asking. They can also get around the questions: change `~/.geminipc.json` to turn them off, or to let another phone answer after geminipc is started again, read a pairing code in the window, or press keys in it. The window shows a line when `askInWindow` or the phone changes in the settings. For an MCP server it only shows that the server started again. File tools never ask.
 
